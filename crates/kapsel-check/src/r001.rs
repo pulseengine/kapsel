@@ -47,7 +47,7 @@ pub const FORMS: &[Form] = &[
             "echo x | : | cat",
             "cat a | test x -o \"$V\"",
         ],
-        kept: &["cat a | grep x", "cat a | grep x | head -n 1"],
+        kept: &["cat a | grep x", "cat a | grep x | grep y"],
     },
     Form {
         id: "F03",
@@ -116,6 +116,7 @@ pub const FORMS: &[Form] = &[
             "test \"x$V\" != y",
             "test \"x$V\" '>' a",
             "test \"a$V\" '<' b",
+            "test \"$V$V\" != -o",
             "false || test x -o \"$V\"",
         ],
         kept: &[
@@ -129,7 +130,7 @@ pub const FORMS: &[Form] = &[
     },
     Form {
         id: "F06",
-        construct: "`!` of a command that always fails: `false`; a test that is false or not \
+        construct: "`!` of a command that always fails: `false`; `exit` with two operands (too many arguments, no exit); a bare `exit` in the last stage of a pipeline after a failure (also in a loop that runs once); `exit 0` with a redirect (it exits 0 or its redirect fails); `seq` or `sleep` with literal operands they reject; a test that is false or not \
                     well-formed for every value (a missing `]` after a word that starts with \
                     known text, a comparison the known text decides, an integer comparison of \
                     a word that cannot be a number, a file test on `\"\"`); `export` of a name \
@@ -146,6 +147,14 @@ pub const FORMS: &[Form] = &[
             "! export 1bad",
             "! export -q",
             "! X=$(false)",
+            "! exit 1 2",
+            "! cat a | exit 1 2",
+            "! cat a | for i in a; do exit; done",
+            "! seq 0 x",
+            "! sleep x",
+            "! exit 0 > out.txt",
+            "! for i in b; do cat a | exit; done",
+            "! cat a | for i in a; do X=1; exit $X; done",
         ],
         kept: &["! cat a", "! test -e a", "! test \"$V\"", "! export X"],
     },
@@ -226,7 +235,7 @@ pub const FORMS: &[Form] = &[
             "for i in a; do exit 0; false; done",
         ],
         kept: &[
-            "while cat a; do echo x; done",
+            "while cat a; do exit 3; done",
             "for i in a; do cat a || exit 1; true; done",
             "for i in a; do cat $i; done",
         ],

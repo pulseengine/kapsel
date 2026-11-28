@@ -236,6 +236,26 @@ fn compare(l: TestArg<'_>, r: TestArg<'_>) -> Option<Ordering> {
     None
 }
 
+/// True when two values certainly differ by their kind: a `Word` never starts
+/// with `-` and a `Dash` always does, and neither is an operator of `test`
+/// (nor `]`).
+fn unequal(l: TestArg<'_>, r: TestArg<'_>) -> bool {
+    let operator = |s: &str| {
+        s == "]" || TEST_UNARY.contains(&s) || TEST_BINARY.contains(&s) || TEST_OTHER.contains(&s)
+    };
+    match (l, r) {
+        (TestArg::Word { .. }, TestArg::Dash { .. })
+        | (TestArg::Dash { .. }, TestArg::Word { .. }) => true,
+        (TestArg::Known(s), TestArg::Word { .. }) | (TestArg::Word { .. }, TestArg::Known(s)) => {
+            operator(s) || s.starts_with('-')
+        }
+        (TestArg::Known(s), TestArg::Dash { .. }) | (TestArg::Dash { .. }, TestArg::Known(s)) => {
+            operator(s) || !s.starts_with('-')
+        }
+        _ => false,
+    }
+}
+
 /// Evaluates `test ARGS` (`bracket` false) or `[ ARGS ]` (`bracket` true,
 /// the last argument must be `]`). `file_test(op, path)` answers a file
 /// operator (`-e`, `-f`, `-d`, `-r`, `-w`, `-x`, `-s`, `-L`, `-h`) for a
@@ -458,7 +478,12 @@ impl Parser<'_, '_, '_> {
             }));
         }
         let Some(ord) = compare(l, r) else {
-            return Ok(None);
+            // Unordered, but maybe certainly unequal.
+            return Ok(match op {
+                "=" | "==" if unequal(l, r) => Some(false),
+                "!=" if unequal(l, r) => Some(true),
+                _ => None,
+            });
         };
         Ok(Some(match op {
             "=" | "==" => ord == Ordering::Equal,
@@ -552,6 +577,16 @@ mod tests {
             id: Some(1),
         };
         assert_eq!(ev(&[same, k("="), same]), True);
+        // A word of one kind never equals an operator or a word of the other.
+        let dash = TestArg::Dash {
+            short: true,
+            lead: "",
+            id: None,
+        };
+        assert_eq!(ev(&[dash, k("!="), k("-o")]), True);
+        assert_eq!(ev(&[dash, k("="), x]), False);
+        assert_eq!(ev(&[x, k("="), k("(")]), False);
+        assert_eq!(ev(&[dash, k("="), k("-x")]), Unknown);
         // Integer comparisons: a lead that can never be a number is an error.
         assert_eq!(ev(&[x, k("-eq"), k("1")]).status(), Some(2));
         let one = TestArg::Word {

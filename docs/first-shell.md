@@ -54,7 +54,9 @@ in the PR. A workstream that needs a breaking change stops and reports it instea
 - **POSIX defaults:** no implicit `set -e`. The exit status of a script is the status of its
   last command.
 - **Assignments with a redirect and no command** (`X=1 > f`) set the variables, then perform
-  the redirect; the status is the redirect's. Known difference from dash: when the redirect
+  the redirect. The status is the last command substitution's when there is one and the
+  redirect worked (`X=$(false) > f` is 1, POSIX 2.9.1, as in dash), else the redirect's (0, or
+  1 when it failed). Known difference from dash: when the redirect
   fails (`X=1 > /`), kapsel keeps `X` and exits 1, as bash does, while dash drops the
   assignment and exits 2. POSIX leaves the order open; no corpus script depends on it.
 - **Pipelines run in order.** Each stage reads the previous stage's complete output from an
@@ -118,7 +120,7 @@ Each rule has a planted script and a control under `testdata/kapsel/rules/<id>/`
 
 | Id | Severity | Construct |
 |---|---|---|
-| KS-R001 | refuse | `\|\| true`, `\|\| :` (destroys the error signal), and any right-hand side of `\|\|` whose status is 0 by the definition of what it runs, judged with the host's own `test` and `exit` code (`kapsel_plan::sem`): a pipeline with a `true` or `:` stage; an `exit` that certainly runs with status 0 (`exit 0`, `exit -256`, `exit " 0"`, a bare `exit` after status 0 or `echo`/`printf`, also in a loop); `!` of what always fails (`false`, a false or malformed test, `export 1bad`, `X=$(false)`); a `test`/`[` that is true whatever its expansions are (`test x -o y`, `test "x$(cmd)"`); assignments with no `$(...)` or whose last `$(...)` always ends with 0; `export` of valid literal names with quoted values; a `for` loop with no items; a loop whose body never runs or always ends in one of these. Not refused: anything whose status the run decides (`X=$(cmd)`, `test -n "$X"`, `[ $X = y ]`, `[ -e f ]`), and `pwd`, `cd .`, `seq 0`, `echo` (0 in practice, but they can fail; `\|\| echo` is KS-R011) |
+| KS-R001 | refuse | `\|\| true`, `\|\| :` (destroys the error signal), and the right-hand sides of `\|\|` in the published list of forms that are 0 by construction, below. Anything outside the list is not claimed (`echo`, `printf`, `date`, a listing `export`, `pwd`, `cd .` and `> f` can fail; `\|\| echo` is KS-R011) |
 | KS-R002 | warn | `2>/dev/null` on a command whose failure is not otherwise handled |
 | KS-R003 | refuse | `rm -r`/`-rf` whose path is `/`, `~`, `.`, `..`, empty, or begins with an unquoted or possibly-empty expansion (`rm -rf $X/`) |
 | KS-R004 | refuse | code from strings: `eval`, `sh -c`, `bash -c`, `source`, `.` |
@@ -130,6 +132,33 @@ Each rule has a planted script and a control under `testdata/kapsel/rules/<id>/`
 | KS-R010 | refuse | a dynamic command name |
 | KS-R000 | refuse | a parse error: the construct is outside the subset (names it) |
 | KS-R018 | warn | `exit 64`, `65`, `70` or `78` (modulo 256): the script's status collides with kapsel's own failure codes |
+
+### KS-R001: the forms that are 0 by construction
+
+Whether a command can ever fail is undecidable, so KS-R001 does not claim to refuse every
+right-hand side of `||` whose status is always 0. It refuses `|| true`, `|| :` and exactly the
+forms below (owner decision 2026-11-28). The table is generated from `kapsel_check::r001::FORMS`,
+the same data `kapsel explain KS-R001` prints and the check's tests read: every example is refused
+and every near miss gets a plan. A generated search over this grammar
+(`crates/kapsel-cli/tests/r001_search.rs`) runs every right-hand side that gets a plan and fails
+on one that exits 0 everywhere. v0.4.0 replaces the hand-written status combination with a check
+decided over a per-built-in status model.
+
+<!-- KS-R001 forms: generated from kapsel-check src/r001.rs -->
+| Form | Refused after `cmd \|\|` | Examples (refused) | Near misses (not refused) |
+|---|---|---|---|
+| F01 | `true` or `:`, with any arguments, and only redirects that cannot fail (fd 1 onto 2 or 2 onto 1, a heredoc, `/dev/null`) | `true`, `:`, `true x y`, `true > /dev/null`, `: 2>&1` | `: > out.txt` |
+| F02 | a pipeline with `true` or `:` as a stage (it does no work whose failure could be reported), or whose last stage is one of these forms | `true \| cat`, `cat a \| true`, `echo x \| : \| cat`, `cat a \| test x -o "$V"` | `cat a \| grep x`, `cat a \| grep x \| head -n 1` |
+| F03 | `exit N` where N, read as `exit` reads it (white space, sign, modulo 256), is 0; known text next to a substitution of a command that prints nothing counts as the operand | `exit 0`, `exit 256`, `exit -256`, `exit +0`, `exit " 0"`, `exit 0"$(true)"`, `exit "$(true)0"`, `exit 0$(true)` | `exit 1`, `exit x`, `exit 1 2`, `exit $N`, `exit 0 > out.txt` |
+| F04 | a bare `exit`, or one whose operand expands to nothing (an unquoted `$(true)`, or `$X` just after `X=`), after a command whose status is 0 (or `echo` / `printf`, which fail only when writing fails) | `for i in a; do X=1; exit; done`, `for i in a; do X=; exit $X; done`, `for i in a; do true; exit $(true); done`, `for i in a; do true; exit $(false); done`, `for i in a; do echo hi; exit; done` | `exit`, `for i in a; do cat a; exit; done`, `for i in a; do X=1; exit $X; done` |
+| F05 | a `test` / `[` that is true for every value its expansions can take: each quoted expansion is tried as empty, as every operator, as a `-` word and as any other word; the known text a value starts with decides a comparison; the same word twice is the same value; an unquoted `$(false)` is no word | `test 1`, `[ -n x ]`, `test x -o y`, `test a '<' b`, `test "x$(false)"`, `test x -o "$V"`, `[ x -o "$V" ]`, `test x -o "$(cat a)"`, `test x -a x -o "$V"`, `test x -o ! "$V"`, `test 1 -eq 1 -o "$V"`, `test -z "" -o "$V"`, `test "(" x ")" -o "$V"`, `test ! "" -o "$V"`, `[ "x$V" = "x$V" ]`, `test "$V$V" = "$V$V"`, `test "x$V" != y`, `test "x$V" '>' a`, `test "a$V" '<' b`, `false \|\| test x -o "$V"` | `test -n "$V"`, `test "$X" = "$X"`, `[ $X = y ]`, `[ -e f ]`, `test "x$V" = xy`, `test x -o "$V" -eq 1` |
+| F06 | `!` of a command that always fails: `false`; a test that is false or not well-formed for every value (a missing `]` after a word that starts with known text, a comparison the known text decides, an integer comparison of a word that cannot be a number, a file test on `""`); `export` of a name that is not valid or with a flag it rejects; assignments whose last `$(...)` always fails | `! false`, `! [ -z x ]`, `! [ "x$V"`, `! [ x "y$V"`, `! test "x$V" = y`, `! test "x$V" -eq 1`, `! test -e ""`, `! export 1bad`, `! export -q`, `! X=$(false)` | `! cat a`, `! test -e a`, `! test "$V"`, `! export X` |
+| F07 | assignments with no command name and no `$(...)`, or whose last `$(...)` always ends with 0, with only redirects that cannot fail | `X=1`, `X=1 Y=2`, `X=$(true)`, `X=1 2>&1`, `X=1 >&2`, `X=$(true) 2>&1`, `X=1 <<EOF ⏎ x ⏎ EOF`, `X=1 > /dev/null` | `X=$(false)`, `X=$(cat a)`, `X=1 > out.txt`, `X=$(false) 2>&1` |
+| F08 | `export` with at least one operand, every operand a valid name (a value only in double quotes), flags as the host reads them (`-p` anywhere, `--`), and only redirects that cannot fail | `export X`, `export X=1`, `export X="$V"`, `export -p X`, `export -- X`, `export X=1 -p`, `export X <<EOF ⏎ x ⏎ EOF` | `export`, `export -p`, `export -p -p`, `export X=$V`, `export 1bad`, `export X > out.txt` |
+| F09 | built-ins that print nothing and cannot fail with these literal operands: `sleep` with durations it accepts; `seq` with a range that is empty | `sleep 0`, `seq 1 0`, `seq 0`, `seq 5 1` | `seq 1`, `seq 0 x`, `date`, `date +%Y`, `sleep x` |
+| F10 | a `for` loop with no items (none, or only unquoted `$(...)` of commands that print nothing) | `for i in; do false; done`, `for i in $(false); do cat a; done` | `for i in $L; do false; done` |
+| F11 | a loop whose body never runs (`while` of what always fails, `until` of what is always 0), whose body always ends with one of these forms (and whose condition does not loop forever or exit), or whose condition or body certainly exits with status 0 | `while false; do cat a; done`, `until true; do cat a; done`, `until test x -o "$V"; do cat a; done`, `for i in a; do test x -o "$V"; done`, `for i in a; do export Y=1; done`, `while exit 0; do cat a; done`, `for i in a; do exit 0; false; done` | `while cat a; do echo x; done`, `for i in a; do cat a \|\| exit 1; true; done`, `for i in a; do cat $i; done` |
+<!-- end of KS-R001 forms -->
 
 ## Oracles
 

@@ -35,7 +35,7 @@ pub fn explain(rule_id: &str) -> Option<&'static str> {
     }
     Some(match id.as_str() {
         "KS-R000" => R000,
-        "KS-R001" => R001,
+        "KS-R001" => r001(),
         "KS-R002" => R002,
         "KS-R003" => R003,
         "KS-R004" => R004,
@@ -89,6 +89,13 @@ What to do instead:
 - syntax errors: the `expected ... found ...` note says what is missing.
 ";
 
+/// KS-R001's explanation with its list of forms rendered from
+/// `kapsel_check::r001::FORMS`, the one source of the list.
+fn r001() -> &'static str {
+    static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TEXT.get_or_init(|| R001.replace("{FORMS}", &kapsel_check::r001::explain_list()))
+}
+
 const R001: &str = "\
 KS-R001: `|| true` or `|| :` discards a failure (refuse)
 
@@ -99,47 +106,24 @@ is destroyed, and nothing records that it happened.
     false || true
     rm stale.lock || :
 
-These right-hand sides of `||` have status 0 by the definition of the
-commands in them, and are refused the same way; the message names the
-construct:
+Whether a command can ever fail cannot be decided in general, so the rule
+does not claim it. Besides `|| true` and `|| :` it refuses exactly the
+right-hand sides in this published list of forms that are 0 by
+construction (the same table as docs/first-shell.md; the message names the
+construct). The `test`, `exit`, `seq` and `sleep` rules are the host's own
+code (one implementation for the check and the run).
 
-    grep -q x f || true | cat     # a pipeline with `true` or `:` as a stage
-    grep -q x f || ! false        # `!` of what always fails: `false`, a test
-                                  # that is false or malformed (`! [ -z x ]`),
-                                  # `export 1bad`, `X=$(false)`
-    grep -q x f || exit 0         # an `exit` that certainly runs with status 0
-                                  # as `exit` reads it: `exit 256`, `exit -0`,
-                                  # `exit +0`, `exit \" 0\"`; a bare `exit` after a
-                                  # command with status 0 or after `echo` /
-                                  # `printf`; also in a loop (`while exit 0`)
-    grep -q x f || test 1         # a test that is true whatever its expansions
-                                  # are: `[ -n x ]`, `test x -o y`,
-                                  # `test a '<' b`, `test \"x$(cmd)\"` (a quoted
-                                  # expansion next to literal text is one
-                                  # non-empty word), `test = $(false)` (a
-                                  # command that prints nothing expands to
-                                  # nothing)
-    grep -q x f || X=1            # assignments with no `$(...)`, or whose last
-                                  # `$(...)` always ends with 0 (`X=$(true)`)
-    grep -q x f || export X=1     # `export` of valid literal names, values
-                                  # quoted (`export X=\"$V\"`)
-    grep -q x f || for i in; do false; done   # a `for` loop with no items
-    grep -q x f || for i in a; do :; done     # a loop whose body always ends
-                                  # in one of these, or never runs
-                                  # (`while false`, `until true`)
-
-The `test` and `exit` rules are the host's own code (one implementation
-for the check and the run), so a spelling the run treats as 0 is refused.
-
-Not KS-R001, because the status can be non-zero: `cmd || exit 1`,
-`cmd || false`, `cmd || X=$(cmd2)` (the status of the substitution),
-`cmd || export 1bad`, `cmd || export X=$V` (an unquoted value can split
-into a name that is not valid), `cmd || test -n \"$X\"` (an expansion with
-no literal text can be empty), `cmd || [ $X = y ]` (an unquoted expansion
-can split into any number of words; KS-R013 warns), `cmd || [ -e f ]` (the
-run decides), a loop with an `exit` that may run with another status, and
-`cmd || echo none` (KS-R011, a warning). `pwd`, `cd .` and `seq 0` are 0
-in practice but can fail, so they are not refused either.
+{FORMS}
+Anything outside the list is not claimed, so it is not refused: for
+example `cmd || exit 1`, `cmd || false`, `cmd || X=$(cmd2)` (the status of
+the substitution), `cmd || test -n \"$X\"` (an expansion can be empty),
+`cmd || [ $X = y ]` (an unquoted expansion can split into any number of
+words; KS-R013 warns), `cmd || [ -e f ]` (the run decides), and commands
+that are 0 unless something outside the script fails: `echo`, `printf`,
+`date` and `export` with no operand fail when writing their output fails
+(`|| echo none` is KS-R011, a warning); `pwd` and `cd .` fail when the
+current directory is gone; `> out.txt` fails when the file cannot be
+created.
 
 What to do instead:
 - Drop the `|| true` and let the command fail.

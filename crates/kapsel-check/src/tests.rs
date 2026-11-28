@@ -1244,3 +1244,5 @@ fn r001_leaves_failable_assignments_exports_and_tests_alone() {
 mod quality;
 
 mod security;
+
+mod r001_list;

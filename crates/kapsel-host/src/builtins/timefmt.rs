@@ -194,27 +194,20 @@ pub fn sleep(ctx: &mut Ctx, a: &[String]) -> i32 {
     let Ok(p) = getopt(ctx, a, &spec) else {
         return 2;
     };
-    if p.operands.is_empty() {
-        ctx.msg("missing operand");
-        return 1;
-    }
-    let mut total = 0.0f64;
-    for o in &p.operands {
-        let (num, mult) = match o.chars().last() {
-            Some('s') => (&o[..o.len() - 1], 1.0),
-            Some('m') => (&o[..o.len() - 1], 60.0),
-            Some('h') => (&o[..o.len() - 1], 3600.0),
-            Some('d') => (&o[..o.len() - 1], 86400.0),
-            _ => (o.as_str(), 1.0),
-        };
-        match num.parse::<f64>() {
-            Ok(v) if v >= 0.0 && v.is_finite() => total += v * mult,
-            _ => {
-                ctx.msg(&format!("invalid time interval '{o}'"));
-                return 1;
-            }
+    // The operands' meaning is shared with the check stage (KS-R001).
+    let ops: Vec<&str> = p.operands.iter().map(String::as_str).collect();
+    let total = match kapsel_plan::sem::sleep_seconds(&ops) {
+        Ok(t) => t,
+        Err(None) => {
+            ctx.msg("missing operand");
+            return 1;
         }
-    }
+        Err(Some(o)) => {
+            let m = format!("invalid time interval '{o}'");
+            ctx.msg(&m);
+            return 1;
+        }
+    };
     std::thread::sleep(std::time::Duration::from_secs_f64(total));
     0
 }

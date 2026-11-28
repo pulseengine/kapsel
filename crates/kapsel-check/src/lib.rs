@@ -16,6 +16,7 @@ use kapsel_plan::{
 use sha2::{Digest, Sha256};
 
 mod args;
+pub mod r001;
 mod status;
 pub use args::{XFlag, XVal, flag_names as builtin_flag_names, xflags_for as builtin_xflags};
 use args::{leading_literal, rm_danger, sed_in_place, spec_for, split_args, xflags_for, xsplit};
@@ -84,7 +85,7 @@ fn notes_for(rule: &str) -> Vec<String> {
         ],
         R001 => &[
             "`|| true` hides the exit status the next step or the caller needs to know the work failed (REQ-KS-012)",
-            "refused alike, judged with the `test` and `exit` code the run uses: a right-hand side of `||` that is `true` or `:` or has one as a pipeline stage; an `exit` that certainly runs with status 0 (`exit 0`, `exit 256`, `exit -0`, `exit \" 0\"`, a bare `exit` after status 0 or after `echo`/`printf`), also in a loop's condition or body; `!` of something that always fails (`false`, a false or malformed test, `export 1bad`, `X=$(false)`); a `test`/`[` that is true whatever its expansions are (literal words, a quoted expansion next to literal text, `$(false)`, which prints nothing); assignments with no `$(...)`, or whose last `$(...)` always ends with status 0; `export` of valid literal names with quoted values; a `for` loop with no items; a loop whose body never runs or always ends in one of these",
+            "refused alike: the right-hand sides of `||` in KS-R001's published list of forms that are 0 by construction (`kapsel explain KS-R001`), judged with the `test`, `exit`, `seq` and `sleep` code the run uses; anything outside the list is not claimed",
         ],
         R002 => &[
             "2>/dev/null appears in 21% of measured agent shell calls and hides the error the next step needs",

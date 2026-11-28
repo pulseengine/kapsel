@@ -130,7 +130,7 @@ pub const FORMS: &[Form] = &[
     },
     Form {
         id: "F06",
-        construct: "`!` of a command that always fails: `false`; `exit` with two operands (too many arguments, no exit); a bare `exit` in the last stage of a pipeline after a failure (also in a loop that runs once); `exit 0` with a redirect (it exits 0 or its redirect fails); `seq` or `sleep` with literal operands they reject; a test that is false or not \
+        construct: "`!` of a command that always fails: `false`; `exit` with two operands (too many arguments, no exit); a bare `exit` in the last stage of a pipeline after a failure (also in a loop that runs once), or `exit $X` there just after `X=1`; `exit 0` with a redirect (it exits 0 or its redirect fails); `seq` or `sleep` with literal operands they reject; a test that is false or not \
                     well-formed for every value (a missing `]` after a word that starts with \
                     known text, a comparison the known text decides, an integer comparison of \
                     a word that cannot be a number, a file test on `\"\"`); `export` of a name \

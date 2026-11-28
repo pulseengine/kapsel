@@ -586,7 +586,7 @@ mod tests {
         assert_eq!(ev(&[dash, k("!="), k("-o")]), True);
         assert_eq!(ev(&[dash, k("="), x]), False);
         assert_eq!(ev(&[x, k("="), k("(")]), False);
-        assert_eq!(ev(&[dash, k("="), k("-x")]), Unknown);
+        assert_eq!(ev(&[dash, k("="), k("-q")]), Unknown);
         // Integer comparisons: a lead that can never be a number is an error.
         assert_eq!(ev(&[x, k("-eq"), k("1")]).status(), Some(2));
         let one = TestArg::Word {

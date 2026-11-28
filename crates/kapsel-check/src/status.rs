@@ -472,8 +472,8 @@ fn export_model(s: &ast::SimpleCommand) -> Option<Export> {
     let always_fails = |p: &Pieces| {
         if !p.unknown {
             let v = &p.known;
-            if v.starts_with('-') {
-                v != "--" && !(v.len() > 1 && v[1..].chars().all(|c| c == 'p'))
+            if let Some(flags) = v.strip_prefix('-') {
+                v != "--" && !(!flags.is_empty() && flags.chars().all(|c| c == 'p'))
             } else {
                 !sem::valid_name(export_name(v))
             }

@@ -965,6 +965,9 @@ impl Cx<'_> {
 
     fn add(&mut self, w: &PWord, access: Access) {
         match w.as_literal() {
+            // An empty path names no file (the host reports it as not
+            // found), so there is nothing to grant.
+            Some(p) if p.is_empty() => {}
             Some(p) => {
                 // After a `cd` the relative paths mean something else.
                 if self.cd_seen && !p.starts_with('/') && !p.starts_with('~') {

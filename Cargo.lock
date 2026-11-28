@@ -1434,7 +1434,7 @@ dependencies = [
 name = "kapsel-aot-embed"
 version = "0.3.0-dev"
 dependencies = [
- "sha2 0.10.9",
+ "sha2 0.11.2",
 ]
 
 [[package]]
@@ -1453,7 +1453,7 @@ dependencies = [
  "kapsel-plan",
  "kapsel-syntax",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.2",
 ]
 
 [[package]]
@@ -1484,7 +1484,7 @@ dependencies = [
  "kapsel-plan",
  "ordeal",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.2",
  "wasm-encoder",
  "wasmparser",
  "wasmtime",
@@ -1537,7 +1537,7 @@ version = "0.3.0-dev"
 dependencies = [
  "kapsel-config",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.2",
 ]
 
 [[package]]
@@ -1552,7 +1552,7 @@ dependencies = [
  "regex",
  "rivet-yaml",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.2",
  "tempfile",
  "toml_edit",
  "wasmtime",
@@ -1570,7 +1570,7 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.2",
 ]
 
 [[package]]
@@ -1582,7 +1582,7 @@ dependencies = [
  "kapsel-syntax",
  "rivet-yaml",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.2",
 ]
 
 [[package]]
@@ -1592,7 +1592,7 @@ dependencies = [
  "kapsel-compile",
  "kapsel-plan",
  "serde_json",
- "sha2 0.10.9",
+ "sha2 0.11.2",
  "wat",
  "wsc",
  "wsc-attestation",

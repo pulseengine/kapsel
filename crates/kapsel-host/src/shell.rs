@@ -585,6 +585,14 @@ impl Shell {
                     ));
                 }
                 let path = &fields[0];
+                // An empty path names no file, never the current directory.
+                if path.is_empty() {
+                    return Err((
+                        ErrorClass::NotFound,
+                        Some(String::new()),
+                        "kapsel: '': No such file or directory".to_string(),
+                    ));
+                }
                 if r.op == ROp::Read {
                     if r.fd != 0 {
                         return Err(other(

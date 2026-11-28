@@ -201,6 +201,7 @@ impl Expected {
                     .chain(c.redirects.iter().filter_map(redirect_word))
                     .chain(c.assignments.iter().map(|(_, w)| w));
                 let ids = self.captures(words, stdin);
+                let captured = !ids.is_empty();
                 let mut ids = ids.into_iter();
                 let argv = argv_words.iter().map(|w| word(w, &mut ids)).collect();
                 let redirects = c.redirects.iter().map(|r| redirect(r, &mut ids)).collect();
@@ -231,6 +232,11 @@ impl Expected {
                     Ev::Return
                 };
                 self.evs.extend([Ev::If, exit, Ev::End]);
+                // KC-R23: with no command name, a call that succeeded takes
+                // the last capture's status.
+                if persist && captured {
+                    self.evs.extend([Ev::If, Ev::End]);
+                }
             }
             PStage::Call(c) => {
                 let ids = self.captures(c.assignments.iter().map(|(_, w)| w), stdin);

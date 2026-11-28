@@ -1,6 +1,7 @@
 //! echo printf pwd cd export exit test [
 
 use super::{Ctx, Spec, getopt};
+use crate::shell::errstr;
 use kapsel_plan::sem::{TestArg, TestOutcome, eval_test, exit_status, valid_name};
 
 /// Interprets backslash escapes as `echo -e` / `printf` do. Returns false if
@@ -527,6 +528,23 @@ pub fn pwd(ctx: &mut Ctx, a: &[String]) -> i32 {
     let Ok(_p) = getopt(ctx, a, &spec) else {
         return 2;
     };
+    // The working directory can be removed while the session is in it; GNU
+    // `pwd -P` then fails.
+    let cwd = ctx.sh.cwd.clone();
+    match std::fs::metadata(&cwd) {
+        Ok(md) if md.is_dir() => {}
+        Ok(_) => {
+            let m = format!("{}: Not a directory", cwd.display());
+            ctx.msg(&m);
+            return 1;
+        }
+        Err(e) => {
+            let op = cwd.display().to_string();
+            let m = format!("cannot access the working directory {op}: {}", errstr(&e));
+            ctx.io_fail(&op, &m, &e);
+            return 1;
+        }
+    }
     let s = format!("{}\n", ctx.sh.cwd.display());
     ctx.puts(&s);
     0
@@ -565,6 +583,8 @@ pub fn cd(ctx: &mut Ctx, a: &[String]) -> i32 {
                 return 1;
             }
         },
+        // `cd ""` stays where it is, as in dash.
+        Some("") => return 0,
         Some(t) => t.to_string(),
     };
     let Some(r) = ctx.rpath(&target) else {

@@ -79,6 +79,16 @@ the error names the construct, for example:
 Malformed input (an unterminated quote, a `|` with nothing after it) is
 reported with construct `syntax` and what the parser expected.
 
+A redirect on a file descriptor kapsel does not have is refused by the
+check stage, before anything runs (the run would stop at it with
+\"unsupported file descriptor\"). kapsel has standard input (0), output (1)
+and error (2) only: it reads with `<` and `<<` on 0, writes with `>` and
+`>>` on 1 or 2, and duplicates 2 onto 1 (`2>&1`) or 1 onto 2 (`>&2`):
+
+    true 3>/dev/null     # file descriptor 3
+    cat 0>out.txt        # writing on standard input
+    echo hi 1<&0         # duplicating 0 onto 1
+
 What to do instead:
 - backquotes: use `$(...)`.
 - subshell `( ... )`: run the commands in sequence; use `cd` and `cd -` or
@@ -87,6 +97,9 @@ What to do instead:
 - `${X:-default}`: assign the default first (`X=${X}`, then test it), or
   pass the value explicitly.
 - syntax errors: the `expected ... found ...` note says what is missing.
+- other file descriptors: redirect standard input, output or error instead
+  (`< in.txt`, `> out.txt`, `2> err.txt`, `2>&1`, `>&2`); to discard
+  output, use `> /dev/null`.
 ";
 
 /// KS-R001's explanation with its list of forms rendered from
@@ -118,7 +131,10 @@ Anything outside the list is not claimed, so it is not refused: for
 example `cmd || exit 1`, `cmd || false`, `cmd || X=$(cmd2)` (the status of
 the substitution), `cmd || test -n \"$X\"` (an expansion can be empty),
 `cmd || [ $X = y ]` (an unquoted expansion can split into any number of
-words; KS-R013 warns), `cmd || [ -e f ]` (the run decides), and commands
+words; KS-R013 warns), `cmd || [ -e f ]` (the run decides),
+`cmd || ! printf %d x` (whether `printf` reads an argument as a number is
+not modelled), `exit $X` after `X=1` (an unquoted value splits on IFS,
+which the run may inherit; `exit \"$X\"` is known), and commands
 that are 0 unless something outside the script fails: `echo`, `printf`,
 `date` and `export` with no operand fail when writing their output fails
 (`|| echo none` is KS-R011, a warning); `pwd` and `cd .` fail when the

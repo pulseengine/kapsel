@@ -63,6 +63,43 @@ const KAPSEL_EXIT_CODES: &[(i32, &str)] = &[
 const R000_HELP: &str = "rewrite it with pipes, redirects, `&&`, `||`, `;`, quoting, `$(...)` and \
                          `for`/`while`/`until` only";
 
+/// The help line for a redirect on a file descriptor the host does not
+/// support (KS-R000).
+const R000_FD_HELP: &str = "redirect only standard input, output and error: `< in.txt`, \
+                            `> out.txt`, `>> out.txt`, `2> err.txt`, `2>&1` or `>&2`; \
+                            to discard output use `> /dev/null`";
+
+/// What is wrong with a redirect the host refuses when it runs
+/// (`kapsel_host::shell`'s `apply_redirect`): reading other than on fd 0,
+/// writing other than on fd 1 or 2, duplicating other than 1 onto 2, 2 onto
+/// 1 or a descriptor onto itself. A heredoc on another fd than 0 and a
+/// descriptor above 2 duplicated onto itself are refused too: the host would
+/// feed the heredoc to standard input, and fd 3 and above are never open.
+fn unsupported_fd(op: ast::RedirectOp, fd: u32, target: &ast::RedirectTarget) -> Option<String> {
+    use ast::RedirectOp as Op;
+    let std = |n: u32| n <= 2;
+    match (op, target) {
+        (Op::Read | Op::Heredoc, _) if fd != 0 => Some(format!(
+            "redirects file descriptor {fd} for reading; only standard input (0) can be"
+        )),
+        (Op::Write | Op::Append, _) if fd != 1 && fd != 2 => Some(format!(
+            "redirects file descriptor {fd} for writing; only standard output (1) and error (2) \
+             can be"
+        )),
+        (Op::DupOut | Op::DupIn, ast::RedirectTarget::Fd { fd: to }) => {
+            let ok = (fd == *to && std(fd))
+                || (op == Op::DupOut && matches!((fd, *to), (1, 2) | (2, 1)));
+            (!ok).then(|| {
+                format!(
+                    "duplicates file descriptor {to} onto {fd}; only `2>&1` and `>&2` (and a \
+                     descriptor 0 to 2 onto itself) are supported"
+                )
+            })
+        }
+        _ => None,
+    }
+}
+
 /// Shells that `-c` turns into code-from-strings (KS-R004).
 const SHELLS: &[&str] = &["sh", "bash", "dash", "zsh", "ksh"];
 /// Programs that fetch from the network (KS-R006).
@@ -785,6 +822,18 @@ impl Cx<'_> {
             Op::Read | Op::DupIn | Op::Heredoc => 0,
             _ => 1,
         });
+        if let Some(what) = unsupported_fd(r.op, fd, &r.target) {
+            self.refuse(
+                R000,
+                format!(
+                    "`{}` {what} in kapsel's shell subset; it is refused before anything \
+                     runs instead of failing when it is reached",
+                    excerpt(self.source, r.span).trim()
+                ),
+                r.span,
+            );
+            self.help(R000_FD_HELP);
+        }
         let target = match &r.target {
             ast::RedirectTarget::Word { word } => {
                 let w = self.lower_word(word);

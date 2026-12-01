@@ -45,6 +45,65 @@ pub enum SeqError {
     ZeroIncrement,
 }
 
+/// `seq`'s arguments split into its flags and its operands, as the host
+/// reads them: `-s SEP`, `--separator SEP` or `-sSEP`; `-w` or
+/// `--equal-width`; `--` ends the flags; a word that starts with `-` and then
+/// a digit or `.` is a (negative) operand. Flags and operands may mix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeqArgs<'a> {
+    /// The separator (`-s`), or None for a newline.
+    pub sep: Option<&'a str>,
+    /// `-w`: pad to equal width.
+    pub equal: bool,
+    pub nums: Vec<&'a str>,
+}
+
+/// Why `seq`'s flags are not ones it accepts (status 2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SeqFlagError {
+    /// `-s` or `--separator` as the last argument.
+    MissingSeparator,
+    /// A flag `seq` does not know.
+    Unknown(String),
+}
+
+/// Splits `seq`'s arguments the way the host's `seq` does (the check stage
+/// reads literal operands with the same function).
+pub fn seq_args<'a>(a: &[&'a str]) -> Result<SeqArgs<'a>, SeqFlagError> {
+    let mut out = SeqArgs {
+        sep: None,
+        equal: false,
+        nums: Vec::new(),
+    };
+    let mut i = 0;
+    while i < a.len() {
+        let x = a[i];
+        i += 1;
+        let numlike = x.len() > 1
+            && x.starts_with('-')
+            && x[1..].starts_with(|c: char| c.is_ascii_digit() || c == '.');
+        if x == "-s" || x == "--separator" {
+            let Some(s) = a.get(i) else {
+                return Err(SeqFlagError::MissingSeparator);
+            };
+            out.sep = Some(s);
+            i += 1;
+        } else if let Some(s) = x.strip_prefix("-s").filter(|_| !numlike) {
+            out.sep = Some(s);
+        } else if x == "-w" || x == "--equal-width" {
+            out.equal = true;
+        } else if x == "--" {
+            out.nums.extend_from_slice(&a[i..]);
+            break;
+        } else if x.starts_with('-') && x.len() > 1 && !numlike {
+            return Err(SeqFlagError::Unknown(x.to_string()));
+        } else {
+            out.nums.push(x);
+        }
+    }
+    Ok(out)
+}
+
 /// `seq`'s operands as `(first, increment, last)`: `LAST`, `FIRST LAST` or
 /// `FIRST INCREMENT LAST`, each a finite number (surrounding white space is
 /// ignored).
@@ -614,5 +673,35 @@ mod tests {
         assert_eq!(sleep_seconds(&["1m", "2s"]), Ok(62.0));
         assert_eq!(sleep_seconds(&["-1"]), Err(Some("-1")));
         assert_eq!(sleep_seconds(&[]), Err(None));
+    }
+
+    /// The fourth review: `seq -- 2 1`, `seq -w 1 0`, `seq -s , 1 0` are
+    /// empty ranges; the flags are read here, once, for the host and the
+    /// check stage.
+    #[test]
+    fn seq_flags() {
+        fn ok<'a>(a: &[&'a str]) -> SeqArgs<'a> {
+            seq_args(a).unwrap()
+        }
+        assert_eq!(ok(&["--", "2", "1"]).nums, ["2", "1"]);
+        assert_eq!(ok(&["--", "-s", "1"]).nums, ["-s", "1"]);
+        let w = ok(&["-w", "1", "0"]);
+        assert!(w.equal);
+        assert_eq!(w.nums, ["1", "0"]);
+        let s = ok(&["-s", ",", "1", "0"]);
+        assert_eq!((s.sep, s.nums.as_slice()), (Some(","), &["1", "0"][..]));
+        assert_eq!(ok(&["-s:", "1"]).sep, Some(":"));
+        assert_eq!(ok(&["1", "--separator", ":", "2"]).nums, ["1", "2"]);
+        assert_eq!(ok(&["-1", "-.5"]).nums, ["-1", "-.5"]);
+        assert!(ok(&["--equal-width", "1"]).equal);
+        assert_eq!(seq_args(&["-s"]), Err(SeqFlagError::MissingSeparator));
+        assert_eq!(
+            seq_args(&["-x", "1"]),
+            Err(SeqFlagError::Unknown("-x".into()))
+        );
+        assert_eq!(
+            seq_args(&["--separator=,", "1"]),
+            Err(SeqFlagError::Unknown("--separator=,".into()))
+        );
     }
 }

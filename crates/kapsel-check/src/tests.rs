@@ -499,6 +499,7 @@ fn help_examples_pass_kapsel_s_own_check() {
     let mut helps: Vec<(&str, String)> =
         RULES.iter().map(|r| (*r, help_for(r, sample(r)))).collect();
     helps.push((R000, R000_HELP.to_string()));
+    helps.push((R000, R000_FD_HELP.to_string()));
     for name in ["perl", "awk", "jq", "yq", "python3", "node"] {
         helps.push((R009, covering_builtin(name).unwrap().to_string()));
     }
@@ -1238,6 +1239,67 @@ fn r001_leaves_failable_assignments_exports_and_tests_alone() {
             "{src:?}: {:?}",
             rules(&src)
         );
+    }
+}
+
+/// Fourth review: `true 3>/dev/null` passed the check and failed at run
+/// time ("unsupported file descriptor"). The check refuses exactly the
+/// redirects the host's `apply_redirect` refuses, plus a heredoc on another
+/// fd than 0 (the host would feed it to standard input) and fd 3 and above
+/// duplicated onto themselves (never open).
+#[test]
+fn redirects_on_unsupported_file_descriptors_are_refused() {
+    for src in [
+        "true 3>/dev/null",
+        "true 3>>f",
+        "cat 0>f",
+        "cat 0>>f",
+        "cat 3<a",
+        "cat 1<a",
+        "cat 2<a",
+        "echo hi 2>&3",
+        "echo hi 3>&1",
+        "echo hi 0>&1",
+        "echo hi 1>&0",
+        "echo hi 3>&3",
+        "echo hi 1<&0",
+        "cat <&1",
+        "cat 3<&3",
+        "cat 3<<EOF\nx\nEOF\n",
+        "for i in a; do true 4>/dev/null; done",
+    ] {
+        let out = run(src);
+        let f: Vec<&Finding> = findings(&out)
+            .into_iter()
+            .filter(|f| f.rule == "KS-R000")
+            .collect();
+        assert!(
+            matches!(out, CheckOutcome::Refused(_)) && f.len() == 1,
+            "{src:?}: {:?}",
+            findings(&out)
+        );
+        assert_eq!(f[0].severity, Severity::Refuse);
+        assert_eq!(f[0].help.as_deref(), Some(R000_FD_HELP), "{src:?}");
+        assert!(f[0].message.contains("file descriptor"), "{}", f[0].message);
+    }
+    for src in [
+        "cat < a",
+        "cat 0<a",
+        "echo hi > f",
+        "echo hi 1>f",
+        "echo hi 2>f",
+        "echo hi >> f",
+        "echo hi 2>>f",
+        "echo hi 2>&1",
+        "echo hi >&2",
+        "echo hi 1>&2",
+        "echo hi 1>&1",
+        "echo hi 2>&2",
+        "cat 0<&0",
+        "cat <<EOF\nx\nEOF\n",
+        "cat 0<<EOF\nx\nEOF\n",
+    ] {
+        assert!(!rules(src).contains(&"KS-R000".to_string()), "{src:?}");
     }
 }
 

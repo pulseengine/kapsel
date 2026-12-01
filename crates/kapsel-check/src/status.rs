@@ -47,10 +47,142 @@ fn is_true(s: &ast::SimpleCommand) -> Option<String> {
     name_of(s).filter(|n| n == "true" || n == ":")
 }
 
-/// A command whose status is 0 unless writing its output fails (`echo`,
-/// `printf`): enough for a bare `exit` after it to count as exiting 0.
+/// A command whose status is 0 unless writing its output fails: enough for a
+/// bare `exit` after it to count as exiting 0. `echo` with literal operands,
+/// or `printf` with a literal format whose every directive is one that
+/// takes any argument (`%s`, `%b`, `%c`, `%%`, with flags, a width and a
+/// precision written as digits), and literal arguments; in both cases with
+/// no redirect, since a redirect can fail (`echo hi > /etc/nope` is 1).
+/// `printf "%d" x`, `printf "%q"` (1) and a bare `printf` (2) fail
+/// (fourth review).
 fn is_echo_like(s: &ast::SimpleCommand) -> bool {
-    matches!(name_of(s).as_deref(), Some("echo" | "printf"))
+    if !s.redirects.is_empty() || !s.assignments.is_empty() {
+        return false;
+    }
+    let Some(words) = s
+        .words
+        .iter()
+        .map(literal_of)
+        .collect::<Option<Vec<String>>>()
+    else {
+        return false;
+    };
+    match words.first().map(String::as_str) {
+        Some("echo") => true,
+        Some("printf") => {
+            let mut ops = &words[1..];
+            if ops.first().map(String::as_str) == Some("--") {
+                ops = &ops[1..];
+            }
+            ops.first()
+                .is_some_and(|f| !(f.starts_with('-') && f.len() > 1) && printf_format_ok(f))
+        }
+        _ => false,
+    }
+}
+
+/// True when `printf` with these literal operands certainly fails, as the
+/// host's `printf` reads them: no format (status 2), a format that starts
+/// with `-` (2), or a directive it does not know (`%q`, a `%` with no
+/// conversion: 1) that the first pass over the format reaches. `\c` in the
+/// format, and `%b` (whose argument may hold `\c`), can stop the output
+/// before it, so nothing after them is claimed. A number that does not
+/// parse (`printf %d x`) is not modelled here.
+fn printf_always_fails(ops: &[String]) -> bool {
+    let ops = match ops.first().map(String::as_str) {
+        Some("--") => &ops[1..],
+        _ => ops,
+    };
+    let Some(f) = ops.first() else {
+        return true;
+    };
+    if f.starts_with('-') && f.len() > 1 {
+        return true;
+    }
+    let c: Vec<char> = f.chars().collect();
+    let mut i = 0;
+    while i < c.len() {
+        match c[i] {
+            '\\' if c.get(i + 1) == Some(&'c') => return false,
+            '\\' => i += 2,
+            '%' => {
+                i += 1;
+                while i < c.len() && matches!(c[i], '-' | '+' | ' ' | '0' | '#') {
+                    i += 1;
+                }
+                if c.get(i) == Some(&'*') {
+                    i += 1;
+                } else {
+                    while i < c.len() && c[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                }
+                if c.get(i) == Some(&'.') {
+                    i += 1;
+                    if c.get(i) == Some(&'*') {
+                        i += 1;
+                    } else {
+                        while i < c.len() && c[i].is_ascii_digit() {
+                            i += 1;
+                        }
+                    }
+                }
+                while i < c.len() && matches!(c[i], 'l' | 'h' | 'L' | 'q' | 'j' | 'z' | 't') {
+                    i += 1;
+                }
+                match c.get(i) {
+                    Some('b') => return false,
+                    Some(
+                        '%' | 's' | 'c' | 'd' | 'i' | 'u' | 'o' | 'x' | 'X' | 'f' | 'F' | 'e' | 'E'
+                        | 'g' | 'G',
+                    ) => i += 1,
+                    _ => return true,
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    false
+}
+
+/// True when every `%` directive of a `printf` format is one the host's
+/// `printf` accepts with any argument (or none): flags `-+ 0#`, a width and
+/// a precision of digits only (`*` reads an argument as a number), length
+/// letters, and the conversion `s`, `b`, `c` or `%`. Backslash escapes in
+/// the format never fail (`\c` stops the output, status 0).
+fn printf_format_ok(f: &str) -> bool {
+    let c: Vec<char> = f.chars().collect();
+    let mut i = 0;
+    while i < c.len() {
+        match c[i] {
+            // An escape's character is never a directive (`\%`).
+            '\\' => i += 2,
+            '%' => {
+                i += 1;
+                while i < c.len() && matches!(c[i], '-' | '+' | ' ' | '0' | '#') {
+                    i += 1;
+                }
+                while i < c.len() && c[i].is_ascii_digit() {
+                    i += 1;
+                }
+                if c.get(i) == Some(&'.') {
+                    i += 1;
+                    while i < c.len() && c[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                }
+                while i < c.len() && matches!(c[i], 'l' | 'h' | 'L' | 'q' | 'j' | 'z' | 't') {
+                    i += 1;
+                }
+                if !matches!(c.get(i), Some('s' | 'b' | 'c' | '%')) {
+                    return false;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    true
 }
 
 /// True when a word holds a command substitution anywhere.
@@ -535,6 +667,11 @@ fn literal_operands(s: &ast::SimpleCommand, negative_ok: bool) -> Option<Vec<Str
         .then_some(words)
 }
 
+/// The arguments of a command when every word is literal.
+fn literal_words(s: &ast::SimpleCommand) -> Option<Vec<String>> {
+    s.words[1..].iter().map(literal_of).collect()
+}
+
 /// `sleep` with literal durations it accepts, or `seq` with literal operands
 /// whose range is empty: no output, status 0.
 fn builtin_zero(s: &ast::SimpleCommand, src: &str) -> Option<String> {
@@ -548,9 +685,11 @@ fn builtin_zero(s: &ast::SimpleCommand, src: &str) -> Option<String> {
             })
         }
         "seq" => {
-            let ops = literal_operands(s, true)?;
-            let refs: Vec<&str> = ops.iter().map(String::as_str).collect();
-            let (first, inc, last) = sem::seq_range(&refs).ok()?;
+            let words = literal_words(s)?;
+            let refs: Vec<&str> = words.iter().map(String::as_str).collect();
+            // Flags as the host's `seq` reads them (`--`, `-w`, `-s SEP`).
+            let args = sem::seq_args(&refs).ok()?;
+            let (first, inc, last) = sem::seq_range(&args.nums).ok()?;
             sem::seq_past_end(first, inc, last).then(|| {
                 format!(
                     "`{t}` is an empty range: it prints nothing, so nothing can fail, and its \
@@ -572,10 +711,11 @@ fn builtin_fails(s: &ast::SimpleCommand, src: &str) -> Option<String> {
             sem::sleep_seconds(&refs).is_ok()
         }
         "seq" => {
-            let ops = literal_operands(s, true)?;
-            let refs: Vec<&str> = ops.iter().map(String::as_str).collect();
-            sem::seq_range(&refs).is_ok()
+            let words = literal_words(s)?;
+            let refs: Vec<&str> = words.iter().map(String::as_str).collect();
+            sem::seq_args(&refs).is_ok_and(|a| sem::seq_range(&a.nums).is_ok())
         }
+        "printf" => !printf_always_fails(&literal_words(s)?),
         _ => return None,
     };
     (!ok).then(|| format!("`{t}` has operands the built-in rejects, and always fails"))
@@ -605,8 +745,9 @@ enum Operand {
 /// known before the run. A word expands to nothing when it is an unquoted
 /// substitution of a command that prints nothing (`$(true)`); `$X` of a
 /// variable the list just set to literal text (`known`: `X=`, `X=1`) is that
-/// text, split into fields when unquoted. Known text next to such a substitution is the operand
-/// (`exit 0"$(true)"` is `exit 0`).
+/// text when quoted, and no field when unquoted and empty (an unquoted
+/// non-empty value splits on IFS, which is not known). Known text next to
+/// such a substitution is the operand (`exit 0"$(true)"` is `exit 0`).
 fn exit_operand(s: &ast::SimpleCommand, known: &[(String, String)]) -> Option<Operand> {
     if name_of(s).as_deref() != Some("exit") || !quiet(s) {
         return None;
@@ -621,12 +762,12 @@ fn exit_operand(s: &ast::SimpleCommand, known: &[(String, String)]) -> Option<Op
                 .map(|(_, v)| v.clone())
         };
         match w.parts.as_slice() {
-            [ast::WordPart::Param { name }] if let Some(v) = value(name) => {
-                ops.extend(
-                    v.split([' ', '\t', '\n'])
-                        .filter(|f| !f.is_empty())
-                        .map(str::to_string),
-                );
+            // Unquoted, only an empty value is known: it is no field
+            // whatever IFS holds. A non-empty one splits on IFS, which the
+            // script may set anywhere before the line, or the run may
+            // inherit from the environment (`IFS=0; ... X=0; exit $X` exits
+            // 2, fourth review), so its fields are the run's.
+            [ast::WordPart::Param { name }] if value(name).is_some_and(|v| v.is_empty()) => {
                 continue;
             }
             [ast::WordPart::DoubleQuoted { parts }]
@@ -786,6 +927,12 @@ fn body_start(f: &ast::ForLoop, prev: Prev) -> Prev {
     }
 }
 
+/// The status before a `while` / `until` loop's body: its condition's, 0
+/// for `while` and non-zero for `until`.
+fn body_first(w: &ast::WhileLoop) -> Prev {
+    if w.until { Prev::Fails } else { Prev::Zero }
+}
+
 /// A `for` list with at least one item: a quoted word, or one with literal
 /// text and no unquoted expansion, is exactly one item.
 fn some_item(f: &ast::ForLoop) -> bool {
@@ -804,11 +951,13 @@ enum Q {
     CmdExitsZero,
     CmdExitsNonzero,
     CmdMayExit,
+    CmdMayExitNonzero,
     NeverRuns,
     ListZero,
     ListFails,
     ListExits,
     ListMayExit,
+    ListMayExitNonzero,
     ListExitsZero,
 }
 
@@ -841,11 +990,13 @@ impl V {
 }
 
 /// One and-or list, run in order: whether it certainly exits with status 0,
-/// whether it may exit, and what is known about its status after.
+/// whether it may exit (and whether with a status that may not be 0), and
+/// what is known about its status after.
 struct Walk {
     exits_zero: Option<String>,
     exits_nonzero: bool,
     may_exit: bool,
+    may_exit_nonzero: bool,
     after: Prev,
 }
 
@@ -887,7 +1038,10 @@ impl A<'_> {
         self.cached(cmd_key(c, Q::CmdExitsNonzero, prev), |a| {
             V::Bool(match c {
                 ast::Command::Simple(s) => exit_nonzero(s, prev, &[]),
-                ast::Command::While(w) => a.list_exits(&w.condition, prev) == Some(false),
+                ast::Command::While(w) => {
+                    a.list_exits(&w.condition, prev) == Some(false)
+                        || (a.endless(w) && a.list_exits(&w.body, body_first(w)) == Some(false))
+                }
                 ast::Command::For(f) => some_item(f) && a.list_exits(&f.body, prev) == Some(false),
             })
         })
@@ -900,12 +1054,7 @@ impl A<'_> {
         self.cached(cmd_key(c, Q::CmdExitsZero, prev), |a| {
             V::Why(match c {
                 ast::Command::Simple(s) => exit_zero(s, prev, &[], a.src),
-                ast::Command::While(w) => a.list_exits_zero(&w.condition, prev).map(|why| {
-                    format!(
-                        "the `{}` loop's condition exits with status 0 ({why})",
-                        if w.until { "until" } else { "while" }
-                    )
-                }),
+                ast::Command::While(w) => a.while_exits_zero(w, prev),
                 ast::Command::For(f) if some_item(f) => a.list_exits_zero(&f.body, prev).map(|why| {
                     format!(
                         "the `for` loop runs its body at least once, and it exits with status 0 \
@@ -916,6 +1065,44 @@ impl A<'_> {
             })
         })
         .why()
+    }
+
+    /// Why running the `while` / `until` loop certainly ends the script with
+    /// status 0: its condition does, or its condition never stops the loop
+    /// (and never exits) and its body, which then certainly runs, does. The
+    /// one rule for a loop that is a command of its own and for a loop
+    /// nested in another loop's body (fourth review: `for i in a; do while
+    /// true; do exit 0; done; done` was missed).
+    fn while_exits_zero(&self, w: &ast::WhileLoop, prev: Prev) -> Option<String> {
+        let kw = if w.until { "until" } else { "while" };
+        if let Some(why) = self.list_exits_zero(&w.condition, prev) {
+            return Some(format!(
+                "the `{kw}` loop's condition exits with status 0 ({why})"
+            ));
+        }
+        if !self.endless(w) {
+            return None;
+        }
+        self.list_exits_zero(&w.body, body_first(w)).map(|why| {
+            format!(
+                "the `{kw}` loop's condition always lets the body run, and the body exits with \
+                 status 0 ({why})"
+            )
+        })
+    }
+
+    /// True when the loop's condition never stops it and never exits: the
+    /// loop ends only by an `exit` in its body, so it has no status of its
+    /// own.
+    fn endless(&self, w: &ast::WhileLoop) -> bool {
+        if self.list_may_exit(&w.condition) {
+            return false;
+        }
+        if w.until {
+            self.list_fails(&w.condition).is_some()
+        } else {
+            self.list_zero(&w.condition).is_some()
+        }
     }
 
     /// Why the loop's body never runs.
@@ -948,6 +1135,31 @@ impl A<'_> {
                 ast::Command::While(w) => {
                     a.list_may_exit(&w.condition)
                         || (a.never_runs(c).is_none() && a.list_may_exit(&w.body))
+                }
+            })
+        })
+        .bool()
+    }
+
+    /// True when running `c` (as a pipeline of one, after status `prev`)
+    /// may run an `exit` whose status is not certainly 0. `cat a && exit 0`
+    /// may exit, but only with 0.
+    fn command_may_exit_nonzero(&self, c: &ast::Command, prev: Prev) -> bool {
+        self.cached(cmd_key(c, Q::CmdMayExitNonzero, prev), |a| {
+            V::Bool(match c {
+                ast::Command::Simple(s) => {
+                    a.command_may_exit(c) && exit_zero(s, prev, &[], a.src).is_none()
+                }
+                ast::Command::For(f) => {
+                    a.never_runs(c).is_none()
+                        && a.list_may_exit_nonzero(&f.body, body_start(f, prev))
+                }
+                // Each run of the condition after the first starts with the
+                // body's status.
+                ast::Command::While(w) => {
+                    a.list_may_exit_nonzero(&w.condition, Prev::Unknown)
+                        || (a.never_runs(c).is_none()
+                            && a.list_may_exit_nonzero(&w.body, body_first(w)))
                 }
             })
         })
@@ -1021,26 +1233,12 @@ impl A<'_> {
                         "the `{kw}` loop's body never runs ({why}), so the loop's status is 0"
                     ));
                 }
-                // A condition that may exit can end the script with any status.
-                if self.list_may_exit(&w.condition) {
+                // A condition that may exit can end the script with any
+                // status; one that never stops the loop leaves it no status
+                // of its own (the body exiting 0 was answered above, by
+                // `command_exits_zero`).
+                if self.list_may_exit(&w.condition) || self.endless(w) {
                     return None;
-                }
-                // A condition that never stops the loop: it ends only by an
-                // exit, so it has no status of its own.
-                let endless = if w.until {
-                    self.list_fails(&w.condition).is_some()
-                } else {
-                    self.list_zero(&w.condition).is_some()
-                };
-                if endless {
-                    // Unless the body, which then certainly runs, exits 0.
-                    let first = if w.until { Prev::Fails } else { Prev::Zero };
-                    return self.list_exits_zero(&w.body, first).map(|why| {
-                        format!(
-                            "the `{kw}` loop's condition always lets the body run, and the body \
-                             exits with status 0 ({why})"
-                        )
-                    });
                 }
                 self.list_zero(&w.body).map(|why| {
                     format!(
@@ -1230,6 +1428,7 @@ impl A<'_> {
     fn walk(&self, item: &ast::AndOrList, prev: Prev, known: &[(String, String)]) -> Walk {
         let mut state = prev;
         let mut may_exit = false;
+        let mut may_exit_nonzero = false;
         let pipes = std::iter::once((None, &item.first))
             .chain(item.rest.iter().map(|(op, p)| (Some(*op), p)));
         for (op, p) in pipes {
@@ -1250,11 +1449,17 @@ impl A<'_> {
                     ast::Command::Simple(s) => exit_zero(s, before, empt, self.src),
                     _ => self.command_exits_zero(c, before),
                 };
-                if certain && let Some(why) = exits_zero {
+                // An earlier pipeline of the item that may have exited with
+                // another status keeps this from being the item's certain end.
+                if certain
+                    && !may_exit_nonzero
+                    && let Some(why) = exits_zero.clone()
+                {
                     return Walk {
                         exits_zero: Some(why),
                         exits_nonzero: false,
                         may_exit: true,
+                        may_exit_nonzero: false,
                         after: Prev::Zero,
                     };
                 }
@@ -1267,10 +1472,15 @@ impl A<'_> {
                         exits_zero: None,
                         exits_nonzero: true,
                         may_exit: true,
+                        may_exit_nonzero: true,
                         after: Prev::Fails,
                     };
                 }
                 may_exit |= self.command_may_exit(c);
+                may_exit_nonzero |= match c {
+                    ast::Command::Simple(_) => self.command_may_exit(c) && exits_zero.is_none(),
+                    _ => self.command_may_exit_nonzero(c, before),
+                };
             }
             let after = self.pipeline_prev(p, before);
             state = if certain {
@@ -1284,8 +1494,8 @@ impl A<'_> {
                 }
             };
         }
-        // `echo` / `printf` count as 0 (unless writing fails), for a bare
-        // `exit` after them.
+        // `echo` / `printf` that cannot fail but for writing count as 0, for
+        // a bare `exit` after them.
         if item.rest.is_empty()
             && !item.first.negated
             && let [ast::Command::Simple(s)] = item.first.commands.as_slice()
@@ -1297,6 +1507,7 @@ impl A<'_> {
             exits_zero: None,
             exits_nonzero: false,
             may_exit,
+            may_exit_nonzero,
             after: state,
         }
     }
@@ -1337,13 +1548,28 @@ impl A<'_> {
         .bool()
     }
 
+    /// True when running the list (after status `start`) may run an `exit`
+    /// whose status is not certainly 0.
+    fn list_may_exit_nonzero(&self, items: &[ast::AndOrList], start: Prev) -> bool {
+        self.cached(list_key_from(items, Q::ListMayExitNonzero, start), |a| {
+            V::Bool(
+                a.walks(items, start)
+                    .iter()
+                    .any(|(w, _)| w.may_exit_nonzero),
+            )
+        })
+        .bool()
+    }
+
     /// Why running the list certainly ends the script with status 0.
     fn list_exits_zero(&self, items: &[ast::AndOrList], start: Prev) -> Option<String> {
         self.cached(list_key_from(items, Q::ListExitsZero, start), |a| {
             V::Why(
+                // An item before it that may exit only with status 0 does
+                // not change the status the script ends with.
                 a.walks(items, start)
                     .into_iter()
-                    .find(|(w, _)| w.exits_zero.is_some() || w.may_exit)
+                    .find(|(w, _)| w.exits_zero.is_some() || w.may_exit_nonzero)
                     .and_then(|(w, _)| w.exits_zero),
             )
         })
@@ -1381,15 +1607,28 @@ impl A<'_> {
     fn list_zero_from(&self, items: &[ast::AndOrList], start: Prev) -> Option<String> {
         self.cached(list_key_from(items, Q::ListZero, start), |a| {
             let mut why = None;
+            let mut exits_zero_maybe = false;
             for ((w, before), item) in a.walks(items, start).into_iter().zip(items) {
-                // Nothing after an unconditional exit runs; `cat a || exit 1;
-                // true` can end with status 1.
-                if w.exits_zero.is_some() || w.may_exit {
+                // Nothing after an unconditional exit runs.
+                if w.exits_zero.is_some() {
                     return V::Why(w.exits_zero);
                 }
+                // `cat a || exit 1; true` can end with status 1. An item that
+                // may exit only with status 0 (`cat a && exit 0; true`) ends
+                // the list with 0 or goes on (fourth review).
+                if w.may_exit_nonzero {
+                    return V::Why(None);
+                }
+                exits_zero_maybe |= w.may_exit;
                 why = a.and_or_zero(item, before);
             }
-            V::Why(why)
+            V::Why(why.map(|why| {
+                if exits_zero_maybe {
+                    format!("{why}; every `exit` that may run before it exits with status 0")
+                } else {
+                    why
+                }
+            }))
         })
         .why()
     }

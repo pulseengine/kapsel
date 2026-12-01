@@ -37,6 +37,55 @@ fn err(o: &std::process::Output) -> String {
 const S005_SCRIPT: &str =
     "mkdir -p results\necho a > results/a.txt\ncat results/a.txt\nrm -r reslts\n";
 
+/// Fourth review: `true 3>/dev/null` got a plan and then failed at run time
+/// with "unsupported file descriptor". The check refuses a redirect on a
+/// file descriptor the host does not support (KS-R000), before anything
+/// runs, and `kapsel explain KS-R000` says what to write instead.
+#[test]
+fn a_redirect_on_an_unsupported_file_descriptor_is_refused_before_it_runs() {
+    let e = Env::new();
+    for script in [
+        "true 3>/dev/null",
+        "echo hi > made.txt; true 3>/dev/null",
+        "cat 0>made.txt",
+        "cat 3<a",
+        "echo hi 1<&0",
+        "echo hi 2>&3",
+        "cat 3<<EOF\nx\nEOF",
+    ] {
+        let o = e.cmd().args(["-c", script]).output().unwrap();
+        assert_eq!(o.status.code(), Some(65), "{script:?}: {}", err(&o));
+        assert!(
+            err(&o).contains("error[KS-R000]"),
+            "{script:?}: {}",
+            err(&o)
+        );
+        assert!(
+            err(&o).contains("2>&1"),
+            "{script:?}: the help: {}",
+            err(&o)
+        );
+        assert!(
+            !e.dir.path().join("made.txt").exists(),
+            "{script:?} ran something"
+        );
+    }
+    // The redirects kapsel has still run.
+    let o = e
+        .cmd()
+        .args(["-c", "echo hi 2>&1 >&2 1>&1 0<&0 2>/dev/null </dev/null"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let x = e.cmd().args(["explain", "KS-R000"]).output().unwrap();
+    assert!(out(&x).contains("true 3>/dev/null"), "{}", out(&x));
+    assert!(
+        out(&x).contains("unsupported file descriptor"),
+        "{}",
+        out(&x)
+    );
+}
+
 #[test]
 fn explain_prints_the_long_form_text() {
     let e = Env::new();

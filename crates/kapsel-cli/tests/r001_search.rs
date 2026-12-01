@@ -85,6 +85,58 @@ fn the_list_and_the_review_bypasses_are_refused_through_the_binary() {
     }
 }
 
+/// The fourth review's false refusals, through the binary: each was refused
+/// as always 0 on afab2b8, and each gets a plan and exits with the status
+/// that follows it.
+#[test]
+fn review4_false_refusals_run_and_fail() {
+    let dir = tempfile::tempdir().unwrap();
+    for (script, want) in [
+        (
+            "cat missing.txt || for i in a; do printf \"%d\" x; exit; done",
+            1,
+        ),
+        (
+            "cat missing.txt || for i in a; do printf \"%q\" x; exit; done",
+            1,
+        ),
+        ("cat missing.txt || for i in a; do printf; exit; done", 2),
+        (
+            "cat missing.txt || for i in a; do echo hi > /etc/nope; exit; done",
+            1,
+        ),
+        (
+            "IFS=0; cat missing.txt || for i in a; do X=0; exit $X; done",
+            2,
+        ),
+    ] {
+        let o = Command::new(kapsel())
+            .current_dir(dir.path())
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("KAPSEL_HOME", dir.path().join("home"))
+            .args(["-c", script])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(!err.contains("KS-R001"), "{script:?}: {err}");
+        assert_eq!(o.status.code(), Some(want), "{script:?}: {err}");
+    }
+    // The value of an unquoted `$X` splits on an IFS the run inherits too.
+    let o = Command::new(kapsel())
+        .current_dir(dir.path())
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("KAPSEL_HOME", dir.path().join("home"))
+        .env("IFS", "0")
+        .args(["-c", "cat missing.txt || for i in a; do X=0; exit $X; done"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2));
+}
+
 // ---- the allowlist and its witnesses ---------------------------------------------
 
 /// A construct that is 0 in the search's environments but can fail.
@@ -195,7 +247,8 @@ const POOL: &[&str] = &[
 
 /// Files named like operators, for file tests on them (`test -e -o`).
 const OP_FILES: &[&str] = &[
-    "-o", "-n", "-z", "-e", "-f", "=", "!", "(", "y", "f", "nofile",
+    "-o", "-n", "-z", "-e", "-f", "=", "!", "(", "y", "f", "nofile", "1", "0", "+0", "256", "-256",
+    " 0",
 ];
 const OP_DIRS: &[&str] = &["d", ">", "<", "x", "-d"];
 
@@ -336,6 +389,9 @@ fn every_allowlist_entry_fails_in_its_witness_environment() {
                 "date",
                 "date +%Y",
                 "seq 1",
+                "seq -w 1",
+                "seq -s , 1 2",
+                "printf '%s\\n' x",
                 "export",
                 "export -p",
                 "export -p -p",
@@ -556,6 +612,20 @@ const BUILTINS: &[(&str, &[Tag])] = &[
     ("seq 0", &[]),
     ("seq 1", &[Tag::Writes]),
     ("seq 0 x", &[]),
+    // Flags as the host's `seq` reads them (fourth review).
+    ("seq -- 2 1", &[]),
+    ("seq -w 1 0", &[]),
+    ("seq -s , 1 0", &[]),
+    ("seq -s: 3 1", &[]),
+    ("seq -w 1", &[Tag::Writes]),
+    ("seq -s , 1 2", &[Tag::Writes]),
+    ("seq -q 1 0", &[]),
+    // `printf` whose format or operands fail, a redirect that fails (fourth
+    // review: each counted as 0 before a bare `exit`).
+    ("printf %q x", &[]),
+    ("printf", &[]),
+    ("printf '%s\\n' x", &[Tag::Writes]),
+    ("echo x > out.txt", &[Tag::Writes, Tag::FileRedirect]),
     ("date", &[Tag::Writes]),
     ("date +%Y", &[Tag::Writes]),
     ("echo x", &[Tag::Writes]),
@@ -595,6 +665,11 @@ const UNTIL_COND: &[&str] = &[
     "! [ \"x$V\"",
 ];
 
+/// The last command of the body of a loop whose condition never stops it
+/// (`while true`, `until false`): an `exit` that certainly exits, so the
+/// loop ends (fourth review: such a loop nested in another was missed).
+const ENDLESS_EXIT: &[&str] = &["exit 0", "exit 3", "exit", "exit 256", "exit -256"];
+
 /// Loop items use `$L`, not the `$V` of the tests, so a loop that runs
 /// does not tell a test in its body what `$V` is.
 const FOR_ITEMS: &[&str] = &["a", "b", "$L", "\"$L\"", "$(false)", "\"\"", "$L $L"];
@@ -607,7 +682,7 @@ fn tags_of_example(s: &str) -> Vec<Tag> {
     }
     let first = s.split_whitespace().next().unwrap_or("");
     let listing = matches!(s, "export" | "export -p" | "export -p -p");
-    if matches!(first, "echo" | "printf" | "date" | "pwd") || listing || s == "seq 1" {
+    if matches!(first, "echo" | "printf" | "date" | "pwd" | "seq") || listing {
         t.push(Tag::Writes);
     }
     if s.split(' ').any(|w| w == "$V" || w == "$X") && (first == "[" || first == "test") {
@@ -748,7 +823,15 @@ impl Gen {
         if depth == 0 || !self.rng.chance(30) {
             return self.simple();
         }
-        match self.rng.below(3) {
+        match self.rng.below(4) {
+            3 => {
+                let head = self
+                    .rng
+                    .pick(&["while true", "while :", "until false", "until ! :"]);
+                let body = self.list(depth - 1);
+                let end = self.rng.pick(ENDLESS_EXIT);
+                format!("{head}; do {body}; {end}; done")
+            }
             0 => {
                 let n = self.rng.below(3);
                 let items: Vec<&str> = (0..n).map(|_| self.rng.pick(FOR_ITEMS)).collect();
@@ -980,7 +1063,7 @@ fn generated_rhs_with_a_plan_can_fail_somewhere() {
                         None => always_zero
                             .lock()
                             .unwrap()
-                            .push(format!("{rhs}   (constructs: {tags:?})")),
+                            .push(format!("{rhs:?}   (constructs: {tags:?})")),
                     }
                 }
             });

@@ -123,6 +123,117 @@ fn every_review_finding_is_on_the_list() {
     assert!(!r001_refused("while ! [ \"x$V\"; do :; done"));
 }
 
+/// The fourth review's missed forms: each exits 0 after `cat missing.txt ||`
+/// and got a plan on afab2b8. Each is an example in r001::FORMS (F09, F11).
+const REVIEW4_BYPASSES: &[&str] = &[
+    "for i in a; do while true; do exit 0; done; done",
+    "while true; do while true; do exit 0; done; done",
+    "while cat missing2; do while true; do exit 0; done; done",
+    "for i in a; do cat a && exit 0; true; done",
+    "seq -- 2 1",
+    "seq -w 1 0",
+    "seq -s , 1 0",
+];
+
+/// The fourth review's false refusals: refused on afab2b8 as always 0, but
+/// each can fail (the status it exits with after `cat missing.txt ||`, as
+/// the binary runs it in an empty directory, follows each).
+pub(crate) const REVIEW4_CAN_FAIL: &[(&str, &str, i32)] = &[
+    ("", "for i in a; do printf \"%d\" x; exit; done", 1),
+    ("", "for i in a; do printf \"%q\" x; exit; done", 1),
+    ("", "for i in a; do printf; exit; done", 2),
+    ("", "for i in a; do echo hi > /etc/nope; exit; done", 1),
+    ("IFS=0; ", "for i in a; do X=0; exit $X; done", 2),
+];
+
+#[test]
+fn review4_bypasses_are_refused_and_its_false_refusals_are_not() {
+    for rhs in REVIEW4_BYPASSES {
+        let src = format!("cat missing.txt || {rhs}\n");
+        assert!(r001_refused(rhs), "{rhs:?}: {:?}", rules(&src));
+    }
+    let examples: Vec<&str> = FORMS
+        .iter()
+        .flat_map(|f| f.refused.iter().copied())
+        .collect();
+    for rhs in &REVIEW4_BYPASSES[..2] {
+        assert!(examples.contains(rhs), "{rhs:?} is not an example");
+    }
+    for (pre, rhs, _) in REVIEW4_CAN_FAIL {
+        let src = format!("{pre}cat missing.txt || {rhs}\n");
+        assert!(
+            !rules(&src).contains(&"KS-R001".to_string()),
+            "{src:?} is refused: {:?}",
+            findings(&run(&src))
+                .iter()
+                .map(|f| &f.message)
+                .collect::<Vec<_>>()
+        );
+    }
+    // The same with the IFS assignment anywhere before, or none: the value
+    // of an unquoted `$X` splits on an IFS the run may inherit.
+    for src in [
+        "IFS=0\ncat a\ncat missing.txt || for i in a; do X=0; exit $X; done\n",
+        "cat missing.txt || for i in a; do X=0; exit $X; done\n",
+        "cat missing.txt || ! cat a | for i in a; do X=1; exit $X; done\n",
+    ] {
+        assert!(!rules(src).contains(&"KS-R001".to_string()), "{src:?}");
+    }
+    // Quoted, the value is known whatever IFS holds; unquoted and empty, it
+    // is no field whatever IFS holds.
+    for rhs in [
+        "for i in a; do X=0; exit \"$X\"; done",
+        "! cat a | for i in a; do X=1; exit \"$X\"; done",
+        "for i in a; do X=; exit $X; done",
+    ] {
+        assert!(r001_refused(rhs), "{rhs:?}");
+        assert!(r001_refused(&format!("{rhs}\n")), "{rhs:?}");
+    }
+    // `echo` / `printf` that fail only when writing fails still count as 0
+    // before a bare `exit`.
+    for rhs in [
+        "for i in a; do echo hi; exit; done",
+        "for i in a; do echo -n; exit; done",
+        "for i in a; do printf x; exit; done",
+        "for i in a; do printf -- '%-5.2s|%b|%c|%%\\c' x 'y\\n' z; exit; done",
+        "for i in a; do printf '%s'; exit; done",
+    ] {
+        assert!(r001_refused(rhs), "{rhs:?}");
+    }
+    for rhs in [
+        "for i in a; do printf '%*s' x y; exit; done",
+        "for i in a; do printf '%.*s' x y; exit; done",
+        "for i in a; do printf '%i' 1; exit; done",
+        "for i in a; do printf '%'; exit; done",
+        "for i in a; do printf -v x; exit; done",
+        "for i in a; do printf \"$V\"; exit; done",
+        "for i in a; do echo \"$(cat a)\"; exit; done",
+        "for i in a; do echo hi 2>&1; exit; done",
+        "for i in a; do echo hi > out.txt; exit; done",
+    ] {
+        assert!(!r001_refused(rhs), "{rhs:?}");
+    }
+    // `printf` that certainly fails, under `!` (the search found `! printf
+    // %q x` once failing `printf` was in its grammar); `\c` or `%b` before
+    // the bad directive can stop the output first.
+    for rhs in [
+        "! printf",
+        "! printf %q x",
+        "! printf -- -x",
+        "! printf 'a%'",
+    ] {
+        assert!(r001_refused(rhs), "{rhs:?}");
+    }
+    for rhs in [
+        "! printf 'a\\c%q'",
+        "! printf '%b%q' 'x\\c'",
+        "! printf %d x",
+        "! printf %s x",
+    ] {
+        assert!(!r001_refused(rhs), "{rhs:?}");
+    }
+}
+
 /// Review findings that are covered by a form without being its literal
 /// example: (right-hand side, form id).
 const ON_THE_LIST_AS: &[(&str, &str)] = &[

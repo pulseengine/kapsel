@@ -5,7 +5,7 @@ use std::io::Write;
 
 use super::text::lines;
 use super::{Ctx, Spec, getopt};
-use kapsel_plan::sem::SeqError;
+use kapsel_plan::sem::{SeqError, SeqFlagError};
 
 // ---- sort ---------------------------------------------------------------
 
@@ -740,39 +740,24 @@ fn decimals(s: &str) -> usize {
 }
 
 pub fn seq(ctx: &mut Ctx, a: &[String]) -> i32 {
-    let mut sep = "\n".to_string();
-    let mut equal = false;
-    let mut nums: Vec<String> = Vec::new();
-    let mut i = 0;
-    while i < a.len() {
-        let x = &a[i];
-        i += 1;
-        let numlike = x.len() > 1
-            && x.starts_with('-')
-            && x[1..].starts_with(|c: char| c.is_ascii_digit() || c == '.');
-        if x == "-s" || x == "--separator" {
-            if i >= a.len() {
-                ctx.msg("option requires an argument -- 's'");
-                return 2;
-            }
-            sep = a[i].clone();
-            i += 1;
-        } else if let Some(s) = x.strip_prefix("-s").filter(|_| !numlike) {
-            sep = s.to_string();
-        } else if x == "-w" || x == "--equal-width" {
-            equal = true;
-        } else if x == "--" {
-            nums.extend(a[i..].iter().cloned());
-            break;
-        } else if x.starts_with('-') && x.len() > 1 && !numlike {
+    // The flags and the operands' meaning are shared with the check stage
+    // (KS-R001), so both read `seq -- 2 1` or `seq -w 1 0` alike.
+    let refs: Vec<&str> = a.iter().map(String::as_str).collect();
+    let args = match kapsel_plan::sem::seq_args(&refs) {
+        Ok(args) => args,
+        Err(SeqFlagError::MissingSeparator) => {
+            ctx.msg("option requires an argument -- 's'");
+            return 2;
+        }
+        Err(SeqFlagError::Unknown(x)) => {
             ctx.msg(&format!("unknown flag {x}; kapsel's seq supports: -s SEP -w, and LAST | FIRST LAST | FIRST INCREMENT LAST"));
             return 2;
-        } else {
-            nums.push(x.clone());
         }
-    }
-    // The operands' meaning is shared with the check stage (KS-R001).
-    let refs: Vec<&str> = nums.iter().map(String::as_str).collect();
+    };
+    let sep = args.sep.unwrap_or("\n").to_string();
+    let equal = args.equal;
+    let nums: Vec<String> = args.nums.iter().map(|s| s.to_string()).collect();
+    let refs = args.nums;
     let (first, inc, last) = match kapsel_plan::sem::seq_range(&refs) {
         Ok(r) => r,
         Err(e) => {

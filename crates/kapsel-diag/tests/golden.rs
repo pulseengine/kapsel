@@ -487,6 +487,16 @@ fn real_check_outcome() {
     golden("real-check", "script.sh", src, &out);
 }
 
+/// Fourth review: a redirect on a file descriptor kapsel does not have is
+/// refused by the check (KS-R000), with help that suggests only redirects
+/// kapsel accepts.
+#[test]
+fn real_check_unsupported_fd() {
+    let src = "true 3>/dev/null\n";
+    let out = kapsel_diag::render_outcome(Source::new("-c", src), &real(src), Options::default());
+    golden("ks-r000-fd", "-c", src, &out);
+}
+
 #[test]
 fn real_parse_error() {
     let src = "echo `date`\n(cd sub && ls)\n";

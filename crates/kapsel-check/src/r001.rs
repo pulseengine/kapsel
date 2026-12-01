@@ -76,18 +76,24 @@ pub const FORMS: &[Form] = &[
         id: "F04",
         construct: "a bare `exit`, or one whose operand expands to nothing (an unquoted \
                     `$(true)`, or `$X` just after `X=`), after a command whose status is 0 (or \
-                    `echo` / `printf`, which fail only when writing fails)",
+                    `echo` with literal operands, or `printf` with literal arguments and a \
+                    literal format whose only directives are `%s`, `%b`, `%c` and `%%`, both \
+                    with no redirect: these fail only when writing fails)",
         refused: &[
             "for i in a; do X=1; exit; done",
             "for i in a; do X=; exit $X; done",
             "for i in a; do true; exit $(true); done",
             "for i in a; do true; exit $(false); done",
             "for i in a; do echo hi; exit; done",
+            "for i in a; do printf '%s\\n' x; exit; done",
         ],
         kept: &[
             "exit",
             "for i in a; do cat a; exit; done",
             "for i in a; do X=1; exit $X; done",
+            "for i in a; do printf %q x; exit; done",
+            "for i in a; do printf; exit; done",
+            "for i in a; do echo hi > out.txt; exit; done",
         ],
     },
     Form {
@@ -130,7 +136,7 @@ pub const FORMS: &[Form] = &[
     },
     Form {
         id: "F06",
-        construct: "`!` of a command that always fails: `false`; `exit` with two operands (too many arguments, no exit); a bare `exit` in the last stage of a pipeline after a failure (also in a loop that runs once), or `exit $X` there just after `X=1`; `exit 0` with a redirect (it exits 0 or its redirect fails); `seq` or `sleep` with literal operands they reject; a test that is false or not \
+        construct: "`!` of a command that always fails: `false`; `exit` with two operands (too many arguments, no exit); a bare `exit` in the last stage of a pipeline after a failure (also in a loop that runs once), or `exit \"$X\"` there just after `X=1`; `exit 0` with a redirect (it exits 0 or its redirect fails); `seq` or `sleep` with literal operands they reject; `printf` with no format, or a directive it does not know (`%q`) that it reaches; a test that is false or not \
                     well-formed for every value (a missing `]` after a word that starts with \
                     known text, a comparison the known text decides, an integer comparison of \
                     a word that cannot be a number, a file test on `\"\"`); `export` of a name \
@@ -152,9 +158,11 @@ pub const FORMS: &[Form] = &[
             "! cat a | for i in a; do exit; done",
             "! seq 0 x",
             "! sleep x",
+            "! printf",
+            "! printf %q x",
             "! exit 0 > out.txt",
             "! for i in b; do cat a | exit; done",
-            "! cat a | for i in a; do X=1; exit $X; done",
+            "! cat a | for i in a; do X=1; exit \"$X\"; done",
         ],
         kept: &["! cat a", "! test -e a", "! test \"$V\"", "! export X"],
     },
@@ -205,9 +213,26 @@ pub const FORMS: &[Form] = &[
     Form {
         id: "F09",
         construct: "built-ins that print nothing and cannot fail with these literal operands: \
-                    `sleep` with durations it accepts; `seq` with a range that is empty",
-        refused: &["sleep 0", "seq 1 0", "seq 0", "seq 5 1"],
-        kept: &["seq 1", "seq 0 x", "date", "date +%Y", "sleep x"],
+                    `sleep` with durations it accepts; `seq` with a range that is empty, its \
+                    flags read as `seq` reads them (`--`, `-w`, `-s SEP`)",
+        refused: &[
+            "sleep 0",
+            "seq 1 0",
+            "seq 0",
+            "seq 5 1",
+            "seq -- 2 1",
+            "seq -w 1 0",
+            "seq -s , 1 0",
+        ],
+        kept: &[
+            "seq 1",
+            "seq 0 x",
+            "date",
+            "date +%Y",
+            "sleep x",
+            "seq -w 1",
+            "seq -q 1 0",
+        ],
     },
     Form {
         id: "F10",
@@ -223,8 +248,11 @@ pub const FORMS: &[Form] = &[
         id: "F11",
         construct: "a loop whose body never runs (`while` of what always fails, `until` of what \
                     is always 0), whose body always ends with one of these forms (and whose \
-                    condition does not loop forever or exit), or whose condition or body \
-                    certainly exits with status 0",
+                    condition does not loop forever or exit; an `exit` the body may run \
+                    before that exits with status 0), or whose condition certainly exits with \
+                    status 0, or whose body certainly runs and exits with status 0 (a `for` \
+                    with an item, a `while` / `until` whose condition never stops it, also \
+                    nested in another loop)",
         refused: &[
             "while false; do cat a; done",
             "until true; do cat a; done",
@@ -233,11 +261,17 @@ pub const FORMS: &[Form] = &[
             "for i in a; do export Y=1; done",
             "while exit 0; do cat a; done",
             "for i in a; do exit 0; false; done",
+            "for i in a; do while true; do exit 0; done; done",
+            "while true; do while true; do exit 0; done; done",
+            "while cat a; do while true; do exit 0; done; done",
+            "for i in a; do cat a && exit 0; true; done",
         ],
         kept: &[
             "while cat a; do exit 3; done",
             "for i in a; do cat a || exit 1; true; done",
             "for i in a; do cat $i; done",
+            "for i in a; do cat a && exit 3; true; done",
+            "for i in a; do while true; do cat a && exit 0; exit 4; done; done",
         ],
     },
 ];

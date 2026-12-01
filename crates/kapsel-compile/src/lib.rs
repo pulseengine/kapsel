@@ -61,6 +61,12 @@ pub use validate::validate;
 /// the same text.
 pub const SHELL_WIT: &str = include_str!("../../../wit/kapsel-shell.wit");
 
+/// The identity of this compiler build: sha256 over this crate's sources and
+/// manifest, the plan crate's sources and the WIT (see `build.rs`). The
+/// module cache key includes it, so a module is served only to the compiler
+/// build that made it, whatever the package version says.
+pub const BUILD_ID: &str = env!("KAPSEL_COMPILE_BUILD_ID");
+
 /// The interface every compiled plan imports, and the only one.
 pub const HOST_INTERFACE: &str = "kapsel:shell/host@0.1.0";
 

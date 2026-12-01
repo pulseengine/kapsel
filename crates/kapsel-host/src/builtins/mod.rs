@@ -38,7 +38,10 @@ impl Ctx<'_> {
     /// Records a run error (REQ-KS-060) for the current site. The host keeps
     /// it only if the call fails.
     pub fn record(&mut self, class: ErrorClass, operand: Option<&str>, message: String) {
-        let help = help_for(class, &self.name, operand, self.supported.as_deref());
+        // No grant lifts a refusal of kapsel's key or cache: its help says so
+        // instead of suggesting `--rw` / `--ro`.
+        let help = grants::reserved_help(&message)
+            .unwrap_or_else(|| help_for(class, &self.name, operand, self.supported.as_deref()));
         self.record_with_help(class, operand, message, help);
     }
 
@@ -95,7 +98,9 @@ impl Ctx<'_> {
         err_line(&mut self.err, line);
         let rest = line.strip_prefix("kapsel: ").unwrap_or(line);
         let (operand, reason) = rest.rsplit_once(": ").unwrap_or((rest, ""));
-        let class = if reason == grants::GrantErr::Outside.reason() {
+        let class = if reason == grants::GrantErr::Outside.reason()
+            || grants::reserved_help(line).is_some()
+        {
             ErrorClass::Grants
         } else {
             ErrorClass::Symlink
@@ -107,7 +112,9 @@ impl Ctx<'_> {
         let line = format!("kapsel: {operand}: {}", why.reason());
         err_line(&mut self.err, &line);
         let class = match why {
-            grants::GrantErr::Outside => ErrorClass::Grants,
+            grants::GrantErr::Outside | grants::GrantErr::Reserved | grants::GrantErr::Contains => {
+                ErrorClass::Grants
+            }
             grants::GrantErr::Symlink | grants::GrantErr::Loop => ErrorClass::Symlink,
         };
         self.record(class, Some(operand), line);

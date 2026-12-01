@@ -404,6 +404,12 @@ impl<'a> Parser<'a> {
         expected: &[&str],
         help: Option<&str>,
     ) {
+        // After the nesting limit aborts the parse, the rest of the input is
+        // one ERROR token: anything reported then is a consequence of the
+        // abort, not a second error in the input.
+        if self.aborted {
+            return;
+        }
         let mut end = end.max(start).min(self.src.len());
         let start = start.min(end);
         // A construct's span ends at its last token, not at trailing blanks.
@@ -507,15 +513,30 @@ impl<'a> Parser<'a> {
         if self.depth > MAX_DEPTH {
             self.depth -= 1;
             if !self.aborted {
-                self.aborted = true;
-                let s = self.pos;
+                // The error points at the token where the limit is crossed.
+                // After it the rest of the input is not parsed, so nothing
+                // more is reported: an enclosing construct is not "not
+                // closed", its closer is in the unparsed rest.
+                let rest = self.rest();
+                let s = self.pos
+                    + rest
+                        .bytes()
+                        .take_while(|b| matches!(b, b' ' | b'\t' | b'\n'))
+                        .count();
+                let w = self.word_at(s).len();
+                let e = if w > 0 {
+                    s + w
+                } else {
+                    s + self.src[s..].chars().next().map_or(0, char::len_utf8)
+                };
                 self.syntax(
                     format!("nesting deeper than {MAX_DEPTH} levels"),
                     s,
-                    self.src.len(),
+                    e,
                     &[],
                     Some("split the command into smaller steps"),
                 );
+                self.aborted = true;
             }
             let n = self.src.len() - self.pos;
             self.token(ERROR_TEXT, n);

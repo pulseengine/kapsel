@@ -1,6 +1,7 @@
 //! The module cache at `$KAPSEL_HOME/cache/` (REQ-KS-021).
 //!
-//! Key: sha256 of `normalized_sha256 \0 compiler version \0 WIT version`.
+//! Key: sha256 of `normalized_sha256 \0 compiler version \0 WIT version \0
+//! sha256(WIT text) \0 compiler build identity` (`kapsel_compile::BUILD_ID`).
 //! An entry is returned only after [`crate::verify`] passes against the
 //! caller's trusted keys and the key's own plan hash; anything else is
 //! deleted and reported as a miss with a reason.
@@ -50,21 +51,25 @@ impl Cache {
 
     /// The cache key for a plan: layout-only source changes share it.
     pub fn key(plan: &Plan) -> String {
-        Self::key_for(plan, kapsel_compile::SHELL_WIT)
+        Self::key_for(plan, kapsel_compile::SHELL_WIT, kapsel_compile::BUILD_ID)
     }
 
-    /// The cache key for a plan compiled against the interface text `wit`.
-    pub(crate) fn key_for(plan: &Plan, wit: &str) -> String {
+    /// The cache key for a plan compiled against the interface text `wit`
+    /// by the compiler build `build` (`kapsel_compile::BUILD_ID`).
+    pub(crate) fn key_for(plan: &Plan, wit: &str, build: &str) -> String {
         hex_sha256(
             format!(
-                "{}\0{}\0{}\0{}",
+                "{}\0{}\0{}\0{}\0{}",
                 plan.normalized_sha256(),
                 COMPILER_VERSION,
                 WIT_VERSION,
                 // The interface text itself, so a change to the compiled
                 // interface within one version (e.g. the `site` import)
                 // never serves a module built against the old one.
-                hex_sha256(wit.as_bytes())
+                hex_sha256(wit.as_bytes()),
+                // The compiler build: builds with different compiler code
+                // and the same package version never share a module.
+                build
             )
             .as_bytes(),
         )

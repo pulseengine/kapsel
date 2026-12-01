@@ -115,6 +115,13 @@ pub fn rm(ctx: &mut Ctx, a: &[String]) -> i32 {
                 status = 1;
                 continue;
             }
+            // A tree that holds a denied path (kapsel's key or cache) is
+            // never removed as a whole.
+            if ctx.sh.grants.holds_denied(&path) {
+                ctx.deny_msg(f, grants::GrantErr::Contains);
+                status = 1;
+                continue;
+            }
             fs::remove_dir_all(&path)
         } else {
             fs::remove_file(&path)
@@ -172,6 +179,8 @@ fn copy_tree(g: &Grants, src: &Path, dst: &Path) -> Result<(), String> {
             .map_err(ioe)?
             .filter_map(|e| e.ok())
             .map(|e| e.file_name())
+            // A denied entry (kapsel's key or cache) does not exist here.
+            .filter(|n| !g.is_denied(&src.join(n)))
             .collect();
         names.sort();
         for n in names {
@@ -257,6 +266,13 @@ fn transfer(ctx: &mut Ctx, ops: &[String], moving: bool, rec: bool, verbose: boo
             status = 1;
             continue;
         };
+        // Moving a tree that holds a denied path (kapsel's key or cache)
+        // would take the denied path along.
+        if moving && ctx.sh.grants.holds_denied(&sres) {
+            ctx.deny_msg(s, grants::GrantErr::Contains);
+            status = 1;
+            continue;
+        }
         let smd = match if moving {
             fs::symlink_metadata(&sres)
         } else {
@@ -293,6 +309,13 @@ fn transfer(ctx: &mut Ctx, ops: &[String], moving: bool, rec: bool, verbose: boo
         };
         if let Err(w) = ctx.sh.grants.check_dest_abs(&target) {
             ctx.deny_msg(&tshown, w);
+            status = 1;
+            continue;
+        }
+        // Nothing is put in place of a path on the way to kapsel's key or
+        // cache (it would decide what the next run finds there).
+        if ctx.sh.grants.holds_denied(&target) {
+            ctx.deny_msg(&tshown, grants::GrantErr::Contains);
             status = 1;
             continue;
         }
@@ -544,6 +567,8 @@ pub fn ls(ctx: &mut Ctx, a: &[String]) -> i32 {
                 continue;
             }
         };
+        // A denied entry (kapsel's key or cache) does not exist here.
+        names.retain(|n| !ctx.sh.grants.is_denied(&r.join(n)));
         if !all && !almost {
             names.retain(|n| !n.starts_with('.'));
         }

@@ -398,11 +398,37 @@ fn cache_key_changes_with_the_interface_text() {
     let p = plan(SRC, &["echo", "hi"], Grants::default(), 0);
     let one = "package kapsel:shell@0.1.0;\ninterface host { site: func(); }\n";
     let two = "package kapsel:shell@0.1.0;\ninterface host { }\n";
-    assert_ne!(Cache::key_for(&p, one), Cache::key_for(&p, two));
-    assert_eq!(Cache::key_for(&p, one), Cache::key_for(&p, one));
+    let b = kapsel_compile::BUILD_ID;
+    assert_ne!(Cache::key_for(&p, one, b), Cache::key_for(&p, two, b));
+    assert_eq!(Cache::key_for(&p, one, b), Cache::key_for(&p, one, b));
     assert_eq!(
         Cache::key(&p),
-        Cache::key_for(&p, kapsel_compile::SHELL_WIT)
+        Cache::key_for(&p, kapsel_compile::SHELL_WIT, b)
+    );
+}
+
+/// Fourth review, item 2: the cache key covers the compiler build identity,
+/// so two compiler builds with the same package version and WIT never share
+/// a cached module.
+#[test]
+fn cache_key_changes_with_the_compiler_build() {
+    let p = plan(SRC, &["echo", "hi"], Grants::default(), 0);
+    let wit = kapsel_compile::SHELL_WIT;
+    let other = "0".repeat(64);
+    assert_ne!(
+        Cache::key_for(&p, wit, kapsel_compile::BUILD_ID),
+        Cache::key_for(&p, wit, &other)
+    );
+    // The identity is a sha256 in hex, made by the build script.
+    assert_eq!(kapsel_compile::BUILD_ID.len(), 64);
+    assert!(
+        kapsel_compile::BUILD_ID
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit())
+    );
+    assert_eq!(
+        Cache::key(&p),
+        Cache::key_for(&p, wit, kapsel_compile::BUILD_ID)
     );
 }
 

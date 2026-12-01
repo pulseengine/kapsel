@@ -402,9 +402,17 @@ impl Ctx {
             Some(f) => SigningKey::from_file(f),
             None => SigningKey::load_or_create(&keys_dir()),
         };
-        k.map_err(|e| {
-            eprintln!("kapsel: internal: signing key: {e}");
-            exit::INTERNAL
+        k.map_err(|e| match e {
+            // A key others can read or replace is not trusted: a
+            // configuration error, like an invalid grant.
+            kapsel_seal::SealError::InsecureKey(_) => {
+                eprintln!("kapsel: signing key: {}", esc(&e));
+                exit::GRANTS
+            }
+            _ => {
+                eprintln!("kapsel: internal: signing key: {e}");
+                exit::INTERNAL
+            }
         })
     }
 
@@ -685,6 +693,14 @@ fn real_main() -> i32 {
     };
     if !o.grants_from_plan {
         grants.read_write.push(cwd.clone());
+    }
+    // The signing key and the module cache are the trust root of every
+    // sealed module: no run may reach them, whatever the grants. The host
+    // resolves these physically and refuses a grant inside one of them.
+    grants.deny.push(cwd.join(keys_dir()));
+    grants.deny.push(cwd.join(kapsel_seal::cache_dir()));
+    if let Some(k) = &o.key {
+        grants.deny.push(cwd.join(k));
     }
     for d in &o.rw {
         match check_grant("--rw", d) {

@@ -5,6 +5,7 @@ use std::io::Write;
 
 use super::text::lines;
 use super::{Ctx, Spec, getopt};
+use kapsel_plan::sem::SeqError;
 
 // ---- sort ---------------------------------------------------------------
 
@@ -770,34 +771,23 @@ pub fn seq(ctx: &mut Ctx, a: &[String]) -> i32 {
             nums.push(x.clone());
         }
     }
-    if nums.is_empty() {
-        ctx.msg("missing operand");
-        return 2;
-    }
-    if nums.len() > 3 {
-        let extra = nums[3].clone();
-        ctx.msg(&format!("extra operand '{extra}'"));
-        return 2;
-    }
-    let mut vals = Vec::new();
-    for n in &nums {
-        match n.trim().parse::<f64>() {
-            Ok(v) if v.is_finite() => vals.push(v),
-            _ => {
-                ctx.msg(&format!("invalid floating point argument: '{n}'"));
-                return 2;
-            }
+    // The operands' meaning is shared with the check stage (KS-R001).
+    let refs: Vec<&str> = nums.iter().map(String::as_str).collect();
+    let (first, inc, last) = match kapsel_plan::sem::seq_range(&refs) {
+        Ok(r) => r,
+        Err(e) => {
+            let m = match e {
+                SeqError::Missing => "missing operand".to_string(),
+                SeqError::Extra(i) => format!("extra operand '{}'", nums[i]),
+                SeqError::Invalid(i) => format!("invalid floating point argument: '{}'", nums[i]),
+                SeqError::ZeroIncrement => {
+                    format!("invalid Zero increment value: '{}'", nums[1])
+                }
+            };
+            ctx.msg(&m);
+            return 2;
         }
-    }
-    let (first, inc, last) = match vals.len() {
-        1 => (1.0, 1.0, vals[0]),
-        2 => (vals[0], 1.0, vals[1]),
-        _ => (vals[0], vals[1], vals[2]),
     };
-    if inc == 0.0 {
-        ctx.msg(&format!("invalid Zero increment value: '{}'", nums[1]));
-        return 2;
-    }
     let prec = match nums.len() {
         1 => decimals(&nums[0]),
         2 => decimals(&nums[0]),
@@ -807,7 +797,7 @@ pub fn seq(ctx: &mut Ctx, a: &[String]) -> i32 {
     let mut k = 0u64;
     loop {
         let v = first + (k as f64) * inc;
-        if (inc > 0.0 && v > last + 1e-9) || (inc < 0.0 && v < last - 1e-9) {
+        if kapsel_plan::sem::seq_past_end(v, inc, last) {
             break;
         }
         items.push(format!("{v:.prec$}"));

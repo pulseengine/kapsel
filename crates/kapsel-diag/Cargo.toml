@@ -10,6 +10,9 @@ description = "rustc-style rendering, JSON output and long-form explanations for
 [dependencies]
 kapsel-ast.workspace = true
 kapsel-plan.workspace = true
+# KS-R001's published list of forms (`kapsel_check::r001`), rendered into its
+# explanation.
+kapsel-check.workspace = true
 annotate-snippets.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -17,4 +20,3 @@ serde_json.workspace = true
 [dev-dependencies]
 kapsel-analysis = { workspace = true, features = ["testkit"] }
 kapsel-syntax.workspace = true
-kapsel-check.workspace = true

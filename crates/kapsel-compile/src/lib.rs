@@ -163,7 +163,7 @@ pub mod rule {
         EXIT_SCOPE   = "KC-R20", "exit-scope",      "`exit n` inside a scope: pop it, status n";
         EXIT_PLAN    = "KC-R21", "exit-plan",       "`exit n` with no scope open: run returns n";
         CALL_SITE    = "KC-R22", "call-site",       "`site(id)` right before each call: the command's pre-order index";
-        ASSIGN_REDIR = "KC-R23", "assign-redirect", "`X=v > f` with no command: set-var each, then `:` with the redirects";
+        ASSIGN_REDIR = "KC-R23", "assign-redirect", "`X=v > f` with no command: set-var each, then `:` with the redirects; status: a failed redirect's, else the last capture's, else 0";
     }
 }
 pub use rule::RULES;

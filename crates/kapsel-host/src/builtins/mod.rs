@@ -29,6 +29,9 @@ pub struct Ctx<'a> {
     /// The built-in's supported flags, once its option parser has run: the
     /// help line of a usage error.
     pub supported: Option<String>,
+    /// The first error writing standard output (a closed or broken stream).
+    /// The built-in then fails, as GNU tools do: `name: write error: ...`.
+    pub write_err: Option<std::io::Error>,
 }
 
 impl Ctx<'_> {
@@ -110,9 +113,21 @@ impl Ctx<'_> {
         self.record(class, Some(operand), line);
     }
 
+    /// An empty operand names no file (as in GNU tools and dash): `name:
+    /// '': No such file or directory`, never the current directory.
+    fn no_such_empty(&mut self) {
+        let e = std::io::Error::new(std::io::ErrorKind::NotFound, "No such file or directory");
+        let m = format!("'': {}", errstr(&e));
+        self.io_fail("", &m, &e);
+    }
+
     /// Resolves a path for reading; prints the refusal and returns None when
     /// it is outside every grant (or has `..`, or loops).
     pub fn rpath(&mut self, arg: &str) -> Option<PathBuf> {
+        if arg.is_empty() {
+            self.no_such_empty();
+            return None;
+        }
         match self.sh.grants.check_read(&self.sh.cwd, arg) {
             Ok(r) => Some(r),
             Err(w) => {
@@ -125,6 +140,10 @@ impl Ctx<'_> {
     /// Resolves a path for writing. `follow_last` false keeps a final symlink
     /// itself (rm, mv source); true refuses to write through one.
     pub fn wpath(&mut self, arg: &str, follow_last: bool) -> Option<PathBuf> {
+        if arg.is_empty() {
+            self.no_such_empty();
+            return None;
+        }
         match self.sh.grants.check_write(&self.sh.cwd, arg, follow_last) {
             Ok(r) => Some(r),
             Err(w) => {
@@ -156,8 +175,14 @@ impl Ctx<'_> {
         }
     }
 
+    /// Writes to standard output. The first error is kept (nothing more is
+    /// written) and fails the built-in when it returns (see [`run`]).
     pub fn put(&mut self, bytes: &[u8]) {
-        let _ = self.out.write_all(bytes);
+        if self.write_err.is_none()
+            && let Err(e) = self.out.write_all(bytes)
+        {
+            self.write_err = Some(e);
+        }
     }
 
     pub fn puts(&mut self, s: &str) {
@@ -541,46 +566,67 @@ pub fn run(sh: &mut Shell, args: &[String], stdin: Box<dyn Read>, out: Sink, err
         out,
         err,
         supported: None,
+        write_err: None,
     };
+    let status = dispatch(&mut ctx, args);
+    // A write error on standard output fails the built-in (GNU: `echo:
+    // write error: Broken pipe`, status 1). Data still buffered is flushed
+    // here, so a write that fails only on flush counts too.
+    if ctx.write_err.is_none()
+        && let Err(e) = ctx.out.flush()
+    {
+        ctx.write_err = Some(e);
+    }
+    match ctx.write_err.take() {
+        Some(e) if status < 256 => {
+            let text = format!("write error: {}", errstr(&e));
+            ctx.fail(ErrorClass::of_io(&e), None, &text);
+            status.max(1)
+        }
+        _ => status,
+    }
+}
+
+fn dispatch(ctx: &mut Ctx<'_>, args: &[String]) -> i32 {
     let a = &args[1..];
     match args[0].as_str() {
         ":" | "true" => 0,
         "false" => 1,
-        "echo" => basic::echo(&mut ctx, a),
-        "printf" => basic::printf(&mut ctx, a),
-        "pwd" => basic::pwd(&mut ctx, a),
-        "cd" => basic::cd(&mut ctx, a),
-        "export" => basic::export(&mut ctx, a),
-        "exit" => basic::exit(&mut ctx, a),
-        "test" => basic::test(&mut ctx, a, false),
-        "[" => basic::test(&mut ctx, a, true),
-        "cat" => text::cat(&mut ctx, a),
-        "wc" => text::wc(&mut ctx, a),
-        "head" => text::head(&mut ctx, a),
-        "tail" => text::tail(&mut ctx, a),
-        "grep" => text::grep(&mut ctx, a),
-        "sort" => text2::sort(&mut ctx, a),
-        "uniq" => text2::uniq(&mut ctx, a),
-        "tee" => text2::tee(&mut ctx, a),
-        "cut" => text2::cut(&mut ctx, a),
-        "tr" => text2::tr(&mut ctx, a),
-        "seq" => text2::seq(&mut ctx, a),
-        "sed" => sed::sed(&mut ctx, a),
-        "mkdir" => files::mkdir(&mut ctx, a),
-        "rm" => files::rm(&mut ctx, a),
-        "cp" => files::cp(&mut ctx, a),
-        "mv" => files::mv(&mut ctx, a),
-        "ls" => files::ls(&mut ctx, a),
-        "date" => timefmt::date(&mut ctx, a),
-        "sleep" => timefmt::sleep(&mut ctx, a),
-        "edit" => edit::edit(&mut ctx, a),
-        "json" => jsonedit::json(&mut ctx, a),
-        "yaml" => data::yaml(&mut ctx, a),
-        "toml" => data::toml(&mut ctx, a),
-        "field" => text3::field(&mut ctx, a),
-        "lines" => text3::lines(&mut ctx, a),
-        "base64" => text3::base64(&mut ctx, a),
-        "sha256sum" => text3::sha256sum(&mut ctx, a),
+        "echo" => basic::echo(ctx, a),
+        "printf" => basic::printf(ctx, a),
+        "pwd" => basic::pwd(ctx, a),
+        "cd" => basic::cd(ctx, a),
+        "export" => basic::export(ctx, a),
+        "exit" => basic::exit(ctx, a),
+        "test" => basic::test(ctx, a, false),
+        "[" => basic::test(ctx, a, true),
+        "cat" => text::cat(ctx, a),
+        "wc" => text::wc(ctx, a),
+        "head" => text::head(ctx, a),
+        "tail" => text::tail(ctx, a),
+        "grep" => text::grep(ctx, a),
+        "sort" => text2::sort(ctx, a),
+        "uniq" => text2::uniq(ctx, a),
+        "tee" => text2::tee(ctx, a),
+        "cut" => text2::cut(ctx, a),
+        "tr" => text2::tr(ctx, a),
+        "seq" => text2::seq(ctx, a),
+        "sed" => sed::sed(ctx, a),
+        "mkdir" => files::mkdir(ctx, a),
+        "rm" => files::rm(ctx, a),
+        "cp" => files::cp(ctx, a),
+        "mv" => files::mv(ctx, a),
+        "ls" => files::ls(ctx, a),
+        "date" => timefmt::date(ctx, a),
+        "sleep" => timefmt::sleep(ctx, a),
+        "edit" => edit::edit(ctx, a),
+        "json" => jsonedit::json(ctx, a),
+        "yaml" => data::yaml(ctx, a),
+        "toml" => data::toml(ctx, a),
+        "field" => text3::field(ctx, a),
+        "lines" => text3::lines(ctx, a),
+        "base64" => text3::base64(ctx, a),
+        "sha256sum" => text3::sha256sum(ctx, a),
         other => {
             let o = other.to_string();
             ctx.msg(&format!("{o}: not a kapsel built-in"));

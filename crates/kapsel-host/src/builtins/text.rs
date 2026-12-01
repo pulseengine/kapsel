@@ -485,7 +485,10 @@ fn grep_data(ctx: &mut Ctx, o: &GrepOpts, name: Option<&str>, data: &[u8]) -> bo
 }
 
 fn walk(ctx: &mut Ctx, dir: &str, follow: bool, out: &mut Vec<String>) {
-    let Some(r) = ctx.rpath(dir) else { return };
+    // `grep -r` with no file walks the current directory, named "" here.
+    let Some(r) = ctx.rpath(if dir.is_empty() { "." } else { dir }) else {
+        return;
+    };
     let mut names: Vec<String> = match std::fs::read_dir(&r) {
         Ok(rd) => rd
             .filter_map(|e| e.ok())

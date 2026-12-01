@@ -493,6 +493,8 @@ fn walk(ctx: &mut Ctx, dir: &str, follow: bool, out: &mut Vec<String>) {
         Ok(rd) => rd
             .filter_map(|e| e.ok())
             .map(|e| e.file_name().to_string_lossy().into_owned())
+            // A denied entry (kapsel's key or cache) does not exist here.
+            .filter(|n| !ctx.sh.grants.is_denied(&r.join(n)))
             .collect(),
         Err(e) => {
             ctx.io_msg(dir, &e);

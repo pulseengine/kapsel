@@ -73,6 +73,17 @@ in the PR. A workstream that needs a breaking change stops and reports it instea
   absolute or whose `..` leaves the current directory is refused with exit 78.
   `crates/kapsel-cli/tests/grants_from_plan.rs` runs the dash corpus and the acceptance lines
   both ways.
+- **The signing key and the module cache are outside every grant**: `$KAPSEL_HOME/keys` and
+  `$KAPSEL_HOME/cache` (default `~/.config/kapsel/keys` and `~/.cache/kapsel`), and a `--key`
+  file. No built-in reads, writes, creates, removes, lists or stats anything in them, even when
+  the current directory or a `--rw`/`--ro` grant contains them (a run from `$HOME`); the check is
+  on the resolved physical path and the file identity, so `..`, symlinks and another spelling
+  of the name reach the same refusal (`kapsel: PATH: reserved for kapsel's signing key or
+  module cache`). Listings and recursive walks leave them out, a directory on the way to them
+  cannot be removed, moved or replaced as a whole, and a grant on or inside them, or a run
+  started inside them, is refused with exit 78. A secret key readable or writable by group or
+  others, or a key directory writable by them, is not used (exit 78); kapsel creates the key
+  directory with mode 0700 and the key with mode 0600.
 - **Exit codes** (`kapsel_plan::exit`): command status 0 to 255 passes through; 64 usage,
   65 refused, 70 internal, 78 grants. Built-ins use only 0, 1 and 2.
   A script can still `exit 64`, `65`, `70` or `78` itself (KS-R018 warns when it does), so the

@@ -46,6 +46,11 @@ pub struct GrantSet {
     pub paths_read: Vec<PathBuf>,
     /// Exact absolute paths (and everything under them) that may be written.
     pub paths_write: Vec<PathBuf>,
+    /// Absolute paths that no built-in may read, write, create, remove, list
+    /// or stat, whatever the grants above say: the CLI puts kapsel's signing
+    /// key directory, an explicit `--key` file and the module cache here.
+    /// A grant that is one of them or lies inside one is refused.
+    pub deny: Vec<PathBuf>,
 }
 
 #[derive(Debug)]

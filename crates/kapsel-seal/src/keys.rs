@@ -9,6 +9,7 @@
 //! wired in (needs the `wsc` `async` feature and an OIDC token in CI).
 
 use crate::SealError;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use wsc::{KeyPair, PublicKey, PublicKeySet, SecretKey};
 
@@ -26,8 +27,11 @@ impl SigningKey {
         }
     }
 
-    /// Loads a secret key file (as written by [`SigningKey::write`]).
+    /// Loads a secret key file (as written by [`SigningKey::write`]). The
+    /// file must be a regular file that only its owner can read or write
+    /// (mode 0600 or narrower); anything wider is refused, not trusted.
     pub fn from_file(path: &Path) -> Result<Self, SealError> {
+        check_key_file(path)?;
         let sk = SecretKey::from_file(path).map_err(|e| SealError::Key(e.to_string()))?;
         let pk = PublicKey {
             pk: sk.sk.public_key(),
@@ -56,13 +60,23 @@ impl SigningKey {
         self.pair.pk.to_pem()
     }
 
-    /// The key pair kept under `dir` (usually [`keys_dir`]), created on first use.
+    /// The key pair kept under `dir` (usually [`keys_dir`]), created on first
+    /// use: the directory with mode 0700, the secret key with mode 0600. A
+    /// key directory writable by group or others is refused, as is a secret
+    /// key file readable or writable by them.
     pub fn load_or_create(dir: &Path) -> Result<Self, SealError> {
         let secret = dir.join(SECRET_NAME);
-        if secret.exists() {
+        if std::fs::symlink_metadata(&secret).is_ok() {
+            check_key_dir(dir)?;
             return Self::from_file(&secret);
         }
-        std::fs::create_dir_all(dir)?;
+        if std::fs::symlink_metadata(dir).is_err() {
+            if let Some(parent) = dir.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::DirBuilder::new().mode(0o700).create(dir)?;
+        }
+        check_key_dir(dir)?;
         let key = Self::generate();
         key.write(&secret, &dir.join(PUBLIC_NAME))?;
         Ok(key)
@@ -120,6 +134,46 @@ impl TrustedKeys {
     pub fn is_empty(&self) -> bool {
         self.set.is_empty()
     }
+}
+
+/// The key directory: a directory not writable by group or others.
+fn check_key_dir(dir: &Path) -> Result<(), SealError> {
+    let md = std::fs::metadata(dir)?;
+    if !md.is_dir() {
+        return Err(SealError::InsecureKey(format!(
+            "{}: not a directory",
+            dir.display()
+        )));
+    }
+    let mode = md.permissions().mode() & 0o777;
+    if mode & 0o022 != 0 {
+        return Err(SealError::InsecureKey(format!(
+            "{}: key directory is writable by group or others (mode {mode:03o}); \
+             expected 0700",
+            dir.display()
+        )));
+    }
+    Ok(())
+}
+
+/// The secret key file: a regular file, mode 0600 or narrower.
+fn check_key_file(path: &Path) -> Result<(), SealError> {
+    let md = std::fs::metadata(path)?;
+    if !md.is_file() {
+        return Err(SealError::InsecureKey(format!(
+            "{}: not a regular file",
+            path.display()
+        )));
+    }
+    let mode = md.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        return Err(SealError::InsecureKey(format!(
+            "{}: secret key is readable or writable by group or others (mode {mode:03o}); \
+             expected 0600",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 /// `$KAPSEL_HOME` if set and non-empty.

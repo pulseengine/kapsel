@@ -16,7 +16,7 @@ type RedirErr = (ErrorClass, Option<String>, String);
 
 fn grant_class(w: GrantErr) -> ErrorClass {
     match w {
-        GrantErr::Outside => ErrorClass::Grants,
+        GrantErr::Outside | GrantErr::Reserved | GrantErr::Contains => ErrorClass::Grants,
         GrantErr::Symlink | GrantErr::Loop => ErrorClass::Symlink,
     }
 }
@@ -440,6 +440,8 @@ impl Shell {
             Ok(rd) => rd
                 .filter_map(|e| e.ok())
                 .map(|e| e.file_name().to_string_lossy().into_owned())
+                // A denied entry (kapsel's key or cache) does not exist here.
+                .filter(|n| !self.grants.is_denied(&resolved.join(n)))
                 .collect(),
             Err(_) => Vec::new(),
         };
@@ -490,7 +492,8 @@ impl Shell {
                 self.apply_redirect(r, &mut stdin_r, &mut out, &mut err)
             {
                 err_line(&mut err, &msg);
-                let help = help_for(class, &args[0], operand.as_deref(), None);
+                let help = grants::reserved_help(&msg)
+                    .unwrap_or_else(|| help_for(class, &args[0], operand.as_deref(), None));
                 self.pending_errors.push(RunError {
                     site: self.site,
                     builtin: args[0].clone(),

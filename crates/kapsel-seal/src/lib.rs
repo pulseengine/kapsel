@@ -2,7 +2,8 @@
 //!
 //! Borrowed methods (DD-KS-005): batch records, meaning every change to the
 //! master record makes a new batch (the cache key covers the normalized plan,
-//! compiler version and WIT version), and forensic seals, meaning signed when
+//! compiler version and build identity, WIT version and WIT text), and
+//! forensic seals, meaning signed when
 //! made and checked before use ([`seal`] and [`verify`]).
 //!
 //! Built on sigil, in-process through the `wsc` and `wsc-attestation` crates:
@@ -52,6 +53,9 @@ pub enum SealError {
     /// `source` does not hash to `plan.source_sha256`.
     SourceMismatch,
     Key(String),
+    /// The key file is readable or writable by others than its owner, or
+    /// the key directory is writable by others: the key is not trusted.
+    InsecureKey(String),
     Io(std::io::Error),
     Compile(String),
     /// CI keyless signing is a seam only (see `keys.rs`).
@@ -75,6 +79,7 @@ impl std::fmt::Display for SealError {
                 f.write_str("source text does not match the plan's source hash")
             }
             SealError::Key(m) => write!(f, "key error: {m}"),
+            SealError::InsecureKey(m) => write!(f, "untrusted key: {m}"),
             SealError::Io(e) => write!(f, "io error: {e}"),
             SealError::Compile(m) => write!(f, "compile error: {m}"),
             #[cfg(feature = "keyless")]

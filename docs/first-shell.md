@@ -75,11 +75,13 @@ in the PR. A workstream that needs a breaking change stops and reports it instea
   both ways.
 - **The signing key and the module cache are outside every grant**: `$KAPSEL_HOME/keys` and
   `$KAPSEL_HOME/cache` (default `~/.config/kapsel/keys` and `~/.cache/kapsel`), and a `--key`
-  file. No built-in reads, writes, creates, removes, lists or stats anything in them, even when
+  file. When `$KAPSEL_HOME` is set, the default locations under `$HOME` are reserved as well,
+  because a later run without `$KAPSEL_HOME` trusts the key found there. No built-in reads,
+  writes, creates, removes, lists or stats anything in them, even when
   the current directory or a `--rw`/`--ro` grant contains them (a run from `$HOME`); the check is
   on the resolved physical path and the file identity, so `..`, symlinks and another spelling
   of the name reach the same refusal (`kapsel: PATH: reserved for kapsel's signing key or
-  module cache`). Listings and recursive walks leave them out, a directory on the way to them
+  module cache`). Listings and recursive walks leave them out, a directory or symlink on the way to them
   cannot be removed, moved or replaced as a whole, and a grant on or inside them, or a run
   started inside them, is refused with exit 78. A secret key readable or writable by group or
   others, or a key directory writable by them, is not used (exit 78), nor is a key directory or

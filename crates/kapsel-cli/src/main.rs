@@ -704,6 +704,17 @@ fn real_main() -> i32 {
         grants.deny.push(cwd.join(keys_dir()).join(f));
     }
     grants.deny.push(cwd.join(kapsel_seal::cache_dir()));
+    // The default locations too, when $KAPSEL_HOME points elsewhere: a
+    // later run without $KAPSEL_HOME trusts the key found there.
+    for d in kapsel_seal::default_dirs() {
+        let d = cwd.join(d);
+        if !grants.deny.contains(&d) {
+            for f in kapsel_seal::KEY_FILES {
+                grants.deny.push(d.join(f));
+            }
+            grants.deny.push(d);
+        }
+    }
     if let Some(k) = &o.key {
         grants.deny.push(cwd.join(k));
     }

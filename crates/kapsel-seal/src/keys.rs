@@ -251,3 +251,17 @@ pub fn cache_dir() -> PathBuf {
         None => home().join(".cache/kapsel"),
     }
 }
+
+/// The default key and cache directories under `$HOME`, whatever
+/// `$KAPSEL_HOME` says. A run with its own `$KAPSEL_HOME` must not reach
+/// these either: a later run without `$KAPSEL_HOME` trusts what is there.
+/// Empty when `$HOME` is unset.
+pub fn default_dirs() -> Vec<PathBuf> {
+    match std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        Some(h) => {
+            let h = PathBuf::from(h);
+            vec![h.join(".config/kapsel/keys"), h.join(".cache/kapsel")]
+        }
+        None => Vec::new(),
+    }
+}

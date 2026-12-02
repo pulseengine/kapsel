@@ -118,16 +118,16 @@ pub fn rm(ctx: &mut Ctx, a: &[String]) -> i32 {
                 continue;
             }
         };
+        // A path on the way to a denied path (kapsel's key or cache) is
+        // never removed, whether it is a directory or a symlink.
+        if ctx.sh.grants.holds_denied(&path) {
+            ctx.deny_msg(f, grants::GrantErr::Contains);
+            status = 1;
+            continue;
+        }
         let r = if md.is_dir() {
             if !rec {
                 ctx.msg(&format!("cannot remove '{f}': Is a directory"));
-                status = 1;
-                continue;
-            }
-            // A tree that holds a denied path (kapsel's key or cache) is
-            // never removed as a whole.
-            if ctx.sh.grants.holds_denied(&path) {
-                ctx.deny_msg(f, grants::GrantErr::Contains);
                 status = 1;
                 continue;
             }

@@ -105,7 +105,7 @@ artifacts:
   - id: REQ-KS-012
     type: requirement
     title: "Constructs that destroy the error signal are refused"
-    status: implemented
+    status: verified
     release: v0.3.0
     description: >
       `|| true` and `|| :` are refused, and the check stage reports each harmful construct with
@@ -316,6 +316,30 @@ artifacts:
     links:
       - type: derives-from
         target: REQ-KS-041
+
+  - id: REQ-KS-065
+    type: requirement
+    title: "A run reaches only its grants, and never kapsel's signing key or module cache"
+    status: verified
+    release: v0.3.0
+    description: >
+      Every file operation of a built-in or redirection acts on an object inside a grant with
+      the access it needs, and its output does not depend on anything outside the grants. The
+      key directory and key files, the module cache, a --key file, and the default key and
+      cache under $HOME when $KAPSEL_HOME points elsewhere are unreachable whatever the grants:
+      not read, written, created, removed, renamed, listed or stat-ed, under any spelling the
+      file system treats as the same name, and the key and cache directories exist before a
+      script runs. This holds while other processes rename or swap path components
+      concurrently: the object checked is the object used. Recorded on 2026-12-02 from
+      independent reviews 4 to 10 of the v0.3.0 branch; the behaviour shipped in v0.3.0 had no
+      requirement of its own until then (owner approval asked with the v0.3.0 tag question).
+    fields:
+      priority: must
+      category: security
+      verification-criteria: "Fails if any run, alone or with a concurrent process swapping path components, reads, writes, creates, removes, renames, lists or stats an object outside its grants or in the denied set; if a run's output differs between two different trees outside its grants; or if a key a run planted is ever trusted by a later run."
+    links:
+      - type: derives-from
+        target: REQ-KS-021
 
   # --- v0.4.0: compile and run ---
 

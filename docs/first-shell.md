@@ -91,6 +91,24 @@ in the PR. A workstream that needs a breaking change stops and reports it instea
   while a built-in runs (a second run in a shared directory) cannot redirect the operation to a
   file outside the grants or under the key or cache directory; the operation then fails or
   reaches the file at the checked path.
+- **Nothing outside the grants is looked up on the way** (the traversal rule): while it resolves
+  a path, the host opens, stats or reads as a symlink a name only when the name's physical path
+  is inside a grant, or is a grant root or one of its ancestors (the directories from `/` to a
+  grant, as resolved and as configured, so absolute paths and symlinks still reach the grants),
+  and never a name under the key or cache directory. The check is made on the path before the
+  lookup, for every component: intermediate names, the components of a symlink target the host
+  follows, and each `..` climbed. A name that fails it fails the whole operation with `outside
+  the session's grants` (or `reserved for kapsel's signing key or module cache`), whatever is or
+  is not there. So a path that leaves the grants and comes back, such as
+  `../out/dir/../../w/f.txt` from `w`, is refused even though it ends inside a grant, and gives
+  the same answer whether `../out/dir` exists, is a file or is missing. Inside the grants a
+  missing component or one that is not a directory fails as the kernel says (`No such file or
+  directory`, `Not a directory`).
+- **Reading and recursion:** `cp` judges a source's type on the opened descriptor (opened
+  without waiting), so a FIFO or device put in place of a regular file after it was checked is
+  refused as a special file, never waited on; `cat` and `<` still wait on a FIFO for a writer, as
+  sh does. `cp -r` and `rm -r` keep the directories still to visit on the heap, not the native
+  stack, so a deep tree is copied or removed whatever its depth.
 - **Exit codes** (`kapsel_plan::exit`): command status 0 to 255 passes through; 64 usage,
   65 refused, 70 internal, 78 grants. Built-ins use only 0, 1 and 2.
   A script can still `exit 64`, `65`, `70` or `78` itself (KS-R018 warns when it does), so the

@@ -8,6 +8,13 @@
 //! - nothing is written through an existing symlink in the final component;
 //! - a path outside every grant is treated as if it did not exist: no probe
 //!   (`stat`, `readdir`) runs on it.
+//! - nothing outside the grants is looked up on the way either: before a
+//!   name is opened, stat'ed or read as a link (an intermediate component,
+//!   a component of a followed symlink's target, a `..` climbed), its
+//!   physical path must be inside a grant or on the way to a grant root
+//!   from `/`, and not a denied path; otherwise the whole resolution fails
+//!   as outside (or reserved). A path that leaves the grants and comes back
+//!   is refused, whatever lies outside.
 //! - a denied path (`GrantSet::deny`: kapsel's signing key and module cache)
 //!   is outside the grants whatever grant would cover it. The check is on the
 //!   resolved physical path and on file identity (device and inode), so a
@@ -365,26 +372,54 @@ fn needs_dir(p: &Path) -> bool {
 /// written and the target fails every operation with the error the kernel
 /// gives (`ENOENT`, `ENOTDIR`), a later `..` included. More than 40 links
 /// is a loop; any other failure is reported with its errno.
-fn walk(cwd: &Path, path: &Path, follow_last: bool) -> Result<Target, GrantErr> {
+///
+/// With a [`Gate`], every name is judged before it is looked up (opened,
+/// stat'ed or read as a link), and a `..` before it is climbed: its
+/// physical path must be inside a grant or on the way to one, and not a
+/// denied path; otherwise the whole resolution fails (outside, or
+/// reserved) without touching it. So nothing outside the grants, and
+/// nothing denied, decides how a path resolves: a path that leaves the
+/// grants and comes back fails the same way whatever lies outside. Without
+/// a gate (kapsel's own configuration: the grants, the working directory)
+/// nothing is judged.
+fn walk(
+    gate: Option<&Gate>,
+    cwd: &Path,
+    path: &Path,
+    follow_last: bool,
+) -> Result<Target, GrantErr> {
     let abs = if path.is_absolute() {
         path.to_path_buf()
     } else {
         cwd.join(path)
     };
-    walk_from(None, &abs, follow_last)
+    walk_from(gate, None, &abs, follow_last)
 }
 
 /// The descriptor walk from a held directory (`start`, for a relative
 /// `path`) or from `/`.
-fn walk_from(start: Option<&DirH>, path: &Path, follow_last: bool) -> Result<Target, GrantErr> {
+fn walk_from(
+    gate: Option<&Gate>,
+    start: Option<&DirH>,
+    path: &Path,
+    follow_last: bool,
+) -> Result<Target, GrantErr> {
     let root = Arc::new(open_root().map_err(GrantErr::Io)?);
     let root_id = fstat_id(&*root).map_err(GrantErr::Io)?;
     let mut stack: Vec<Frame> = Vec::new();
-    // The directory at the top of the stack (`/` when it is empty), and
-    // the one below it while it is known without reopening.
+    // The directory at the top of the stack (`/` when it is empty), the
+    // one below it while it is known without reopening, and the physical
+    // path of the top (what the gate judges a name against).
     let mut cur = root.clone();
     let mut parent: Option<Arc<OwnedFd>> = None;
+    let mut here = PathBuf::from("/");
+    // Judges the physical path of a name before it is looked up.
+    let judge = |q: &Path| gate.map_or(Ok(()), |g| g.may_look_up(q));
+    // Judges an object a lookup the gate allowed found: a denied identity
+    // (another spelling of a denied path) stops the walk at once.
+    let judge_id = |id: FileId| gate.map_or(Ok(()), |g| g.may_use(id));
     if let Some(d) = start {
+        here = d.path.clone();
         let names: Vec<&OsStr> = normal_names(&d.path);
         if d.chain.first() != Some(&root_id) || names.len() + 1 != d.chain.len() {
             return Err(GrantErr::Moved);
@@ -400,7 +435,8 @@ fn walk_from(start: Option<&DirH>, path: &Path, follow_last: bool) -> Result<Tar
     let must_dir = needs_dir(path);
     let mut tail: Vec<OsString> = Vec::new();
     // Set once a component is missing or not a directory: everything
-    // after it is kept as written, and the target is broken.
+    // after it is kept as written (nothing more is looked up), and the
+    // target is broken.
     let mut broken: Option<Errno> = None;
     let mut last_name: Option<OsString> = None;
     let mut pending = steps(path);
@@ -414,6 +450,7 @@ fn walk_from(start: Option<&DirH>, path: &Path, follow_last: bool) -> Result<Tar
                 tail.clear();
                 cur = root.clone();
                 parent = None;
+                here = PathBuf::from("/");
                 continue;
             }
             Step::Cur => continue,
@@ -421,11 +458,20 @@ fn walk_from(start: Option<&DirH>, path: &Path, follow_last: bool) -> Result<Tar
                 if tail.pop().is_some() {
                     continue;
                 }
-                if stack.pop().is_none() || broken.is_some() {
-                    // `/..` is `/`; past a broken component only the
-                    // spelling is kept.
+                if stack.is_empty() {
+                    // `/..` is `/`.
                     continue;
                 }
+                if broken.is_some() {
+                    // Past a broken component only the spelling is kept.
+                    stack.pop();
+                    here.pop();
+                    continue;
+                }
+                let mut up = here.clone();
+                up.pop();
+                judge(&up)?;
+                stack.pop();
                 cur = match parent.take() {
                     Some(p) => p,
                     None => match stack.last() {
@@ -433,6 +479,7 @@ fn walk_from(start: Option<&DirH>, path: &Path, follow_last: bool) -> Result<Tar
                         Some(f) => Arc::new(open_parent(&cur, f.id)?),
                     },
                 };
+                here = up;
                 continue;
             }
             Step::Name(n) => n,
@@ -441,6 +488,7 @@ fn walk_from(start: Option<&DirH>, path: &Path, follow_last: bool) -> Result<Tar
             tail.push(n);
             continue;
         }
+        judge(&here.join(&n))?;
         let last = pending.is_empty();
         if last && !follow_last {
             last_name = Some(n);
@@ -448,7 +496,9 @@ fn walk_from(start: Option<&DirH>, path: &Path, follow_last: bool) -> Result<Tar
         }
         match open_subdir(&*cur, &n) {
             Ok((fd, id)) => {
+                judge_id(id)?;
                 parent = Some(std::mem::replace(&mut cur, Arc::new(fd)));
+                here.push(&n);
                 stack.push(Frame { name: n, id });
             }
             Err(open_err) => match lstat_at(&*cur, &n) {
@@ -487,8 +537,14 @@ fn walk_from(start: Option<&DirH>, path: &Path, follow_last: bool) -> Result<Tar
                 }
                 other => {
                     let e = match other {
-                        Ok(st) if Meta(st).is_dir() => open_err,
-                        Ok(_) => Errno::NOTDIR,
+                        Ok(st) => {
+                            judge_id(stat_id(&st))?;
+                            if Meta(st).is_dir() {
+                                open_err
+                            } else {
+                                Errno::NOTDIR
+                            }
+                        }
                         Err(e) => e,
                     };
                     if last {
@@ -565,6 +621,37 @@ fn walk_from(start: Option<&DirH>, path: &Path, follow_last: bool) -> Result<Tar
     }
 }
 
+/// What a walk under the grants may look up (see [`walk`]): read once per
+/// resolution, the identities of the denied paths included.
+struct Gate<'a> {
+    g: &'a Grants,
+    deny_ids: Vec<FileId>,
+}
+
+impl Gate<'_> {
+    /// Whether the name with physical path `q` may be looked up: `q` must
+    /// be inside a grant (any access) or on the way to one, and not a
+    /// denied path. Judged on the path alone, before anything is touched.
+    fn may_look_up(&self, q: &Path) -> Result<(), GrantErr> {
+        if !(self.g.in_grants(q, false) || self.g.on_the_way(q)) {
+            Err(GrantErr::Outside)
+        } else if self.g.deny.iter().any(|d| q.starts_with(d)) {
+            Err(GrantErr::Reserved)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Whether an object found by an allowed lookup may be used further.
+    fn may_use(&self, id: FileId) -> Result<(), GrantErr> {
+        if self.deny_ids.contains(&id) {
+            Err(GrantErr::Reserved)
+        } else {
+            Ok(())
+        }
+    }
+}
+
 /// The normal components of a physical path.
 fn normal_names(p: &Path) -> Vec<&OsStr> {
     p.components()
@@ -579,7 +666,7 @@ fn normal_names(p: &Path) -> Vec<&OsStr> {
 /// Names a path (the session's working directory, a configured grant); it
 /// is never opened by this name.
 pub fn physical(path: &Path) -> Result<PathBuf, GrantErr> {
-    walk(Path::new("/"), path, true).map(|t| t.path)
+    walk(None, Path::new("/"), path, true).map(|t| t.path)
 }
 
 /// How [`Target::open_write`] opens a file.
@@ -614,6 +701,12 @@ pub struct Grants {
     start_ids: Vec<FileId>,
     /// The same for every directory and symlink on a denied path.
     start_protected: Vec<FileId>,
+    /// Every grant root: resolved, and as configured when that spelling is
+    /// absolute (`/tmp/w` for `/private/tmp/w`). A name on the way to one
+    /// of them (an ancestor or the root itself) may be looked up although
+    /// it lies outside the grants: absolute paths and symlinks reach the
+    /// grants through it.
+    roots: Vec<PathBuf>,
 }
 
 impl Grants {
@@ -650,9 +743,33 @@ impl Grants {
             deny,
             start_ids: Vec::new(),
             start_protected: Vec::new(),
+            roots: Vec::new(),
         };
         g.start_ids = g.deny_ids();
         g.start_protected = g.protected_ids();
+        let given = set
+            .read_write
+            .iter()
+            .chain(&set.read_only)
+            .chain(&set.paths_write)
+            .chain(&set.paths_read)
+            // A spelling with `..` or `.` names no fixed path to walk.
+            .filter(|p| {
+                p.is_absolute()
+                    && p.components()
+                        .all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        g.roots = g
+            .read_write
+            .iter()
+            .chain(&g.read_only)
+            .chain(&g.paths_write)
+            .chain(&g.paths_read)
+            .cloned()
+            .chain(given)
+            .collect();
         // No grant may be a denied path or lie inside one.
         for p in g
             .read_write
@@ -733,6 +850,26 @@ impl Grants {
         }
     }
 
+    /// True when `p` is a grant root or one of its ancestors (the
+    /// directories on the way to a grant from `/`).
+    fn on_the_way(&self, p: &Path) -> bool {
+        self.roots.iter().any(|r| r.starts_with(p))
+    }
+
+    /// The gate a resolution under these grants passes every lookup
+    /// through.
+    fn gate(&self) -> Gate<'_> {
+        Gate {
+            g: self,
+            deny_ids: self.deny_ids(),
+        }
+    }
+
+    /// The descriptor walk under these grants (see [`walk`]).
+    fn resolve(&self, cwd: &Path, p: &Path, follow_last: bool) -> Result<Target, GrantErr> {
+        walk(Some(&self.gate()), cwd, p, follow_last)
+    }
+
     /// Whether the target may be read (`write` false) or written: inside a
     /// grant of that access and not denied. A path outside every grant is
     /// not probed further.
@@ -757,7 +894,7 @@ impl Grants {
 
     /// Resolves an operand for reading and checks it against the grants.
     pub fn check_read(&self, cwd: &Path, arg: &str) -> Result<Target, GrantErr> {
-        let t = walk(cwd, Path::new(arg), true)?;
+        let t = self.resolve(cwd, Path::new(arg), true)?;
         self.verdict(&t, false).map(|()| t)
     }
 
@@ -765,7 +902,7 @@ impl Grants {
     /// a symlink, from that directory) and checks it for reading: a
     /// recursive walk follows a link without spelling its path again.
     pub fn check_read_in(&self, d: &DirH, name: &OsStr) -> Result<Target, GrantErr> {
-        let t = walk_from(Some(d), Path::new(name), true)?;
+        let t = walk_from(Some(&self.gate()), Some(d), Path::new(name), true)?;
         self.verdict(&t, false).map(|()| t)
     }
 
@@ -778,7 +915,7 @@ impl Grants {
     /// Resolves an operand without following a final symlink and checks it
     /// for reading (the link itself: `ls -l`, globbing).
     pub fn check_read_nofollow(&self, cwd: &Path, arg: &str) -> Result<Target, GrantErr> {
-        let t = walk(cwd, Path::new(arg), false)?;
+        let t = self.resolve(cwd, Path::new(arg), false)?;
         self.verdict(&t, false).map(|()| t)
     }
 
@@ -792,13 +929,13 @@ impl Grants {
         follow_last: bool,
     ) -> Result<Target, GrantErr> {
         let p = Path::new(arg);
-        let nofollow = walk(cwd, p, false)?;
+        let nofollow = self.resolve(cwd, p, false)?;
         if follow_last && nofollow.raw_lstat().is_some_and(|m| m.is_symlink()) {
             // Judge the link only if it lies inside the grants
             // (nothing outside is probed). A loop or a target outside
             // is reported as such, any other link as a symlink.
             self.verdict(&nofollow, true)?;
-            return Err(match walk(cwd, p, true) {
+            return Err(match self.resolve(cwd, p, true) {
                 Err(e) => e,
                 Ok(r) => self.verdict(&r, true).err().unwrap_or(GrantErr::Symlink),
             });
@@ -810,7 +947,7 @@ impl Grants {
     /// The working directory's metadata, for `pwd` (no grant verdict: the
     /// session is in it). Reached by the descriptor walk like every path.
     pub fn cwd_meta(&self, cwd: &Path) -> io::Result<Meta> {
-        let t = walk(cwd, Path::new("."), true).map_err(|e| match e {
+        let t = walk(None, cwd, Path::new("."), true).map_err(|e| match e {
             GrantErr::Io(e) => io::Error::from(e),
             _ => io::Error::from(Errno::LOOP),
         })?;
@@ -886,17 +1023,57 @@ impl Target {
         Some(PathBuf::from(OsStr::from_bytes(t.as_bytes())))
     }
 
-    /// Opens the object for reading.
-    pub fn open_read(&self, g: &Grants) -> Result<File, FsErr> {
+    /// Opens the object for reading without waiting (`O_NONBLOCK`), and
+    /// returns it with the metadata of what was opened (`fstat` on the
+    /// descriptor, so the type is that of the object read, whatever the
+    /// name held before). Anything but a FIFO is switched back to blocking
+    /// reads; a FIFO is left non-blocking (the caller decides).
+    fn open_read_nb(&self, g: &Grants) -> Result<(OwnedFd, Meta), FsErr> {
         let (dir, name) = self.entry()?;
         let fd = rustix::fs::openat(
+            dir,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
+            Mode::empty(),
+        )?;
+        g.check_opened(&fd)?;
+        let m = Meta(rustix::fs::fstat(&fd)?);
+        if m.file_type() != FileType::Fifo {
+            let fl = rustix::fs::fcntl_getfl(&fd)?;
+            rustix::fs::fcntl_setfl(&fd, fl - OFlags::NONBLOCK)?;
+        }
+        Ok((fd, m))
+    }
+
+    /// Opens the object for reading. A FIFO is read as the shell reads
+    /// one: the open waits for a writer. It is opened again, blocking, in
+    /// the held directory, and used only if it is the same FIFO.
+    pub fn open_read(&self, g: &Grants) -> Result<File, FsErr> {
+        let (fd, m) = self.open_read_nb(g)?;
+        if m.file_type() != FileType::Fifo {
+            return Ok(File::from(fd));
+        }
+        let (dir, name) = self.entry()?;
+        let again = rustix::fs::openat(
             dir,
             name,
             OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NOCTTY,
             Mode::empty(),
         )?;
-        g.check_opened(&fd)?;
-        Ok(File::from(fd))
+        if fstat_id(&again)? != m.id() {
+            return Err(FsErr::Grant(GrantErr::Moved));
+        }
+        drop(fd);
+        Ok(File::from(again))
+    }
+
+    /// Opens a regular file for reading: the type is judged on the opened
+    /// descriptor, and the open never waits (a FIFO swapped in for the
+    /// file is refused, not waited on). Returns None for anything but a
+    /// regular file.
+    pub fn open_read_file(&self, g: &Grants) -> Result<Option<File>, FsErr> {
+        let (fd, m) = self.open_read_nb(g)?;
+        Ok(m.is_file().then(|| File::from(fd)))
     }
 
     /// Reads the whole object.
@@ -1143,17 +1320,28 @@ fn read_names(fd: &OwnedFd) -> Result<Vec<OsString>, FsErr> {
 /// directory open at a time: a subdirectory is entered from `d` and left
 /// through its verified `..`. Symlinks are removed, never followed; a
 /// directory in `stop` (on the way to a denied path) stops the removal.
+/// Iterative: the names still to remove at each level are kept on the
+/// heap, so the depth of the tree does not reach the native stack.
 fn remove_contents(d: &mut DirH, stop: &[FileId]) -> Result<(), FsErr> {
-    for n in read_names(&d.fd)? {
+    // Per level: the names left to remove, and the level's own name in
+    // its parent (None for `d` itself).
+    let mut levels: Vec<(Vec<OsString>, Option<OsString>)> = vec![(read_names(&d.fd)?, None)];
+    while let Some((names, _)) = levels.last_mut() {
+        let Some(n) = names.pop() else {
+            let (_, own) = levels.pop().expect("a level");
+            if let Some(own) = own {
+                d.up()?;
+                rustix::fs::unlinkat(&*d.fd, &own, AtFlags::REMOVEDIR)?;
+            }
+            continue;
+        };
         let st = lstat_at(&*d.fd, &n)?;
         if Meta(st).is_dir() {
             let id = d.down_raw(&n)?;
             if stop.contains(&id) {
                 return Err(FsErr::Grant(GrantErr::Contains));
             }
-            remove_contents(d, stop)?;
-            d.up()?;
-            rustix::fs::unlinkat(&*d.fd, &n, AtFlags::REMOVEDIR)?;
+            levels.push((read_names(&d.fd)?, Some(n)));
         } else {
             rustix::fs::unlinkat(&*d.fd, &n, AtFlags::empty())?;
         }

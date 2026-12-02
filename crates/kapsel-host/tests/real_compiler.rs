@@ -185,3 +185,22 @@ fn heredoc_through_the_chain() {
     let mut t = T::new();
     assert_eq!(run(&mut t, "X=7\ncat <<EOF\nv=$X\nEOF\n").1, "v=7\n");
 }
+
+/// kapsel passes a script no positional parameters: `$#` is 0 and `"$@"`
+/// makes no field, through the compiled chain as through the plan.
+#[test]
+fn positional_parameters_through_the_compiled_chain() {
+    let mut t = T::new();
+    assert_eq!(
+        run(&mut t, r#"test "$#" -eq 0; echo $?"#),
+        (0, "0\n".into(), "".into())
+    );
+    assert_eq!(
+        run(&mut t, r#"for i in "$@"; do echo "arg[$i]"; done"#),
+        (0, "".into(), "".into())
+    );
+    assert_eq!(
+        run(&mut t, r#"echo "[$#][$*][$@]" x$@y"#),
+        (0, "[0][][] xy\n".into(), "".into())
+    );
+}

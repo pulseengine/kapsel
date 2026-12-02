@@ -111,6 +111,9 @@ pub fn echo(ctx: &mut Ctx, a: &[String]) -> i32 {
 
 // ---- printf -------------------------------------------------------------
 
+/// Largest accepted printf field width or precision.
+const FMT_LIMIT: u128 = 4096;
+
 struct Fmt {
     minus: bool,
     plus: bool,
@@ -337,6 +340,11 @@ fn format_once(
             if v < 0 {
                 f.minus = true;
             }
+            if v.unsigned_abs() > FMT_LIMIT {
+                ctx.msg("field width too large");
+                *status = 1;
+                return Err(());
+            }
             f.width = Some(v.unsigned_abs() as usize);
         } else {
             let st = i;
@@ -344,7 +352,14 @@ fn format_once(
                 i += 1;
             }
             if i > st {
-                f.width = chars[st..i].iter().collect::<String>().parse().ok();
+                match chars[st..i].iter().collect::<String>().parse::<usize>() {
+                    Ok(n) if n <= FMT_LIMIT as usize => f.width = Some(n),
+                    _ => {
+                        ctx.msg("field width too large");
+                        *status = 1;
+                        return Err(());
+                    }
+                }
             }
         }
         if chars.get(i) == Some(&'.') {
@@ -353,13 +368,26 @@ fn format_once(
                 i += 1;
                 let a = next_arg(pos, &mut used).unwrap_or_default();
                 let v = parse_int(ctx, &a, status);
+                if v.unsigned_abs() > FMT_LIMIT && v >= 0 {
+                    ctx.msg("precision too large");
+                    *status = 1;
+                    return Err(());
+                }
                 f.prec = if v >= 0 { Some(v as usize) } else { None };
             } else {
                 let st = i;
                 while i < chars.len() && chars[i].is_ascii_digit() {
                     i += 1;
                 }
-                f.prec = Some(chars[st..i].iter().collect::<String>().parse().unwrap_or(0));
+                match chars[st..i].iter().collect::<String>().parse::<usize>() {
+                    Ok(n) if n <= FMT_LIMIT as usize => f.prec = Some(n),
+                    Err(_) if i == st => f.prec = Some(0),
+                    _ => {
+                        ctx.msg("precision too large");
+                        *status = 1;
+                        return Err(());
+                    }
+                }
             }
         }
         while i < chars.len() && matches!(chars[i], 'l' | 'h' | 'L' | 'q' | 'j' | 'z' | 't') {

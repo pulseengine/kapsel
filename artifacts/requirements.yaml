@@ -332,7 +332,7 @@ artifacts:
       script runs. This holds while other processes rename or swap path components
       concurrently: the object checked is the object used. Recorded on 2026-12-02 from
       independent reviews 4 to 10 of the v0.3.0 branch; the behaviour shipped in v0.3.0 had no
-      requirement of its own until then (owner approval asked with the v0.3.0 tag question).
+      requirement of its own until then (owner approved REQ-KS-065 for v0.3.0 on 2026-12-02).
     fields:
       priority: must
       category: security

@@ -227,7 +227,14 @@ fn copy_one(g: &Grants, src: &Target, dst: &Target) -> Result<bool, CopyErr> {
             src.path().display()
         )));
     }
-    let mut inp = src.open_read(g).map_err(|e| fse(src.path(), e))?;
+    // The type is judged again on the opened descriptor: the name may
+    // have been replaced (by a FIFO, say) since the lstat above.
+    let Some(mut inp) = src.open_read_file(g).map_err(|e| fse(src.path(), e))? else {
+        return Err(CopyErr::Msg(format!(
+            "cannot copy special file '{}'",
+            src.path().display()
+        )));
+    };
     let mut out = dst
         .open_write(g, WMode::Keep)
         .map_err(|e| fse(dst.path(), e))?;
@@ -265,17 +272,33 @@ fn copy_tree(g: &Grants, src: &Target, dst: &Target) -> Result<(), CopyErr> {
     copy_dir(g, &mut sd, &mut dd)
 }
 
+/// Copies the entries of `sd` into `dd`, depth first in name order.
+/// Iterative: the names still to copy at each level are kept on the heap,
+/// so the depth of the tree does not reach the native stack.
 fn copy_dir(g: &Grants, sd: &mut DirH, dd: &mut DirH) -> Result<(), CopyErr> {
-    // A denied entry (kapsel's key or cache) does not exist here.
-    let mut names = sd.list(g).map_err(|e| fse(sd.path(), e))?;
-    names.sort();
-    for n in names {
+    // The names of a directory, in reverse order so that `pop` yields
+    // them sorted. A denied entry (kapsel's key or cache) does not exist
+    // here.
+    let names = |sd: &DirH| -> Result<Vec<OsString>, CopyErr> {
+        let mut v = sd.list(g).map_err(|e| fse(sd.path(), e))?;
+        v.sort();
+        v.reverse();
+        Ok(v)
+    };
+    let mut levels: Vec<Vec<OsString>> = vec![names(sd)?];
+    while let Some(top) = levels.last_mut() {
+        let Some(n) = top.pop() else {
+            levels.pop();
+            if !levels.is_empty() {
+                sd.up().map_err(|e| fse(sd.path(), e))?;
+                dd.up().map_err(|e| fse(dd.path(), e))?;
+            }
+            continue;
+        };
         if copy_one(g, &sd.child(&n), &dd.child(&n))? {
             sd.down(g, &n).map_err(|e| fse(&sd.path().join(&n), e))?;
             dd.down(g, &n).map_err(|e| fse(&dd.path().join(&n), e))?;
-            copy_dir(g, sd, dd)?;
-            sd.up().map_err(|e| fse(sd.path(), e))?;
-            dd.up().map_err(|e| fse(dd.path(), e))?;
+            levels.push(names(sd)?);
         }
     }
     Ok(())

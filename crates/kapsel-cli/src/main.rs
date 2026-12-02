@@ -729,14 +729,14 @@ fn real_main() -> i32 {
         // or HOME nothing is created here; compiling then fails closed
         // before any script runs.
         let set = |v: &str| std::env::var_os(v).is_some_and(|x| !x.is_empty());
-        if set("KAPSEL_HOME") || set("HOME") {
-            if let Err(e) = kapsel_seal::create_dirs(&keys, &cache) {
-                eprintln!(
-                    "kapsel: cannot create the key or module cache directory: {}",
-                    esc(&e)
-                );
-                return Err(exit::GRANTS);
-            }
+        if (set("KAPSEL_HOME") || set("HOME"))
+            && let Err(e) = kapsel_seal::create_dirs(&keys, &cache)
+        {
+            eprintln!(
+                "kapsel: cannot create the key or module cache directory: {}",
+                esc(&e)
+            );
+            return Err(exit::GRANTS);
         }
         Session::new(grants).map_err(|e| {
             eprintln!("kapsel: {e}");

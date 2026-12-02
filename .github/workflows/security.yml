@@ -140,67 +140,6 @@ jobs:
       # accepted advisory with its reason.
       run: cargo deny check advisories bans licenses sources
 
-  # Automated dependency updates
-  dependency-update:
-    name: Automated Dependency Updates
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","rust-cpu"]') || 'ubuntu-24.04' }}
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-
-    steps:
-    - name: Checkout code
-      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      with:
-        token: ${{ secrets.GITHUB_TOKEN }}
-
-    - name: Setup Rust
-      uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable (2026-10-16)
-      with:
-        toolchain: "1.100.0"
-
-    - name: Update Rust Dependencies
-      run: |
-        # Cargo.lock at the workspace root, within the Cargo.toml constraints
-        cargo update
-
-        if git diff --quiet Cargo.lock; then
-          echo "No Rust dependency updates available"
-        else
-          echo "RUST_DEPS_UPDATED=true" >> "$GITHUB_ENV"
-        fi
-
-    - name: Create Pull Request for Dependency Updates
-      if: env.RUST_DEPS_UPDATED == 'true'
-      uses: peter-evans/create-pull-request@5f6978faf089d4d20b00c7766989d076bb2fc7f1 # v8
-      with:
-        token: ${{ secrets.GITHUB_TOKEN }}
-        commit-message: 'chore: update dependencies'
-        title: 'Automated Dependency Updates'
-        body: |
-          ## 🤖 Automated Dependency Updates
-
-          This PR contains automated dependency updates:
-
-          ✅ Rust dependencies updated (Cargo.lock)
-
-          ### Changes Made
-          - Updated Cargo.lock
-          - All updates use compatible version constraints
-
-          ### Testing
-          - [ ] CI/CD pipeline passes
-          - [ ] Security scans pass
-          - [ ] No breaking changes introduced
-
-          ### Manual Review Required
-          - Verify no breaking changes in updated dependencies
-          - Review any new security advisories
-          - Check for any required code changes
-
-          ---
-          This PR was automatically created by the dependency update workflow.
-        branch: automated-dependency-updates
-        delete-branch: true
-
   # Supply chain security
   supply-chain-security:
     name: Supply Chain Security

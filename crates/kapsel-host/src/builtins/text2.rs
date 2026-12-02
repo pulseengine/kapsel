@@ -5,6 +5,7 @@ use std::io::Write;
 
 use super::text::lines;
 use super::{Ctx, Spec, getopt};
+use crate::grants::{FsErr, WMode};
 use kapsel_plan::sem::{SeqError, SeqFlagError};
 
 // ---- sort ---------------------------------------------------------------
@@ -294,8 +295,8 @@ pub fn sort(ctx: &mut Ctx, a: &[String]) -> i32 {
         let Some(path) = ctx.wpath(o, true) else {
             return 2;
         };
-        if let Err(e) = std::fs::write(&path, &out) {
-            ctx.io_msg(o, &e);
+        if let Err(e) = path.write_all(&ctx.sh.grants, &out) {
+            ctx.fs_msg(o, e);
             return 2;
         }
     } else {
@@ -388,19 +389,17 @@ pub fn tee(ctx: &mut Ctx, a: &[String]) -> i32 {
             status = 1;
             continue;
         };
-        let mut oo = std::fs::OpenOptions::new();
-        oo.create(true).write(true);
-        if p.has('a') {
-            oo.append(true);
+        let mode = if p.has('a') {
+            WMode::Append
         } else {
-            oo.truncate(true);
-        }
-        match oo.open(&path).and_then(|mut fh| fh.write_all(&data)) {
-            Ok(()) => {}
-            Err(e) => {
-                ctx.io_msg(f, &e);
-                status = 1;
-            }
+            WMode::Truncate
+        };
+        let r = path
+            .open_write(&ctx.sh.grants, mode)
+            .and_then(|mut fh| fh.write_all(&data).map_err(FsErr::Io));
+        if let Err(e) = r {
+            ctx.fs_msg(f, e);
+            status = 1;
         }
     }
     ctx.put(&data);
@@ -782,70 +781,82 @@ pub fn seq(ctx: &mut Ctx, a: &[String]) -> i32 {
         _ => decimals(&nums[0]).max(decimals(&nums[1])),
     };
     let ints: Option<Vec<i128>> = nums.iter().map(|s| s.trim().parse::<i128>().ok()).collect();
-    let mut items: Vec<String> = Vec::new();
-    let mut bytes = 0usize;
+    let int_range = ints.map(|iv| match iv.as_slice() {
+        [l] => (1, 1, *l),
+        [f, l] => (*f, 1, *l),
+        [f, i, l, ..] => (*f, *i, *l),
+        [] => unreachable!("checked by seq_range"),
+    });
+    // Each value in turn, as text, until `f` returns false. No value is
+    // kept, so a range past the limit fails without ever holding it.
+    let each = |f: &mut dyn FnMut(&str) -> bool| {
+        if let Some((first, inc, last)) = int_range {
+            let mut v = first;
+            while (inc > 0 && v <= last) || (inc < 0 && v >= last) {
+                if !f(&v.to_string()) {
+                    return;
+                }
+                match v.checked_add(inc) {
+                    Some(n) => v = n,
+                    None => return,
+                }
+            }
+        } else {
+            let mut k = 0u64;
+            let mut prev: Option<f64> = None;
+            loop {
+                let v = first + (k as f64) * inc;
+                // A step too small to move the value would never end.
+                if kapsel_plan::sem::seq_past_end(v, inc, last) || prev == Some(v) {
+                    return;
+                }
+                prev = Some(v);
+                if !f(&format!("{v:.prec$}")) {
+                    return;
+                }
+                k += 1;
+            }
+        }
+    };
+    // First pass: the output's size and the widest value (for -w).
+    let (mut bytes, mut count, mut width) = (0usize, 0usize, 0usize);
     let mut too_big = false;
-    if let Some(iv) = ints {
-        let (f, i, l) = match iv.as_slice() {
-            [l] => (1, 1, *l),
-            [f, l] => (*f, 1, *l),
-            [f, i, l, ..] => (*f, *i, *l),
-            [] => unreachable!("checked by seq_range"),
-        };
-        let mut v = f;
-        while (i > 0 && v <= l) || (i < 0 && v >= l) {
-            let s = v.to_string();
-            bytes += s.len() + 1;
-            items.push(s);
-            if bytes > SEQ_MAX_BYTES {
-                too_big = true;
-                break;
-            }
-            match v.checked_add(i) {
-                Some(n) => v = n,
-                None => break,
-            }
-        }
-    } else {
-        let mut k = 0u64;
-        let mut prev: Option<f64> = None;
-        loop {
-            let v = first + (k as f64) * inc;
-            // A step too small to move the value would never end.
-            if kapsel_plan::sem::seq_past_end(v, inc, last) || prev == Some(v) {
-                break;
-            }
-            prev = Some(v);
-            let s = format!("{v:.prec$}");
-            bytes += s.len() + 1;
-            items.push(s);
-            if bytes > SEQ_MAX_BYTES {
-                too_big = true;
-                break;
-            }
-            k += 1;
-        }
-    }
+    each(&mut |s| {
+        bytes += s.len() + 1;
+        count += 1;
+        width = width.max(s.trim_start_matches('-').len());
+        too_big = bytes > SEQ_MAX_BYTES;
+        !too_big
+    });
     if too_big {
         ctx.msg("range too large: the output would exceed the limit");
         return 1;
     }
-    if equal {
-        let w = items
-            .iter()
-            .map(|s| s.trim_start_matches('-').len())
-            .max()
-            .unwrap_or(0);
-        for s in items.iter_mut() {
-            let neg = s.starts_with('-');
-            let body = s.trim_start_matches('-').to_string();
-            *s = format!("{}{:0>w$}", if neg { "-" } else { "" }, body);
+    if count == 0 {
+        return 0;
+    }
+    // Second pass: the output, built once.
+    let pad = if equal { width } else { 0 };
+    let mut o = String::with_capacity(bytes + count * (sep.len() + pad));
+    let mut at_start = true;
+    each(&mut |s| {
+        if !at_start {
+            o.push_str(&sep);
         }
-    }
-    if !items.is_empty() {
-        let mut o = items.join(&sep);
-        o.push('\n');
-        ctx.puts(&o);
-    }
+        at_start = false;
+        if equal {
+            let body = s.trim_start_matches('-');
+            if body.len() < s.len() {
+                o.push('-');
+            }
+            o.extend(std::iter::repeat_n('0', width.saturating_sub(body.len())));
+            o.push_str(body);
+        } else {
+            o.push_str(s);
+        }
+        true
+    });
+    o.push('\n');
+    ctx.puts(&o);
     0
 }

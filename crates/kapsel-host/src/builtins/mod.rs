@@ -2,9 +2,8 @@
 //! returns 256 + n. Messages follow GNU: `name: operand: reason`.
 
 use std::io::{Read, Write};
-use std::path::PathBuf;
 
-use crate::grants;
+use crate::grants::{self, FsErr, Target};
 use crate::runerr::{ErrorClass, RunError, help_for};
 use crate::shell::{Shell, Sink, err_line, errstr};
 
@@ -129,8 +128,9 @@ impl Ctx<'_> {
     }
 
     /// Resolves a path for reading; prints the refusal and returns None when
-    /// it is outside every grant (or has `..`, or loops).
-    pub fn rpath(&mut self, arg: &str) -> Option<PathBuf> {
+    /// it is outside every grant (or loops). The target is used through its
+    /// held directory, never reopened by name.
+    pub fn rpath(&mut self, arg: &str) -> Option<Target> {
         if arg.is_empty() {
             self.no_such_empty();
             return None;
@@ -146,7 +146,7 @@ impl Ctx<'_> {
 
     /// Resolves a path for writing. `follow_last` false keeps a final symlink
     /// itself (rm, mv source); true refuses to write through one.
-    pub fn wpath(&mut self, arg: &str, follow_last: bool) -> Option<PathBuf> {
+    pub fn wpath(&mut self, arg: &str, follow_last: bool) -> Option<Target> {
         if arg.is_empty() {
             self.no_such_empty();
             return None;
@@ -157,6 +157,15 @@ impl Ctx<'_> {
                 self.deny_msg(arg, w);
                 None
             }
+        }
+    }
+
+    /// Prints a failed file operation on `arg`: a refusal found at use as a
+    /// grant refusal, an I/O error as `arg: reason`.
+    pub fn fs_msg(&mut self, arg: &str, e: FsErr) {
+        match e {
+            FsErr::Grant(w) => self.deny_msg(arg, w),
+            FsErr::Io(e) => self.io_msg(arg, &e),
         }
     }
 
@@ -173,10 +182,10 @@ impl Ctx<'_> {
             return Some(self.stdin_all());
         }
         let p = self.rpath(arg)?;
-        match std::fs::read(&p) {
+        match p.read_all(&self.sh.grants) {
             Ok(v) => Some(v),
             Err(e) => {
-                self.io_msg(arg, &e);
+                self.fs_msg(arg, e);
                 None
             }
         }
@@ -493,71 +502,28 @@ pub fn xgetopt(ctx: &mut Ctx, args: &[String]) -> Result<XParsed, ()> {
     Ok(p)
 }
 
-/// Replaces `path` with `data` atomically: a temporary file in the same
-/// directory, then a rename over the original, so a reader sees the old
-/// file or the new one and never a partial write. The original's permission
-/// bits are kept. The caller has already passed `path` through
-/// [`Ctx::wpath`] (the write grant, and no existing symlink).
-pub fn atomic_write(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let dir = path.parent().unwrap_or(std::path::Path::new("."));
-    let base = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let perms = std::fs::metadata(path).ok().map(|m| m.permissions());
-    let mut attempt = 0;
-    loop {
-        let n = SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = dir.join(format!(".{base}.kapsel-{}-{n}.tmp", std::process::id()));
-        let fh = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp);
-        let mut fh = match fh {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 8 => {
-                attempt += 1;
-                continue;
-            }
-            Err(e) => return Err(e),
-        };
-        let res = fh
-            .write_all(data)
-            .and_then(|()| fh.sync_all())
-            .and_then(|()| match &perms {
-                Some(p) => std::fs::set_permissions(&tmp, p.clone()),
-                None => Ok(()),
-            })
-            .and_then(|()| std::fs::rename(&tmp, path));
-        if res.is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-        return res;
-    }
-}
-
 impl Ctx<'_> {
     /// Resolves FILE for an in-place edit (write grant, no symlink) and reads
     /// it. Prints the reason and returns None on failure.
-    pub fn edit_target(&mut self, arg: &str) -> Option<(PathBuf, Vec<u8>)> {
+    pub fn edit_target(&mut self, arg: &str) -> Option<(Target, Vec<u8>)> {
         let path = self.wpath(arg, true)?;
-        match std::fs::read(&path) {
+        match path.read_all(&self.sh.grants) {
             Ok(d) => Some((path, d)),
             Err(e) => {
-                self.io_msg(arg, &e);
+                self.fs_msg(arg, e);
                 None
             }
         }
     }
 
-    /// Writes an edited FILE back atomically. Returns the status.
-    pub fn commit(&mut self, arg: &str, path: &std::path::Path, data: &[u8]) -> i32 {
-        match atomic_write(path, data) {
+    /// Writes an edited FILE back atomically (a temporary file in the same
+    /// held directory, renamed over it; the permission bits kept). Returns
+    /// the status.
+    pub fn commit(&mut self, arg: &str, path: &Target, data: &[u8]) -> i32 {
+        match path.atomic_replace(data) {
             Ok(()) => 0,
             Err(e) => {
-                self.io_msg(arg, &e);
+                self.fs_msg(arg, e);
                 1
             }
         }

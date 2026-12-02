@@ -1,9 +1,8 @@
 //! cat wc head tail grep
 
-use std::path::Path;
-
 use super::regex_conv;
 use super::{Ctx, Spec, getopt};
+use crate::grants::Target;
 
 pub fn lines(data: &[u8]) -> Vec<&[u8]> {
     if data.is_empty() {
@@ -484,52 +483,52 @@ fn grep_data(ctx: &mut Ctx, o: &GrepOpts, name: Option<&str>, data: &[u8]) -> bo
     matched_lines > 0
 }
 
-fn walk(ctx: &mut Ctx, dir: &str, follow: bool, out: &mut Vec<String>) {
-    // `grep -r` with no file walks the current directory, named "" here.
-    let Some(r) = ctx.rpath(if dir.is_empty() { "." } else { dir }) else {
-        return;
-    };
-    let mut names: Vec<String> = match std::fs::read_dir(&r) {
-        Ok(rd) => rd
-            .filter_map(|e| e.ok())
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            // A denied entry (kapsel's key or cache) does not exist here.
-            .filter(|n| !ctx.sh.grants.is_denied(&r.join(n)))
-            .collect(),
+/// The files under the checked directory `r` (named `dir`, "" for the
+/// current directory of a bare `grep -r`), reached by descriptor from it.
+fn walk(ctx: &mut Ctx, dir: &str, r: &Target, follow: bool, out: &mut Vec<(String, Target)>) {
+    // A denied entry (kapsel's key or cache) does not exist here.
+    let listed = r
+        .open_dir(&ctx.sh.grants)
+        .and_then(|d| d.list(&ctx.sh.grants).map(|names| (d, names)));
+    let (d, mut names) = match listed {
+        Ok(v) => v,
         Err(e) => {
-            ctx.io_msg(dir, &e);
+            ctx.fs_msg(dir, e);
             return;
         }
     };
-    names.sort();
+    names.sort_by_cached_key(|n| n.to_string_lossy().into_owned());
     for n in names {
-        let child = if dir == "." && false {
-            n.clone()
+        let ns = n.to_string_lossy();
+        let child = if dir.is_empty() {
+            ns.into_owned()
         } else {
-            format!("{}/{}", dir.trim_end_matches('/'), n)
+            format!("{}/{}", dir.trim_end_matches('/'), ns)
         };
-        let child = if dir.is_empty() { n.clone() } else { child };
-        let p = r.join(&n);
-        let Ok(md) = std::fs::symlink_metadata(&p) else {
+        let c = d.child(&n);
+        let Ok(md) = c.lstat(&ctx.sh.grants) else {
             continue;
         };
-        if md.file_type().is_symlink() && !follow {
-            continue;
-        }
-        let md = if md.file_type().is_symlink() {
-            // Judge the link's target against the grants before stat-ing
-            // through it: nothing outside the grants is probed.
-            if ctx.sh.grants.check_read(&ctx.sh.cwd, &child).is_err() {
+        let (md, c) = if md.is_symlink() {
+            if !follow {
                 continue;
             }
-            std::fs::metadata(&p).ok()
+            // Judge the link's target against the grants before stat-ing
+            // through it: nothing outside the grants is probed.
+            let Ok(t) = ctx.sh.grants.check_read(&ctx.sh.cwd, &child) else {
+                continue;
+            };
+            match t.lstat(&ctx.sh.grants) {
+                Ok(m) => (m, t),
+                Err(_) => continue,
+            }
         } else {
-            Some(md)
+            (md, c)
         };
-        match md {
-            Some(m) if m.is_dir() => walk(ctx, &child, follow, out),
-            Some(m) if m.is_file() => out.push(child),
-            _ => {}
+        if md.is_dir() {
+            walk(ctx, &child, &c, follow, out);
+        } else if md.is_file() {
+            out.push((child, c));
         }
     }
 }
@@ -634,16 +633,20 @@ pub fn grep(ctx: &mut Ctx, a: &[String]) -> i32 {
     let recursive = p.has('r') || p.has('R');
     let follow = p.has('R');
     let silent = p.has('s');
-    let mut files: Vec<(String, bool)> = Vec::new(); // (path, is_walked)
+    // (path, is_walked, the walked file reached by descriptor)
+    let mut files: Vec<(String, bool, Option<Target>)> = Vec::new();
     let mut status_err = false;
     if operands.is_empty() {
         if recursive {
-            let mut v = Vec::new();
-            walk(ctx, "", follow, &mut v);
-            // an empty `dir` yields names without "./", as GNU does
-            files.extend(v.into_iter().map(|f| (f, true)));
+            // `grep -r` with no file walks the current directory, named ""
+            // here: an empty `dir` yields names without "./", as GNU does
+            if let Some(r) = ctx.rpath(".") {
+                let mut v = Vec::new();
+                walk(ctx, "", &r, follow, &mut v);
+                files.extend(v.into_iter().map(|(f, t)| (f, true, Some(t))));
+            }
         } else {
-            files.push(("-".into(), false));
+            files.push(("-".into(), false, None));
         }
     } else {
         for f in &operands {
@@ -652,14 +655,14 @@ pub fn grep(ctx: &mut Ctx, a: &[String]) -> i32 {
                     status_err = true;
                     continue;
                 };
-                if r.is_dir() {
+                if r.lstat(&ctx.sh.grants).is_ok_and(|m| m.is_dir()) {
                     let mut v = Vec::new();
-                    walk(ctx, f, follow, &mut v);
-                    files.extend(v.into_iter().map(|x| (x, true)));
+                    walk(ctx, f, &r, follow, &mut v);
+                    files.extend(v.into_iter().map(|(x, t)| (x, true, Some(t))));
                     continue;
                 }
             }
-            files.push((f.clone(), false));
+            files.push((f.clone(), false, None));
         }
     }
     let show_names = if p.has('h') {
@@ -670,12 +673,21 @@ pub fn grep(ctx: &mut Ctx, a: &[String]) -> i32 {
             || (recursive && (operands.is_empty() || files.iter().any(|f| f.1)))
     };
     let mut any = false;
-    for (f, _) in &files {
+    for (f, _, walked) in &files {
         let data = if f == "-" {
             Some(ctx.stdin_all())
+        } else if let Some(t) = walked {
+            match t.read_all(&ctx.sh.grants) {
+                Ok(d) => Some(d),
+                Err(_) if silent => None,
+                Err(e) => {
+                    ctx.fs_msg(f, e);
+                    None
+                }
+            }
         } else if silent {
             let r = ctx.rpath(f);
-            r.and_then(|r| std::fs::read(Path::new(&r)).ok())
+            r.and_then(|r| r.read_all(&ctx.sh.grants).ok())
         } else {
             ctx.read_input(f)
         };

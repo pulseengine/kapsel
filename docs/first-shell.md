@@ -84,6 +84,13 @@ in the PR. A workstream that needs a breaking change stops and reports it instea
   started inside them, is refused with exit 78. A secret key readable or writable by group or
   others, or a key directory writable by them, is not used (exit 78); kapsel creates the key
   directory with mode 0700 and the key with mode 0600.
+- **The object checked is the object used** (grants and the carve-out alike): the host resolves
+  a path one name at a time from `/`, holding each directory open and following symlinks
+  itself, and opens, creates, lists, removes or renames the final name in the directory it
+  holds, never through a symlink. Another process renaming or replacing a component of the path
+  while a built-in runs (a second run in a shared directory) cannot redirect the operation to a
+  file outside the grants or under the key or cache directory; the operation then fails or
+  reaches the file at the checked path.
 - **Exit codes** (`kapsel_plan::exit`): command status 0 to 255 passes through; 64 usage,
   65 refused, 70 internal, 78 grants. Built-ins use only 0, 1 and 2.
   A script can still `exit 64`, `65`, `70` or `78` itself (KS-R018 warns when it does), so the

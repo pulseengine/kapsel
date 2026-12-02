@@ -559,7 +559,7 @@ pub fn pwd(ctx: &mut Ctx, a: &[String]) -> i32 {
     // The working directory can be removed while the session is in it; GNU
     // `pwd -P` then fails.
     let cwd = ctx.sh.cwd.clone();
-    match std::fs::metadata(&cwd) {
+    match ctx.sh.grants.cwd_meta(&cwd) {
         Ok(md) if md.is_dir() => {}
         Ok(_) => {
             let m = format!("{}: Not a directory", cwd.display());
@@ -618,21 +618,23 @@ pub fn cd(ctx: &mut Ctx, a: &[String]) -> i32 {
     let Some(r) = ctx.rpath(&target) else {
         return 1;
     };
-    match std::fs::metadata(&r) {
+    match r.lstat(&ctx.sh.grants) {
         Ok(md) if md.is_dir() => {}
         Ok(_) => {
             ctx.msg(&format!("{target}: Not a directory"));
             return 1;
         }
         Err(e) => {
-            ctx.io_msg(&target, &e);
+            ctx.fs_msg(&target, e);
             return 1;
         }
     }
     let old = ctx.sh.cwd.display().to_string();
     ctx.sh.vars.insert("OLDPWD".into(), old);
-    ctx.sh.vars.insert("PWD".into(), r.display().to_string());
-    ctx.sh.cwd = r;
+    ctx.sh
+        .vars
+        .insert("PWD".into(), r.path().display().to_string());
+    ctx.sh.cwd = r.path().to_path_buf();
     if print {
         let s = format!("{}\n", ctx.sh.cwd.display());
         ctx.puts(&s);
@@ -713,20 +715,18 @@ fn file_test(ctx: &mut Ctx, op: &str, arg: &str) -> bool {
     let Some(p) = ctx.rpath(arg) else {
         return false;
     };
-    let md = if op == "-L" || op == "-h" {
-        std::fs::symlink_metadata(&p)
-    } else {
-        std::fs::metadata(&p)
+    // The walk has followed every symlink, a final one included, so `-L`
+    // and `-h` look at the object the link leads to.
+    let Ok(md) = p.lstat(&ctx.sh.grants) else {
+        return false;
     };
-    let Ok(md) = md else { return false };
-    use std::os::unix::fs::PermissionsExt;
-    let mode = md.permissions().mode();
+    let mode = md.mode();
     match op {
         "-e" => true,
         "-f" => md.is_file(),
         "-d" => md.is_dir(),
         "-s" => md.len() > 0,
-        "-L" | "-h" => md.file_type().is_symlink(),
+        "-L" | "-h" => md.is_symlink(),
         "-r" => mode & 0o444 != 0,
         "-w" => mode & 0o222 != 0,
         "-x" => mode & 0o111 != 0,

@@ -4,6 +4,7 @@ use regex::bytes::Regex;
 
 use super::regex_conv;
 use super::{Ctx, Spec, getopt};
+use crate::grants::FsErr;
 
 enum Addr {
     Line(usize),
@@ -482,9 +483,14 @@ pub fn sed(ctx: &mut Ctx, a: &[String]) -> i32 {
                 status = status.max(1);
                 continue;
             };
-            let data = match std::fs::read(&path) {
+            let data = match path.read_all(&ctx.sh.grants) {
                 Ok(d) => d,
-                Err(e) => {
+                Err(FsErr::Grant(w)) => {
+                    ctx.deny_msg(f, w);
+                    status = status.max(1);
+                    continue;
+                }
+                Err(FsErr::Io(e)) => {
                     ctx.io_fail(
                         f,
                         &format!("can't read {f}: {}", crate::shell::errstr(&e)),
@@ -500,8 +506,8 @@ pub fn sed(ctx: &mut Ctx, a: &[String]) -> i32 {
                     status = status.max(1);
                     continue;
                 };
-                if let Err(e) = std::fs::write(&bp, &data) {
-                    ctx.io_msg(&bname, &e);
+                if let Err(e) = bp.write_all(&ctx.sh.grants, &data) {
+                    ctx.fs_msg(&bname, e);
                     status = status.max(1);
                     continue;
                 }
@@ -510,8 +516,8 @@ pub fn sed(ctx: &mut Ctx, a: &[String]) -> i32 {
                 c.active = false;
             }
             let out = process(&mut cmds, quiet, &data);
-            if let Err(e) = std::fs::write(&path, out) {
-                ctx.io_msg(f, &e);
+            if let Err(e) = path.write_all(&ctx.sh.grants, &out) {
+                ctx.fs_msg(f, e);
                 status = status.max(1);
             }
         }
@@ -529,9 +535,14 @@ pub fn sed(ctx: &mut Ctx, a: &[String]) -> i32 {
                 status = status.max(1);
                 continue;
             };
-            match std::fs::read(&path) {
+            match path.read_all(&ctx.sh.grants) {
                 Ok(d) => d,
-                Err(e) => {
+                Err(FsErr::Grant(w)) => {
+                    ctx.deny_msg(f, w);
+                    status = status.max(1);
+                    continue;
+                }
+                Err(FsErr::Io(e)) => {
                     ctx.io_fail(
                         f,
                         &format!("can't read {f}: {}", crate::shell::errstr(&e)),

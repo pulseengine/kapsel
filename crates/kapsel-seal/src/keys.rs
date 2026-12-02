@@ -16,6 +16,10 @@ use wsc::{KeyPair, PublicKey, PublicKeySet, SecretKey};
 const SECRET_NAME: &str = "kapsel.key";
 const PUBLIC_NAME: &str = "kapsel.pub";
 
+/// The names of the key files in [`keys_dir`]: the secret key and its
+/// public half.
+pub const KEY_FILES: [&str; 2] = [SECRET_NAME, PUBLIC_NAME];
+
 pub struct SigningKey {
     pub(crate) pair: KeyPair,
 }

@@ -28,3 +28,5 @@ serde_json.workspace = true
 assert_cmd = "2"
 tempfile = "3"
 jsonschema = { version = "0.63", default-features = false }
+# setrlimit for a child run with a low descriptor limit (tests/review6.rs).
+rustix = { version = "1.1.6", features = ["process"] }

@@ -15,10 +15,7 @@ use crate::runerr::{ErrorClass, RunError, help_for};
 type RedirErr = (ErrorClass, Option<String>, String);
 
 fn grant_class(w: GrantErr) -> ErrorClass {
-    match w {
-        GrantErr::Outside | GrantErr::Reserved | GrantErr::Contains => ErrorClass::Grants,
-        GrantErr::Symlink | GrantErr::Loop => ErrorClass::Symlink,
-    }
+    w.class()
 }
 
 /// A failed redirect open: a refusal found at use, or an I/O error.

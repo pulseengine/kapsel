@@ -67,6 +67,12 @@ impl Ctx<'_> {
         self.fail(classify(text), None, text);
     }
 
+    /// `name: text` on stderr, a warning: not recorded as a run error.
+    pub fn warn(&mut self, text: &str) {
+        let line = format!("{}: {}", self.name, text);
+        err_line(&mut self.err, &line);
+    }
+
     /// `name: text` on stderr, recorded as a run error of `class`.
     pub fn fail(&mut self, class: ErrorClass, operand: Option<&str>, text: &str) {
         let line = format!("{}: {}", self.name, text);
@@ -91,32 +97,25 @@ impl Ctx<'_> {
         self.record(class, Some(operand), line);
     }
 
-    /// A ready `kapsel: path: reason` grant refusal line (from a tree copy):
-    /// printed, and recorded by its reason.
-    pub fn kapsel_line(&mut self, line: &str) {
+    /// A ready `kapsel: path: reason` refusal line (from a tree copy):
+    /// printed, and recorded under `class`.
+    pub fn kapsel_line(&mut self, line: &str, class: ErrorClass) {
         err_line(&mut self.err, line);
         let rest = line.strip_prefix("kapsel: ").unwrap_or(line);
-        let (operand, reason) = rest.rsplit_once(": ").unwrap_or((rest, ""));
-        let class = if reason == grants::GrantErr::Outside.reason()
-            || grants::reserved_help(line).is_some()
-        {
-            ErrorClass::Grants
-        } else {
-            ErrorClass::Symlink
-        };
+        let (operand, _) = rest.rsplit_once(": ").unwrap_or((rest, ""));
         self.record(class, Some(operand), line.to_string());
     }
 
+    /// A refusal from the grant checks, or an error of the resolution
+    /// itself (reported as the I/O error it is).
     pub fn deny_msg(&mut self, operand: &str, why: grants::GrantErr) {
+        if let grants::GrantErr::Io(e) = why {
+            self.io_msg(operand, &e.into());
+            return;
+        }
         let line = format!("kapsel: {operand}: {}", why.reason());
         err_line(&mut self.err, &line);
-        let class = match why {
-            grants::GrantErr::Outside | grants::GrantErr::Reserved | grants::GrantErr::Contains => {
-                ErrorClass::Grants
-            }
-            grants::GrantErr::Symlink | grants::GrantErr::Loop => ErrorClass::Symlink,
-        };
-        self.record(class, Some(operand), line);
+        self.record(why.class(), Some(operand), line);
     }
 
     /// An empty operand names no file (as in GNU tools and dash): `name:

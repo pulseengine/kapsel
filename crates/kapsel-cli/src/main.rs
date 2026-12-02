@@ -698,6 +698,11 @@ fn real_main() -> i32 {
     // sealed module: no run may reach them, whatever the grants. The host
     // resolves these physically and refuses a grant inside one of them.
     grants.deny.push(cwd.join(keys_dir()));
+    // The key files themselves too, so that their identity is denied
+    // wherever another name (a hard link) for them lies.
+    for f in kapsel_seal::KEY_FILES {
+        grants.deny.push(cwd.join(keys_dir()).join(f));
+    }
     grants.deny.push(cwd.join(kapsel_seal::cache_dir()));
     if let Some(k) = &o.key {
         grants.deny.push(cwd.join(k));

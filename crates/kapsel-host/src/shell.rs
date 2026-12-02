@@ -260,6 +260,15 @@ impl Shell {
         if name == "?" {
             return self.status.to_string();
         }
+        // kapsel passes no positional parameters to a script: there are
+        // none, so `$#` is 0 (never empty: KS-R017 relies on that), and
+        // `$@` and `$*` (joined by the first IFS character) are empty.
+        if name == "#" {
+            return "0".to_string();
+        }
+        if name == "@" || name == "*" {
+            return String::new();
+        }
         self.vars.get(name).cloned().unwrap_or_default()
     }
 
@@ -312,6 +321,8 @@ impl Shell {
                     exists = true;
                     cur.extend(g.chars().map(|c| (c, true)));
                 }
+                // `"$@"` is one field per positional parameter: none.
+                WPart::Var(n, true) if n == "@" => {}
                 other => {
                     let (val, quoted) = self.part_value(other)?.unwrap();
                     if quoted {

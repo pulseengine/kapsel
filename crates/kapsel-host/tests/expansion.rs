@@ -13,6 +13,21 @@ fn lit(s: &str) -> Vec<TPart<'_>> {
 }
 
 #[test]
+fn positional_parameters_expand_as_none() {
+    let mut t = T::new();
+    assert_eq!(t.s.t_expand(&[vec![Var("#", true)]]), vec!["0"]);
+    assert_eq!(t.s.t_expand(&[vec![Var("#", false)]]), vec!["0"]);
+    assert_eq!(t.s.t_expand(&[vec![Var("@", true)]]), Vec::<String>::new());
+    assert_eq!(t.s.t_expand(&[vec![Var("@", false)]]), Vec::<String>::new());
+    assert_eq!(t.s.t_expand(&[vec![Var("*", true)]]), vec![""]);
+    assert_eq!(t.s.t_expand(&[vec![Var("*", false)]]), Vec::<String>::new());
+    assert_eq!(
+        t.s.t_expand(&[vec![Lit("a", true), Var("@", true), Lit("b", true)]]),
+        vec!["ab"]
+    );
+}
+
+#[test]
 fn concatenation_and_unset_variables() {
     let mut t = T::new();
     t.s.t_set_var("X", &[Lit("world", true)]);

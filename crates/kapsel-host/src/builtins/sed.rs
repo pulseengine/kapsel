@@ -101,7 +101,9 @@ impl P<'_> {
     }
     fn addr(&mut self) -> Result<Option<Addr>, String> {
         match self.peek() {
-            Some(b'0'..=b'9') => Ok(Some(Addr::Line(self.number().unwrap()))),
+            Some(b'0'..=b'9') => Ok(Some(Addr::Line(
+                self.number().ok_or("line number too large")?,
+            ))),
             Some(b'$') => {
                 self.i += 1;
                 Ok(Some(Addr::Last))
@@ -224,7 +226,7 @@ fn parse_script(script: &[u8], ere: bool) -> Result<Vec<Cmd>, String> {
                         Some(b'p') => print = true,
                         Some(b'i' | b'I') => icase = true,
                         Some(b'0'..=b'9') => {
-                            nth = p.number().unwrap();
+                            nth = p.number().ok_or("number too large")?;
                             continue;
                         }
                         _ => break,

@@ -102,6 +102,10 @@ pub fn sleep_seconds<'a>(operands: &[&'a str]) -> Result<f64, Option<&'a str>> {
             _ => return Err(Some(o)),
         }
     }
+    // The host can only wait for a duration std can represent.
+    if !total.is_finite() || std::time::Duration::try_from_secs_f64(total).is_err() {
+        return Err(operands.first().copied());
+    }
     Ok(total)
 }
 
@@ -614,5 +618,9 @@ mod tests {
         assert_eq!(sleep_seconds(&["1m", "2s"]), Ok(62.0));
         assert_eq!(sleep_seconds(&["-1"]), Err(Some("-1")));
         assert_eq!(sleep_seconds(&[]), Err(None));
+        // A duration std cannot represent is invalid, as in the host.
+        assert_eq!(sleep_seconds(&["1e300"]), Err(Some("1e300")));
+        assert!(sleep_seconds(&["99999999999999999999d"]).is_err());
+        assert!(sleep_seconds(&["1e19", "1e19"]).is_err());
     }
 }

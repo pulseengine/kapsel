@@ -515,6 +515,11 @@ fn walk(ctx: &mut Ctx, dir: &str, follow: bool, out: &mut Vec<String>) {
             continue;
         }
         let md = if md.file_type().is_symlink() {
+            // Judge the link's target against the grants before stat-ing
+            // through it: nothing outside the grants is probed.
+            if ctx.sh.grants.check_read(&ctx.sh.cwd, &child).is_err() {
+                continue;
+            }
             std::fs::metadata(&p).ok()
         } else {
             Some(md)

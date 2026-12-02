@@ -535,13 +535,32 @@ fn literal_operands(s: &ast::SimpleCommand, negative_ok: bool) -> Option<Vec<Str
         .then_some(words)
 }
 
+/// The literal operands of `sleep` as the host's option parser leaves them:
+/// `Err(())` when a word before `--` is read as a flag (usage error, status
+/// 2). `None` when a word is not literal.
+fn sleep_operands(s: &ast::SimpleCommand) -> Option<Result<Vec<String>, ()>> {
+    let words: Vec<String> = s.words[1..].iter().map(literal_of).collect::<Option<_>>()?;
+    let mut ops = Vec::new();
+    let mut only = false;
+    for w in words {
+        if only || w == "-" || !w.starts_with('-') {
+            ops.push(w);
+        } else if w == "--" {
+            only = true;
+        } else {
+            return Some(Err(()));
+        }
+    }
+    Some(Ok(ops))
+}
+
 /// `sleep` with literal durations it accepts, or `seq` with literal operands
 /// whose range is empty: no output, status 0.
 fn builtin_zero(s: &ast::SimpleCommand, src: &str) -> Option<String> {
     let t = text(src, s.span);
     match name_of(s)?.as_str() {
         "sleep" => {
-            let ops = literal_operands(s, false)?;
+            let ops = sleep_operands(s)?.ok()?;
             let refs: Vec<&str> = ops.iter().map(String::as_str).collect();
             sem::sleep_seconds(&refs).ok().map(|_| {
                 format!("`{t}` waits for a duration it accepts and prints nothing: status 0")
@@ -566,11 +585,13 @@ fn builtin_zero(s: &ast::SimpleCommand, src: &str) -> Option<String> {
 fn builtin_fails(s: &ast::SimpleCommand, src: &str) -> Option<String> {
     let t = text(src, s.span);
     let ok = match name_of(s)?.as_str() {
-        "sleep" => {
-            let ops = literal_operands(s, false)?;
-            let refs: Vec<&str> = ops.iter().map(String::as_str).collect();
-            sem::sleep_seconds(&refs).is_ok()
-        }
+        "sleep" => match sleep_operands(s)? {
+            Err(()) => false,
+            Ok(ops) => {
+                let refs: Vec<&str> = ops.iter().map(String::as_str).collect();
+                sem::sleep_seconds(&refs).is_ok()
+            }
+        },
         "seq" => {
             let ops = literal_operands(s, true)?;
             let refs: Vec<&str> = ops.iter().map(String::as_str).collect();

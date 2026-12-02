@@ -739,6 +739,9 @@ fn decimals(s: &str) -> usize {
     }
 }
 
+/// Largest output `seq` produces, in bytes; a larger range is an error.
+const SEQ_MAX_BYTES: usize = 64 << 20;
+
 pub fn seq(ctx: &mut Ctx, a: &[String]) -> i32 {
     let mut sep = "\n".to_string();
     let mut equal = false;
@@ -793,18 +796,54 @@ pub fn seq(ctx: &mut Ctx, a: &[String]) -> i32 {
         2 => decimals(&nums[0]),
         _ => decimals(&nums[0]).max(decimals(&nums[1])),
     };
-    let mut items = Vec::new();
-    let mut k = 0u64;
-    loop {
-        let v = first + (k as f64) * inc;
-        if kapsel_plan::sem::seq_past_end(v, inc, last) {
-            break;
+    let ints: Option<Vec<i128>> = nums.iter().map(|s| s.trim().parse::<i128>().ok()).collect();
+    let mut items: Vec<String> = Vec::new();
+    let mut bytes = 0usize;
+    let mut too_big = false;
+    if let Some(iv) = ints {
+        let (f, i, l) = match iv.as_slice() {
+            [l] => (1, 1, *l),
+            [f, l] => (*f, 1, *l),
+            [f, i, l, ..] => (*f, *i, *l),
+            [] => unreachable!("checked by seq_range"),
+        };
+        let mut v = f;
+        while (i > 0 && v <= l) || (i < 0 && v >= l) {
+            let s = v.to_string();
+            bytes += s.len() + 1;
+            items.push(s);
+            if bytes > SEQ_MAX_BYTES {
+                too_big = true;
+                break;
+            }
+            match v.checked_add(i) {
+                Some(n) => v = n,
+                None => break,
+            }
         }
-        items.push(format!("{v:.prec$}"));
-        k += 1;
-        if k > 100_000_000 {
-            break;
+    } else {
+        let mut k = 0u64;
+        let mut prev: Option<f64> = None;
+        loop {
+            let v = first + (k as f64) * inc;
+            // A step too small to move the value would never end.
+            if kapsel_plan::sem::seq_past_end(v, inc, last) || prev == Some(v) {
+                break;
+            }
+            prev = Some(v);
+            let s = format!("{v:.prec$}");
+            bytes += s.len() + 1;
+            items.push(s);
+            if bytes > SEQ_MAX_BYTES {
+                too_big = true;
+                break;
+            }
+            k += 1;
         }
+    }
+    if too_big {
+        ctx.msg("range too large: the output would exceed the limit");
+        return 1;
     }
     if equal {
         let w = items

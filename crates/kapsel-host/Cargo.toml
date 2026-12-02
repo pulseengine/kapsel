@@ -33,3 +33,5 @@ tempfile = "3"
 kapsel-syntax.workspace = true
 kapsel-check.workspace = true
 kapsel-compile.workspace = true
+# setrlimit and dup for the descriptor-exhaustion test (tests/review6.rs).
+rustix = { version = "1.1.6", features = ["fs", "std", "process"] }

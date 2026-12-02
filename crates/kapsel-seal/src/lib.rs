@@ -22,7 +22,7 @@ mod cache;
 mod keys;
 
 pub use cache::{Cache, CacheOutcome, Lookup, MissReason};
-pub use keys::{SigningKey, TrustedKeys, cache_dir, keys_dir};
+pub use keys::{KEY_FILES, SigningKey, TrustedKeys, cache_dir, keys_dir};
 pub use wsc_attestation::TransformationAttestation as Attestation;
 
 use kapsel_plan::Plan;

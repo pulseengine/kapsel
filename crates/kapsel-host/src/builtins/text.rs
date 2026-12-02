@@ -2,7 +2,10 @@
 
 use super::regex_conv;
 use super::{Ctx, Spec, getopt};
-use crate::grants::Target;
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use crate::grants::{DirH, Target};
 
 pub fn lines(data: &[u8]) -> Vec<&[u8]> {
     if data.is_empty() {
@@ -483,54 +486,156 @@ fn grep_data(ctx: &mut Ctx, o: &GrepOpts, name: Option<&str>, data: &[u8]) -> bo
     matched_lines > 0
 }
 
-/// The files under the checked directory `r` (named `dir`, "" for the
-/// current directory of a bare `grep -r`), reached by descriptor from it.
-fn walk(ctx: &mut Ctx, dir: &str, r: &Target, follow: bool, out: &mut Vec<(String, Target)>) {
+/// How the walk returns to a directory once a subdirectory is done.
+enum Back {
+    /// The subdirectory was entered from it: its verified `..`.
+    Up,
+    /// A followed symlink led elsewhere: reopened from `/` by verified
+    /// identities.
+    Reopen((PathBuf, Vec<(u64, u64)>)),
+}
+
+/// A directory on the walk's stack: its displayed name, the entries left,
+/// its identity (for loop detection) and how to return from it.
+struct Level {
+    prefix: String,
+    names: std::vec::IntoIter<OsString>,
+    id: (u64, u64),
+    back: Option<Back>,
+}
+
+fn sorted_names(ctx: &mut Ctx, dir: &str, d: &DirH) -> Option<Vec<OsString>> {
     // A denied entry (kapsel's key or cache) does not exist here.
-    let listed = r
-        .open_dir(&ctx.sh.grants)
-        .and_then(|d| d.list(&ctx.sh.grants).map(|names| (d, names)));
-    let (d, mut names) = match listed {
-        Ok(v) => v,
+    match d.list(&ctx.sh.grants) {
+        Ok(mut names) => {
+            names.sort_by_cached_key(|n| n.to_string_lossy().into_owned());
+            Some(names)
+        }
         Err(e) => {
             ctx.fs_msg(dir, e);
-            return;
+            None
+        }
+    }
+}
+
+/// Calls `f` on every regular file under the checked directory `r` (named
+/// `dir`, "" for the current directory of a bare `grep -r`), reached by
+/// descriptor from it, one directory held open whatever the depth. With
+/// `follow` (`-R`) a symlink is followed from the directory that holds it;
+/// a directory already on the walk's stack is a loop, reported and
+/// skipped. Returns true when `f` asked to stop.
+fn walk(
+    ctx: &mut Ctx,
+    dir: &str,
+    r: &Target,
+    follow: bool,
+    silent: bool,
+    f: &mut dyn FnMut(&mut Ctx, &str, &Target) -> bool,
+) -> bool {
+    let mut cur = match r.open_dir(&ctx.sh.grants) {
+        Ok(d) => d,
+        Err(e) => {
+            ctx.fs_msg(dir, e);
+            return false;
         }
     };
-    names.sort_by_cached_key(|n| n.to_string_lossy().into_owned());
-    for n in names {
-        let ns = n.to_string_lossy();
-        let child = if dir.is_empty() {
-            ns.into_owned()
-        } else {
-            format!("{}/{}", dir.trim_end_matches('/'), ns)
+    let Some(names) = sorted_names(ctx, dir, &cur) else {
+        return false;
+    };
+    let mut stack = vec![Level {
+        prefix: dir.to_string(),
+        names: names.into_iter(),
+        id: cur.id(),
+        back: None,
+    }];
+    while let Some(top) = stack.last_mut() {
+        let Some(n) = top.names.next() else {
+            let done = stack.pop().expect("a level");
+            let back = match done.back {
+                None => Ok(()),
+                Some(Back::Up) => cur.up(),
+                Some(Back::Reopen(m)) => DirH::reopen(m).map(|d| cur = d),
+            };
+            if let Err(e) = back {
+                ctx.fs_msg(&done.prefix, e);
+                return false;
+            }
+            continue;
         };
-        let c = d.child(&n);
+        let child = if top.prefix.is_empty() {
+            n.to_string_lossy().into_owned()
+        } else {
+            format!(
+                "{}/{}",
+                top.prefix.trim_end_matches('/'),
+                n.to_string_lossy()
+            )
+        };
+        let c = cur.child(&n);
         let Ok(md) = c.lstat(&ctx.sh.grants) else {
             continue;
         };
-        let (md, c) = if md.is_symlink() {
+        let (md, c, linked) = if md.is_symlink() {
             if !follow {
                 continue;
             }
-            // Judge the link's target against the grants before stat-ing
-            // through it: nothing outside the grants is probed.
-            let Ok(t) = ctx.sh.grants.check_read(&ctx.sh.cwd, &child) else {
+            // Judged against the grants before anything is probed through
+            // it, and resolved from the directory that holds it.
+            let Ok(t) = ctx.sh.grants.check_read_in(&cur, &n) else {
                 continue;
             };
             match t.lstat(&ctx.sh.grants) {
-                Ok(m) => (m, t),
+                Ok(m) => (m, t, true),
                 Err(_) => continue,
             }
         } else {
-            (md, c)
+            (md, c, false)
         };
-        if md.is_dir() {
-            walk(ctx, &child, &c, follow, out);
-        } else if md.is_file() {
-            out.push((child, c));
+        if md.is_file() {
+            if f(ctx, &child, &c) {
+                return true;
+            }
+            continue;
         }
+        if !md.is_dir() {
+            continue;
+        }
+        if stack.iter().any(|l| l.id == md.id()) {
+            if !silent {
+                ctx.warn(&format!("{child}: warning: recursive directory loop"));
+            }
+            continue;
+        }
+        let back = if linked {
+            let mark = cur.mark();
+            match c.open_dir(&ctx.sh.grants) {
+                Ok(d) => {
+                    drop(c);
+                    cur = d;
+                }
+                Err(e) => {
+                    ctx.fs_msg(&child, e);
+                    continue;
+                }
+            }
+            Back::Reopen(mark)
+        } else {
+            drop(c);
+            if let Err(e) = cur.down(&ctx.sh.grants, &n) {
+                ctx.fs_msg(&child, e);
+                continue;
+            }
+            Back::Up
+        };
+        let names = sorted_names(ctx, &child, &cur).unwrap_or_default();
+        stack.push(Level {
+            prefix: child,
+            names: names.into_iter(),
+            id: cur.id(),
+            back: Some(back),
+        });
     }
+    false
 }
 
 pub fn grep(ctx: &mut Ctx, a: &[String]) -> i32 {
@@ -633,20 +738,22 @@ pub fn grep(ctx: &mut Ctx, a: &[String]) -> i32 {
     let recursive = p.has('r') || p.has('R');
     let follow = p.has('R');
     let silent = p.has('s');
-    // (path, is_walked, the walked file reached by descriptor)
-    let mut files: Vec<(String, bool, Option<Target>)> = Vec::new();
+    // An operand: a file to read (or `-`), or a directory to walk.
+    enum Op {
+        File(String),
+        Dir(String, Target),
+    }
+    let mut ops: Vec<Op> = Vec::new();
     let mut status_err = false;
     if operands.is_empty() {
         if recursive {
             // `grep -r` with no file walks the current directory, named ""
             // here: an empty `dir` yields names without "./", as GNU does
             if let Some(r) = ctx.rpath(".") {
-                let mut v = Vec::new();
-                walk(ctx, "", &r, follow, &mut v);
-                files.extend(v.into_iter().map(|(f, t)| (f, true, Some(t))));
+                ops.push(Op::Dir(String::new(), r));
             }
         } else {
-            files.push(("-".into(), false, None));
+            ops.push(Op::File("-".into()));
         }
     } else {
         for f in &operands {
@@ -656,60 +763,72 @@ pub fn grep(ctx: &mut Ctx, a: &[String]) -> i32 {
                     continue;
                 };
                 if r.lstat(&ctx.sh.grants).is_ok_and(|m| m.is_dir()) {
-                    let mut v = Vec::new();
-                    walk(ctx, f, &r, follow, &mut v);
-                    files.extend(v.into_iter().map(|(x, t)| (x, true, Some(t))));
+                    ops.push(Op::Dir(f.clone(), r));
                     continue;
                 }
             }
-            files.push((f.clone(), false, None));
+            ops.push(Op::File(f.clone()));
         }
     }
     let show_names = if p.has('h') {
         false
     } else {
         p.has('H')
-            || files.len() > 1
-            || (recursive && (operands.is_empty() || files.iter().any(|f| f.1)))
+            || ops.len() > 1
+            || (recursive && (operands.is_empty() || ops.iter().any(|o| matches!(o, Op::Dir(..)))))
     };
     let mut any = false;
-    for (f, _, walked) in &files {
-        let data = if f == "-" {
-            Some(ctx.stdin_all())
-        } else if let Some(t) = walked {
-            match t.read_all(&ctx.sh.grants) {
-                Ok(d) => Some(d),
-                Err(_) if silent => None,
-                Err(e) => {
-                    ctx.fs_msg(f, e);
-                    None
-                }
-            }
-        } else if silent {
-            let r = ctx.rpath(f);
-            r.and_then(|r| r.read_all(&ctx.sh.grants).ok())
-        } else {
-            ctx.read_input(f)
-        };
+    // Searches one file's data; true when `-q` has its answer.
+    let mut search = |ctx: &mut Ctx, f: &str, data: Option<Vec<u8>>, err: &mut bool| -> bool {
         let Some(data) = data else {
-            status_err = true;
-            continue;
+            *err = true;
+            return false;
         };
         let name = if show_names {
-            Some(f.as_str())
+            Some(f)
         } else if o.list {
-            Some(if f == "-" {
-                "(standard input)"
-            } else {
-                f.as_str()
-            })
+            Some(if f == "-" { "(standard input)" } else { f })
         } else {
             None
         };
         if grep_data(ctx, &o, name, &data) {
             any = true;
-            if o.quiet {
-                return 0;
+            return o.quiet;
+        }
+        false
+    };
+    for op in ops {
+        match op {
+            Op::Dir(name, r) => {
+                let mut err = false;
+                let stop = walk(ctx, &name, &r, follow, silent, &mut |ctx, f, t| {
+                    let data = match t.read_all(&ctx.sh.grants) {
+                        Ok(d) => Some(d),
+                        Err(_) if silent => None,
+                        Err(e) => {
+                            ctx.fs_msg(f, e);
+                            None
+                        }
+                    };
+                    search(ctx, f, data, &mut err)
+                });
+                status_err |= err;
+                if stop {
+                    return 0;
+                }
+            }
+            Op::File(f) => {
+                let data = if f == "-" {
+                    Some(ctx.stdin_all())
+                } else if silent {
+                    let r = ctx.rpath(&f);
+                    r.and_then(|r| r.read_all(&ctx.sh.grants).ok())
+                } else {
+                    ctx.read_input(&f)
+                };
+                if search(ctx, &f, data, &mut status_err) {
+                    return 0;
+                }
             }
         }
     }

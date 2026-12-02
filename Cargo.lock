@@ -1472,6 +1472,7 @@ dependencies = [
  "kapsel-syntax",
  "nu-ansi-term",
  "reedline",
+ "rustix",
  "salsa",
  "serde_json",
  "tempfile",

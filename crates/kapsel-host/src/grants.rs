@@ -29,11 +29,16 @@
 //! rename) goes through a `*at` call on that held directory with the final
 //! name and `O_NOFOLLOW`, and an opened object's identity is checked against
 //! the denied paths again. Recursive walks (copy, remove, grep) descend by
-//! descriptor. So a path component another process renames, replaces or
+//! descriptor. A walk holds the directory it has reached (and its parent
+//! while known), not one descriptor per component: going back up opens
+//! `..` of the held directory and accepts it only if its identity is the
+//! one recorded on the way down, and fails closed otherwise; so depth is
+//! bounded by path length, not by the descriptor limit. So a path component another process renames, replaces or
 //! turns into a symlink between the check and the use cannot redirect the
 //! use: the use either reaches the object at the checked physical path or
 //! fails. No path string that passed a check is handed to the kernel again.
 
+use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -46,6 +51,7 @@ use std::sync::Arc;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat};
 use rustix::io::Errno;
 
+use crate::runerr::ErrorClass;
 use crate::{GrantSet, HostError};
 
 /// Why a path was refused.
@@ -59,17 +65,34 @@ pub enum GrantErr {
     /// The path is on the way to a denied path, so it cannot be removed,
     /// moved or replaced as a whole.
     Contains,
+    /// A directory reached again through `..` is not the one recorded on
+    /// the way down (it was moved meanwhile): resolution fails closed.
+    Moved,
+    /// The resolution itself failed with an operating system error.
+    Io(Errno),
 }
 
 impl GrantErr {
     /// The text after `kapsel: <path>: `.
-    pub fn reason(self) -> &'static str {
+    pub fn reason(self) -> Cow<'static, str> {
         match self {
-            GrantErr::Outside => "outside the session's grants",
-            GrantErr::Symlink => "refusing to write through symlink",
-            GrantErr::Loop => "cannot resolve (symlink loop)",
-            GrantErr::Reserved => "reserved for kapsel's signing key or module cache",
-            GrantErr::Contains => "on the path to kapsel's signing key or module cache",
+            GrantErr::Outside => "outside the session's grants".into(),
+            GrantErr::Symlink => "refusing to write through symlink".into(),
+            GrantErr::Loop => "cannot resolve (symlink loop)".into(),
+            GrantErr::Reserved => "reserved for kapsel's signing key or module cache".into(),
+            GrantErr::Contains => "on the path to kapsel's signing key or module cache".into(),
+            GrantErr::Moved => "a directory on the path moved while it was resolved".into(),
+            GrantErr::Io(e) => crate::shell::errstr(&io::Error::from(e)).into(),
+        }
+    }
+
+    /// The class a refusal is recorded under.
+    pub fn class(self) -> ErrorClass {
+        match self {
+            GrantErr::Outside | GrantErr::Reserved | GrantErr::Contains => ErrorClass::Grants,
+            GrantErr::Symlink | GrantErr::Loop => ErrorClass::Symlink,
+            GrantErr::Moved => ErrorClass::Io,
+            GrantErr::Io(e) => ErrorClass::of_io(&io::Error::from(e)),
         }
     }
 }
@@ -79,7 +102,7 @@ impl GrantErr {
 pub fn reserved_help(line: &str) -> Option<String> {
     [GrantErr::Reserved, GrantErr::Contains]
         .iter()
-        .any(|e| line.ends_with(e.reason()))
+        .any(|e| line.ends_with(&*e.reason()))
         .then(|| {
             "kapsel's signing key and module cache are never reachable from a run, \
              whatever the grants: use another path"
@@ -154,6 +177,18 @@ impl Meta {
     }
     pub fn is_symlink(&self) -> bool {
         self.file_type() == FileType::Symlink
+    }
+    /// The type letter `ls -l` shows.
+    pub fn type_char(&self) -> char {
+        match self.file_type() {
+            FileType::Symlink => 'l',
+            FileType::Directory => 'd',
+            FileType::Fifo => 'p',
+            FileType::Socket => 's',
+            FileType::CharacterDevice => 'c',
+            FileType::BlockDevice => 'b',
+            _ => '-',
+        }
     }
     pub fn len(&self) -> u64 {
         self.0.st_size as u64
@@ -297,50 +332,112 @@ fn steps(p: &Path) -> Vec<Step> {
         .collect()
 }
 
+/// A directory on the walk's stack: its name and identity. Only the
+/// directory reached last is held open (and its parent while known), so a
+/// walk holds a fixed number of descriptors whatever the depth; `..` reopens
+/// the parent through the held directory and checks it is the one recorded.
 struct Frame {
     name: OsString,
-    fd: Arc<OwnedFd>,
     id: FileId,
+}
+
+/// Opens `..` of the held directory `fd` and checks that it is the directory
+/// `want` recorded on the way down; anything else fails closed.
+fn open_parent(fd: &OwnedFd, want: FileId) -> Result<OwnedFd, GrantErr> {
+    let (p, id) = open_subdir(fd, OsStr::new("..")).map_err(GrantErr::Io)?;
+    if id != want {
+        return Err(GrantErr::Moved);
+    }
+    Ok(p)
+}
+
+/// True when the operand's spelling requires a directory: a trailing `/`
+/// (or `/.`), which `Path::components` drops.
+fn needs_dir(p: &Path) -> bool {
+    let b = p.as_os_str().as_bytes();
+    b.len() > 1 && (b.ends_with(b"/") || b.ends_with(b"/."))
 }
 
 /// The descriptor walk. Resolves `path` (made absolute against `cwd`)
 /// following every symlink by hand, or every one but a symlink in the final
 /// component when `follow_last` is false. Components that do not exist, or
 /// that come after a component that is not a directory, are kept as
-/// written (and the operation reports the error). More than 40 links, or
-/// an unreadable link, is an error (the caller denies).
+/// written and the target fails every operation with the error the kernel
+/// gives (`ENOENT`, `ENOTDIR`), a later `..` included. More than 40 links
+/// is a loop; any other failure is reported with its errno.
 fn walk(cwd: &Path, path: &Path, follow_last: bool) -> Result<Target, GrantErr> {
     let abs = if path.is_absolute() {
         path.to_path_buf()
     } else {
         cwd.join(path)
     };
-    let root = Arc::new(open_root().map_err(|_| GrantErr::Loop)?);
-    let root_id = fstat_id(&*root).map_err(|_| GrantErr::Loop)?;
+    walk_from(None, &abs, follow_last)
+}
+
+/// The descriptor walk from a held directory (`start`, for a relative
+/// `path`) or from `/`.
+fn walk_from(start: Option<&DirH>, path: &Path, follow_last: bool) -> Result<Target, GrantErr> {
+    let root = Arc::new(open_root().map_err(GrantErr::Io)?);
+    let root_id = fstat_id(&*root).map_err(GrantErr::Io)?;
     let mut stack: Vec<Frame> = Vec::new();
+    // The directory at the top of the stack (`/` when it is empty), and
+    // the one below it while it is known without reopening.
+    let mut cur = root.clone();
+    let mut parent: Option<Arc<OwnedFd>> = None;
+    if let Some(d) = start {
+        let names: Vec<&OsStr> = normal_names(&d.path);
+        if d.chain.first() != Some(&root_id) || names.len() + 1 != d.chain.len() {
+            return Err(GrantErr::Moved);
+        }
+        for (n, id) in names.iter().zip(&d.chain[1..]) {
+            stack.push(Frame {
+                name: n.to_os_string(),
+                id: *id,
+            });
+        }
+        cur = d.fd.clone();
+    }
+    let must_dir = needs_dir(path);
     let mut tail: Vec<OsString> = Vec::new();
-    let mut tail_err = Errno::NOENT;
+    // Set once a component is missing or not a directory: everything
+    // after it is kept as written, and the target is broken.
+    let mut broken: Option<Errno> = None;
     let mut last_name: Option<OsString> = None;
-    let mut pending = steps(&abs);
+    let mut pending = steps(path);
     pending.reverse();
     let mut hops = 0;
+    let mut retries = 0;
     while let Some(step) = pending.pop() {
         let n = match step {
             Step::Root => {
                 stack.clear();
                 tail.clear();
+                cur = root.clone();
+                parent = None;
                 continue;
             }
             Step::Cur => continue,
             Step::Up => {
-                if tail.pop().is_none() {
-                    stack.pop();
+                if tail.pop().is_some() {
+                    continue;
                 }
+                if stack.pop().is_none() || broken.is_some() {
+                    // `/..` is `/`; past a broken component only the
+                    // spelling is kept.
+                    continue;
+                }
+                cur = match parent.take() {
+                    Some(p) => p,
+                    None => match stack.last() {
+                        None => root.clone(),
+                        Some(f) => Arc::new(open_parent(&cur, f.id)?),
+                    },
+                };
                 continue;
             }
             Step::Name(n) => n,
         };
-        if !tail.is_empty() {
+        if broken.is_some() {
             tail.push(n);
             continue;
         }
@@ -349,33 +446,42 @@ fn walk(cwd: &Path, path: &Path, follow_last: bool) -> Result<Target, GrantErr> 
             last_name = Some(n);
             break;
         }
-        let top = stack.last().map_or_else(|| root.clone(), |f| f.fd.clone());
-        match open_subdir(&*top, &n) {
+        match open_subdir(&*cur, &n) {
             Ok((fd, id)) => {
-                stack.push(Frame {
-                    name: n,
-                    fd: Arc::new(fd),
-                    id,
-                });
+                parent = Some(std::mem::replace(&mut cur, Arc::new(fd)));
+                stack.push(Frame { name: n, id });
             }
-            Err(open_err) => match lstat_at(&*top, &n) {
+            Err(open_err) => match lstat_at(&*cur, &n) {
                 Ok(st) if Meta(st).is_symlink() => {
                     hops += 1;
                     if hops > 40 {
                         return Err(GrantErr::Loop);
                     }
-                    let t = rustix::fs::readlinkat(&*top, &n, Vec::new())
-                        .map_err(|_| GrantErr::Loop)?;
-                    let t = PathBuf::from(OsStr::from_bytes(t.as_bytes()));
-                    let mut v = steps(&t);
-                    v.reverse();
-                    pending.extend(v);
+                    match rustix::fs::readlinkat(&*cur, &n, Vec::new()) {
+                        Ok(t) => {
+                            let t = PathBuf::from(OsStr::from_bytes(t.as_bytes()));
+                            let mut v = steps(&t);
+                            v.reverse();
+                            pending.extend(v);
+                        }
+                        // Replaced or removed between the lstat and the
+                        // readlink: look again.
+                        Err(e @ (Errno::INVAL | Errno::NOENT)) => {
+                            hops -= 1;
+                            retries += 1;
+                            if retries > 40 {
+                                return Err(GrantErr::Io(e));
+                            }
+                            pending.push(Step::Name(n));
+                        }
+                        Err(e) => return Err(GrantErr::Io(e)),
+                    }
                 }
                 Ok(st) if Meta(st).is_dir() && matches!(open_err, Errno::LOOP | Errno::NOTDIR) => {
                     // Replaced while it was being opened: look again.
-                    hops += 1;
-                    if hops > 40 {
-                        return Err(GrantErr::Loop);
+                    retries += 1;
+                    if retries > 40 {
+                        return Err(GrantErr::Io(open_err));
                     }
                     pending.push(Step::Name(n));
                 }
@@ -389,7 +495,7 @@ fn walk(cwd: &Path, path: &Path, follow_last: bool) -> Result<Target, GrantErr> 
                         last_name = Some(n);
                     } else {
                         tail.push(n);
-                        tail_err = e;
+                        broken = Some(e);
                     }
                 }
             },
@@ -401,22 +507,33 @@ fn walk(cwd: &Path, path: &Path, follow_last: bool) -> Result<Target, GrantErr> 
     }
     let mut chain = vec![root_id];
     chain.extend(stack.iter().map(|f| f.id));
-    if !tail.is_empty() {
+    if let Some(e) = broken {
         for t in &tail {
             path.push(t);
         }
         return Ok(Target {
             path,
-            at: At::Broken(tail_err),
+            at: At::Broken(e),
             chain,
         });
     }
     if let Some(n) = last_name {
         path.push(&n);
-        let dir = stack.last().map_or_else(|| root.clone(), |f| f.fd.clone());
+        // `file/`: a trailing slash after something that is not a
+        // directory (a symlink kept as itself aside) is ENOTDIR.
+        if must_dir
+            && lstat_at(&*cur, &n)
+                .is_ok_and(|st| !Meta(st).is_dir() && !(Meta(st).is_symlink() && !follow_last))
+        {
+            return Ok(Target {
+                path,
+                at: At::Broken(Errno::NOTDIR),
+                chain,
+            });
+        }
         return Ok(Target {
             path,
-            at: At::Entry { dir, name: n },
+            at: At::Entry { dir: cur, name: n },
             chain,
         });
     }
@@ -432,7 +549,13 @@ fn walk(cwd: &Path, path: &Path, follow_last: bool) -> Result<Target, GrantErr> 
         }),
         Some(f) => {
             chain.pop();
-            let dir = stack.last().map_or_else(|| root.clone(), |f| f.fd.clone());
+            let dir = match parent {
+                Some(p) => p,
+                None => match stack.last() {
+                    None => root,
+                    Some(pf) => Arc::new(open_parent(&cur, pf.id)?),
+                },
+            };
             Ok(Target {
                 path,
                 at: At::Entry { dir, name: f.name },
@@ -440,6 +563,16 @@ fn walk(cwd: &Path, path: &Path, follow_last: bool) -> Result<Target, GrantErr> 
             })
         }
     }
+}
+
+/// The normal components of a physical path.
+fn normal_names(p: &Path) -> Vec<&OsStr> {
+    p.components()
+        .filter_map(|c| match c {
+            Component::Normal(n) => Some(n),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The physical path of `path` (absolute), resolved by the descriptor walk.
@@ -456,6 +589,9 @@ pub enum WMode {
     Truncate,
     /// Create if missing, append.
     Append,
+    /// Create if missing, contents kept (the caller truncates once it has
+    /// compared the opened file with its source).
+    Keep,
 }
 
 /// A grant set with every directory canonicalized.
@@ -471,6 +607,13 @@ pub struct Grants {
     /// be created after the session starts (the first compile creates the
     /// key directory), and a symlink on its path may change.
     deny: Vec<PathBuf>,
+    /// The identities the denied paths had when the session started, kept
+    /// in addition to the ones read at each check: renaming a directory on
+    /// a denied path during the session does not lift the denial of what
+    /// was there.
+    start_ids: Vec<FileId>,
+    /// The same for every directory and symlink on a denied path.
+    start_protected: Vec<FileId>,
 }
 
 impl Grants {
@@ -495,7 +638,7 @@ impl Grants {
             deny.push(exact(d)?);
             deny.push(d.clone());
         }
-        let g = Self {
+        let mut g = Self {
             read_write: set.read_write.iter().map(canon).collect::<Result<_, _>>()?,
             read_only: set.read_only.iter().map(canon).collect::<Result<_, _>>()?,
             paths_write: set
@@ -505,7 +648,11 @@ impl Grants {
                 .collect::<Result<_, _>>()?,
             paths_read: set.paths_read.iter().map(exact).collect::<Result<_, _>>()?,
             deny,
+            start_ids: Vec::new(),
+            start_protected: Vec::new(),
         };
+        g.start_ids = g.deny_ids();
+        g.start_protected = g.protected_ids();
         // No grant may be a denied path or lie inside one.
         for p in g
             .read_write
@@ -535,14 +682,22 @@ impl Grants {
         !ids.is_empty() && p.ancestors().filter_map(own_id).any(|id| ids.contains(&id))
     }
 
-    /// The identities of the denied paths, read now.
+    /// The identities of the denied paths: read now, and those they had
+    /// when the session started.
     fn deny_ids(&self) -> Vec<FileId> {
-        self.deny.iter().filter_map(|d| target_id(d)).collect()
+        let mut v = self.start_ids.clone();
+        for id in self.deny.iter().filter_map(|d| target_id(d)) {
+            if !v.contains(&id) {
+                v.push(id);
+            }
+        }
+        v
     }
 
-    /// The identities of every directory and symlink on a denied path.
+    /// The identities of every directory and symlink on a denied path, now
+    /// and when the session started.
     fn protected_ids(&self) -> Vec<FileId> {
-        let mut v = Vec::new();
+        let mut v = self.start_protected.clone();
         for d in &self.deny {
             for a in d.ancestors() {
                 v.extend(own_id(a));
@@ -606,6 +761,20 @@ impl Grants {
         self.verdict(&t, false).map(|()| t)
     }
 
+    /// Resolves the entry `name` of a held directory (following it if it is
+    /// a symlink, from that directory) and checks it for reading: a
+    /// recursive walk follows a link without spelling its path again.
+    pub fn check_read_in(&self, d: &DirH, name: &OsStr) -> Result<Target, GrantErr> {
+        let t = walk_from(Some(d), Path::new(name), true)?;
+        self.verdict(&t, false).map(|()| t)
+    }
+
+    /// True when the physical path `p` lies inside a grant that allows
+    /// reading (no denial considered, nothing probed).
+    pub fn readable_path(&self, p: &Path) -> bool {
+        self.in_grants(p, false) && !self.deny.iter().any(|d| p.starts_with(d))
+    }
+
     /// Resolves an operand without following a final symlink and checks it
     /// for reading (the link itself: `ls -l`, globbing).
     pub fn check_read_nofollow(&self, cwd: &Path, arg: &str) -> Result<Target, GrantErr> {
@@ -641,7 +810,10 @@ impl Grants {
     /// The working directory's metadata, for `pwd` (no grant verdict: the
     /// session is in it). Reached by the descriptor walk like every path.
     pub fn cwd_meta(&self, cwd: &Path) -> io::Result<Meta> {
-        let t = walk(cwd, Path::new("."), true).map_err(|_| io::Error::from(Errno::LOOP))?;
+        let t = walk(cwd, Path::new("."), true).map_err(|e| match e {
+            GrantErr::Io(e) => io::Error::from(e),
+            _ => io::Error::from(Errno::LOOP),
+        })?;
         t.lstat(self).map_err(|e| match e {
             FsErr::Io(e) => e,
             FsErr::Grant(_) => Errno::ACCESS.into(),
@@ -770,7 +942,10 @@ impl Target {
             return Err(FsErr::Grant(GrantErr::Reserved));
         }
         let mut chain = self.chain.clone();
-        chain.push(id);
+        // `/` is named `.` in itself: its identity is already the chain's.
+        if name != "." {
+            chain.push(id);
+        }
         Ok(DirH {
             fd: Arc::new(fd),
             path: self.path.clone(),
@@ -856,7 +1031,21 @@ impl Target {
         let (dir, name) = self.entry()?;
         let mut stop = g.deny_ids();
         stop.extend(g.protected_ids());
-        remove_tree_at(dir, name, &stop)
+        let (fd, id) = open_subdir(dir, name)?;
+        if stop.contains(&id) {
+            return Err(FsErr::Grant(GrantErr::Contains));
+        }
+        let mut chain = self.chain.clone();
+        chain.push(id);
+        let mut d = DirH {
+            fd: Arc::new(fd),
+            path: self.path.clone(),
+            chain,
+        };
+        remove_contents(&mut d, &stop)?;
+        drop(d);
+        rustix::fs::unlinkat(dir, name, AtFlags::REMOVEDIR)?;
+        Ok(())
     }
 
     /// Renames the object to `to` (`renameat` on the two held parents).
@@ -885,10 +1074,10 @@ impl Target {
         let mut attempt = 0;
         loop {
             let n = SEQ.fetch_add(1, Ordering::Relaxed);
-            let mut tmp = b".".to_vec();
-            tmp.extend_from_slice(name.as_bytes());
-            tmp.extend_from_slice(format!(".kapsel-{}-{n}.tmp", std::process::id()).as_bytes());
-            let tmp = OsStr::from_bytes(&tmp);
+            // Short whatever the name's length (a name near NAME_MAX
+            // must still be editable).
+            let tmp = format!(".kapsel-{}-{n}.tmp", std::process::id());
+            let tmp = OsStr::new(&tmp);
             let fd = rustix::fs::openat(
                 dir,
                 tmp,
@@ -920,15 +1109,14 @@ impl Target {
         }
     }
 
-    /// True when both exist and are the same file by physical path, as
-    /// their canonical paths would say: the same path, or the same identity
-    /// for a directory or a file with a single link (one with more links
-    /// has more than one path).
+    /// True when both exist and are the same file: the same physical path
+    /// or the same identity (a hard link is the same file, as GNU cp and mv
+    /// say).
     pub fn same_file(&self, other: &Target) -> bool {
         let (Some(a), Some(b)) = (self.raw_lstat(), other.raw_lstat()) else {
             return false;
         };
-        self.path == other.path || (a.id() == b.id() && (a.is_dir() || a.nlink() == 1))
+        self.path == other.path || a.id() == b.id()
     }
 }
 
@@ -951,24 +1139,39 @@ fn read_names(fd: &OwnedFd) -> Result<Vec<OsString>, FsErr> {
     Ok(v)
 }
 
-fn remove_tree_at(dir: &OwnedFd, name: &OsStr, stop: &[FileId]) -> Result<(), FsErr> {
-    let (fd, id) = open_subdir(dir, name)?;
-    if stop.contains(&id) {
-        return Err(FsErr::Grant(GrantErr::Contains));
-    }
-    for n in read_names(&fd)? {
-        let st = lstat_at(&fd, &n)?;
+/// Empties the directory `d` by descriptor, depth first, holding one
+/// directory open at a time: a subdirectory is entered from `d` and left
+/// through its verified `..`. Symlinks are removed, never followed; a
+/// directory in `stop` (on the way to a denied path) stops the removal.
+fn remove_contents(d: &mut DirH, stop: &[FileId]) -> Result<(), FsErr> {
+    for n in read_names(&d.fd)? {
+        let st = lstat_at(&*d.fd, &n)?;
         if Meta(st).is_dir() {
-            remove_tree_at(&fd, &n, stop)?;
+            let id = d.down_raw(&n)?;
+            if stop.contains(&id) {
+                return Err(FsErr::Grant(GrantErr::Contains));
+            }
+            remove_contents(d, stop)?;
+            d.up()?;
+            rustix::fs::unlinkat(&*d.fd, &n, AtFlags::REMOVEDIR)?;
         } else {
-            rustix::fs::unlinkat(&fd, &n, AtFlags::empty())?;
+            rustix::fs::unlinkat(&*d.fd, &n, AtFlags::empty())?;
         }
     }
-    rustix::fs::unlinkat(dir, name, AtFlags::REMOVEDIR)?;
     Ok(())
 }
 
 impl DirH {
+    /// The directory's physical path.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The directory's identity.
+    pub fn id(&self) -> FileId {
+        self.chain.last().copied().unwrap_or_default()
+    }
+
     /// The directory's entries, denied ones (by path or identity) left out.
     pub fn list(&self, g: &Grants) -> Result<Vec<OsString>, FsErr> {
         let names = read_names(&self.fd)?;
@@ -996,6 +1199,75 @@ impl DirH {
             },
             chain: self.chain.clone(),
         }
+    }
+
+    fn down_raw(&mut self, name: &OsStr) -> Result<FileId, FsErr> {
+        let (fd, id) = open_subdir(&*self.fd, name)?;
+        self.fd = Arc::new(fd);
+        self.path.push(name);
+        self.chain.push(id);
+        Ok(id)
+    }
+
+    /// Moves to the subdirectory `name` (never through a symlink). The
+    /// descriptor of this directory is released: a recursive walk holds
+    /// one directory open whatever its depth, and [`DirH::up`] comes back.
+    pub fn down(&mut self, g: &Grants, name: &OsStr) -> Result<FileId, FsErr> {
+        let (fd, id) = open_subdir(&*self.fd, name)?;
+        if g.deny_ids().contains(&id) {
+            return Err(FsErr::Grant(GrantErr::Reserved));
+        }
+        self.fd = Arc::new(fd);
+        self.path.push(name);
+        self.chain.push(id);
+        Ok(id)
+    }
+
+    /// Moves back to the parent directory recorded by [`DirH::down`]: `..`
+    /// of the held directory, which must be that same directory (fails
+    /// closed if it was moved meanwhile).
+    pub fn up(&mut self) -> Result<(), FsErr> {
+        let n = self.chain.len();
+        if n < 2 {
+            return Err(FsErr::Grant(GrantErr::Moved));
+        }
+        self.fd = Arc::new(open_parent(&self.fd, self.chain[n - 2])?);
+        self.path.pop();
+        self.chain.pop();
+        Ok(())
+    }
+
+    /// Where this directory is, to come back to it with [`DirH::reopen`]
+    /// after its descriptor is released.
+    pub fn mark(&self) -> (PathBuf, Vec<FileId>) {
+        (self.path.clone(), self.chain.clone())
+    }
+
+    /// Opens again the directory [`DirH::mark`] recorded: from `/` by its
+    /// physical path, every directory on the way checked against the
+    /// identity recorded for it (anything else fails closed).
+    pub fn reopen(mark: (PathBuf, Vec<FileId>)) -> Result<DirH, FsErr> {
+        let (path, chain) = mark;
+        let names = normal_names(&path);
+        if names.len() + 1 != chain.len() {
+            return Err(FsErr::Grant(GrantErr::Moved));
+        }
+        let mut fd = open_root()?;
+        if fstat_id(&fd)? != chain[0] {
+            return Err(FsErr::Grant(GrantErr::Moved));
+        }
+        for (n, want) in names.iter().zip(&chain[1..]) {
+            let (next, id) = open_subdir(&fd, n)?;
+            if id != *want {
+                return Err(FsErr::Grant(GrantErr::Moved));
+            }
+            fd = next;
+        }
+        Ok(DirH {
+            fd: Arc::new(fd),
+            path,
+            chain,
+        })
     }
 }
 
@@ -1106,6 +1378,112 @@ mod tests {
             let e = Grants::new(&s).err().map(|e| e.0).unwrap_or_default();
             assert!(e.contains("signing key or module cache"), "{bad:?}: {e}");
         }
+    }
+
+    /// The identities of the denied paths taken when the session started
+    /// stay denied: renaming the directory that holds the key directory
+    /// during the session does not make the key readable under the new
+    /// name, nor through a hard link.
+    #[test]
+    fn denied_identities_from_the_start_stay_denied() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("home/keys")).unwrap();
+        std::fs::write(root.join("home/keys/kapsel.key"), "secret").unwrap();
+        let set = GrantSet {
+            read_write: vec![root.clone()],
+            deny: vec![root.join("home/keys"), root.join("home/keys/kapsel.key")],
+            ..Default::default()
+        };
+        let g = Grants::new(&set).unwrap();
+        std::fs::rename(root.join("home"), root.join("moved")).unwrap();
+        std::fs::hard_link(root.join("moved/keys/kapsel.key"), root.join("hk")).unwrap();
+        for p in ["moved/keys/kapsel.key", "moved/keys", "hk"] {
+            assert_eq!(
+                g.check_read(&root, p).err(),
+                Some(GrantErr::Reserved),
+                "{p}"
+            );
+        }
+        let holds = |p: &str| g.holds_denied(&g.check_write(&root, p, false).unwrap());
+        assert!(holds("moved"));
+        // The key file named by its own path is denied wherever it is
+        // linked, also in a session that starts after the link exists.
+        std::fs::rename(root.join("moved"), root.join("home")).unwrap();
+        let g = Grants::new(&set).unwrap();
+        assert_eq!(g.check_read(&root, "hk").err(), Some(GrantErr::Reserved));
+        assert!(g.check_read(&root, "hk").is_err());
+    }
+
+    /// A walked-down directory is left through `..` only when `..` is the
+    /// directory recorded on the way down: one moved meanwhile fails closed.
+    #[test]
+    fn a_moved_directory_is_not_climbed_out_of() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("x/y/z")).unwrap();
+        std::fs::create_dir_all(root.join("other")).unwrap();
+        let set = GrantSet {
+            read_write: vec![root.clone()],
+            ..Default::default()
+        };
+        let g = Grants::new(&set).unwrap();
+        let mut d = g.check_read(&root, "x/y").unwrap().open_dir(&g).unwrap();
+        d.down(&g, OsStr::new("z")).unwrap();
+        d.up().unwrap();
+        assert_eq!(d.path(), root.join("x/y"));
+        d.down(&g, OsStr::new("z")).unwrap();
+        let mark = d.mark();
+        // z moves to another parent: its `..` is no longer x/y.
+        std::fs::rename(root.join("x/y/z"), root.join("other/z")).unwrap();
+        assert!(matches!(d.up(), Err(FsErr::Grant(GrantErr::Moved))));
+        // Another directory now at x/y/z is not the one recorded.
+        std::fs::create_dir(root.join("x/y/z")).unwrap();
+        assert!(matches!(
+            DirH::reopen(mark),
+            Err(FsErr::Grant(GrantErr::Moved))
+        ));
+    }
+
+    /// A symlink replaced by a regular file between its lstat and its
+    /// readlink is looked at again, never reported as a symlink loop.
+    #[test]
+    fn a_link_replaced_during_resolution_is_not_a_loop() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("f"), "x").unwrap();
+        let set = GrantSet {
+            read_write: vec![root.clone()],
+            ..Default::default()
+        };
+        let g = Grants::new(&set).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flipper = {
+            let (root, stop) = (root.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let mut i = 0u64;
+                while !stop.load(Ordering::Relaxed) {
+                    let tmp = root.join(format!("t{i}"));
+                    if i.is_multiple_of(2) {
+                        std::os::unix::fs::symlink("f", &tmp).unwrap();
+                    } else {
+                        std::fs::write(&tmp, "y").unwrap();
+                    }
+                    std::fs::rename(&tmp, root.join("l")).unwrap();
+                    i += 1;
+                }
+            })
+        };
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(2) {
+            assert_ne!(g.check_read(&root, "l").err(), Some(GrantErr::Loop));
+        }
+        stop.store(true, Ordering::Relaxed);
+        flipper.join().unwrap();
+        // A readlink that fails for another reason reports its errno.
+        assert_eq!(GrantErr::Io(Errno::MFILE).class(), ErrorClass::Io);
+        assert_eq!(GrantErr::Io(Errno::MFILE).reason(), "Too many open files");
     }
 
     /// An object reached through a held directory stays the object at the

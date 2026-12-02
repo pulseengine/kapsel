@@ -9,7 +9,8 @@ use std::path::Path;
 
 use super::timefmt;
 use super::{Ctx, Spec, getopt};
-use crate::grants::{self, FsErr, Grants, Meta, Target, WMode};
+use crate::grants::{self, DirH, FsErr, Grants, Meta, Target, WMode};
+use crate::runerr::ErrorClass;
 
 /// One `ls -l` row: mode, links, owner, group, size, date, name.
 type LsRow = (String, String, String, String, String, String, String);
@@ -161,58 +162,123 @@ fn ioe(e: std::io::Error) -> String {
     crate::shell::errstr(&e)
 }
 
+/// A failed copy.
+enum CopyErr {
+    /// A refusal: a ready `kapsel: path: reason` line and its class.
+    Refused(String, ErrorClass),
+    /// A complete message (after `cp: `).
+    Msg(String),
+    /// An I/O error's text, reported against the destination.
+    Io(String),
+}
+
 /// A failed operation on `path` during a copy: a refusal as a ready
 /// `kapsel: path: reason` line, an I/O error as its text.
-fn fse(path: &Path, e: FsErr) -> String {
+fn fse(path: &Path, e: FsErr) -> CopyErr {
     match e {
-        FsErr::Grant(w) => format!("kapsel: {}: {}", path.display(), w.reason()),
-        FsErr::Io(e) => ioe(e),
+        FsErr::Grant(grants::GrantErr::Io(e)) => CopyErr::Io(ioe(e.into())),
+        FsErr::Grant(w) => CopyErr::Refused(
+            format!("kapsel: {}: {}", path.display(), w.reason()),
+            w.class(),
+        ),
+        FsErr::Io(e) => CopyErr::Io(ioe(e)),
     }
 }
 
-/// Copies `src` to `dst`, descending by descriptor. Every entry written is
-/// grant-checked, nothing is written through an existing symlink, and a
-/// source symlink is never recreated.
-fn copy_tree(g: &Grants, src: &Target, dst: &Target) -> Result<(), String> {
+/// Checks one entry of a copy and copies it unless it is a directory; a
+/// directory is created at the destination if missing, and true returned
+/// (the caller descends).
+fn copy_one(g: &Grants, src: &Target, dst: &Target) -> Result<bool, CopyErr> {
     let md = src.lstat(g).map_err(|e| fse(src.path(), e))?;
     let dest_check = g.check_dest(dst);
     if md.is_symlink() {
         // A relative target resolves differently at the destination than at
         // the source, where it would have been checked: never recreate links.
-        return Err(format!(
-            "kapsel: {}: refusing to copy a symlink",
-            src.path().display()
+        return Err(CopyErr::Refused(
+            format!(
+                "kapsel: {}: refusing to copy a symlink",
+                src.path().display()
+            ),
+            ErrorClass::Symlink,
         ));
     }
-    dest_check.map_err(|w| format!("'{}': {}", dst.path().display(), w.reason()))?;
+    dest_check.map_err(|w| match w {
+        grants::GrantErr::Io(e) => CopyErr::Io(ioe(e.into())),
+        w => CopyErr::Io(format!("'{}': {}", dst.path().display(), w.reason())),
+    })?;
     if md.is_dir() {
         match dst.lstat(g) {
             Ok(m) if m.is_dir() => {}
             Ok(_) => {
-                return Err(format!(
+                return Err(CopyErr::Io(format!(
                     "cannot overwrite non-directory '{}' with directory",
                     dst.path().display()
-                ));
+                )));
             }
             Err(_) => dst.mkdir().map_err(|e| fse(dst.path(), e))?,
         }
-        let sd = src.open_dir(g).map_err(|e| fse(src.path(), e))?;
-        // A denied entry (kapsel's key or cache) does not exist here.
-        let mut names = sd.list(g).map_err(|e| fse(src.path(), e))?;
-        names.sort();
-        let dd = dst.open_dir(g).map_err(|e| fse(dst.path(), e))?;
-        for n in names {
-            copy_tree(g, &sd.child(&n), &dd.child(&n))?;
-        }
-        Ok(())
-    } else {
-        let mut out = dst
-            .open_write(g, WMode::Truncate)
-            .map_err(|e| fse(dst.path(), e))?;
-        let mut inp = src.open_read(g).map_err(|e| fse(src.path(), e))?;
-        std::io::copy(&mut inp, &mut out).map_err(ioe)?;
-        Ok(())
+        return Ok(true);
     }
+    if !md.is_file() {
+        // A FIFO, socket or device: opening it could block or reach a
+        // device; it is not copied.
+        return Err(CopyErr::Msg(format!(
+            "cannot copy special file '{}'",
+            src.path().display()
+        )));
+    }
+    let mut inp = src.open_read(g).map_err(|e| fse(src.path(), e))?;
+    let mut out = dst
+        .open_write(g, WMode::Keep)
+        .map_err(|e| fse(dst.path(), e))?;
+    // Nothing is truncated before it is known not to be the source itself
+    // (a hard link to it).
+    let (si, di) = (inp.metadata(), out.metadata());
+    if let (Ok(si), Ok(di)) = (&si, &di) {
+        use std::os::unix::fs::MetadataExt;
+        if (si.dev(), si.ino()) == (di.dev(), di.ino()) {
+            return Err(CopyErr::Msg(format!(
+                "'{}' and '{}' are the same file",
+                src.path().display(),
+                dst.path().display()
+            )));
+        }
+    }
+    si.and(di).map_err(ioe).map_err(CopyErr::Io)?;
+    out.set_len(0).map_err(ioe).map_err(CopyErr::Io)?;
+    std::io::copy(&mut inp, &mut out)
+        .map_err(ioe)
+        .map_err(CopyErr::Io)?;
+    Ok(false)
+}
+
+/// Copies `src` to `dst`, descending by descriptor and holding one source
+/// and one destination directory open whatever the depth. Every entry
+/// written is grant-checked, nothing is written through an existing
+/// symlink, and a source symlink is never recreated.
+fn copy_tree(g: &Grants, src: &Target, dst: &Target) -> Result<(), CopyErr> {
+    if !copy_one(g, src, dst)? {
+        return Ok(());
+    }
+    let mut sd = src.open_dir(g).map_err(|e| fse(src.path(), e))?;
+    let mut dd = dst.open_dir(g).map_err(|e| fse(dst.path(), e))?;
+    copy_dir(g, &mut sd, &mut dd)
+}
+
+fn copy_dir(g: &Grants, sd: &mut DirH, dd: &mut DirH) -> Result<(), CopyErr> {
+    // A denied entry (kapsel's key or cache) does not exist here.
+    let mut names = sd.list(g).map_err(|e| fse(sd.path(), e))?;
+    names.sort();
+    for n in names {
+        if copy_one(g, &sd.child(&n), &dd.child(&n))? {
+            sd.down(g, &n).map_err(|e| fse(&sd.path().join(&n), e))?;
+            dd.down(g, &n).map_err(|e| fse(&dd.path().join(&n), e))?;
+            copy_dir(g, sd, dd)?;
+            sd.up().map_err(|e| fse(sd.path(), e))?;
+            dd.up().map_err(|e| fse(dd.path(), e))?;
+        }
+    }
+    Ok(())
 }
 
 fn basename(arg: &str) -> Option<String> {
@@ -396,12 +462,15 @@ fn transfer(ctx: &mut Ctx, ops: &[String], moving: bool, rec: bool, verbose: boo
                     ctx.puts(&format!("'{s}' -> '{tshown}'\n"));
                 }
             }
-            Err(e) => {
-                if e.starts_with("kapsel: ") {
-                    ctx.kapsel_line(&e);
-                    status = 1;
-                    continue;
-                }
+            Err(CopyErr::Refused(line, class)) => {
+                ctx.kapsel_line(&line, class);
+                status = 1;
+            }
+            Err(CopyErr::Msg(m)) => {
+                ctx.msg(&m);
+                status = 1;
+            }
+            Err(CopyErr::Io(e)) => {
                 let what = if moving {
                     "move"
                 } else {
@@ -436,13 +505,7 @@ fn name_lookup(file: &str, id: u32) -> Option<String> {
 
 fn mode_string(md: &Meta) -> String {
     let m = md.mode();
-    let t = if md.is_symlink() {
-        'l'
-    } else if md.is_dir() {
-        'd'
-    } else {
-        '-'
-    };
+    let t = md.type_char();
     let mut s = String::new();
     s.push(t);
     for (i, c) in "rwxrwxrwx".chars().enumerate() {
@@ -454,6 +517,9 @@ fn mode_string(md: &Meta) -> String {
 struct Entry {
     name: String,
     target: Target,
+    /// False for `..` of a directory at a grant's top: it lies outside the
+    /// grants and is shown without being probed.
+    probe: bool,
 }
 
 fn long_lines(g: &Grants, entries: &[Entry], with_total: bool) -> String {
@@ -464,6 +530,19 @@ fn long_lines(g: &Grants, entries: &[Entry], with_total: bool) -> String {
     let mut rows: Vec<(String, String, String, String, String, String, String)> = Vec::new();
     let mut blocks = 0u64;
     for e in entries {
+        if !e.probe {
+            let q = || "?".to_string();
+            rows.push((
+                "d?????????".into(),
+                q(),
+                q(),
+                q(),
+                q(),
+                format!("{:>12}", "?"),
+                e.name.clone(),
+            ));
+            continue;
+        }
         let Ok(md) = e.target.lstat(g) else {
             continue;
         };
@@ -565,6 +644,7 @@ pub fn ls(ctx: &mut Ctx, a: &[String]) -> i32 {
             files.push(Entry {
                 name: o.clone(),
                 target,
+                probe: true,
             });
         }
     }
@@ -622,11 +702,17 @@ pub fn ls(ctx: &mut Ctx, a: &[String]) -> i32 {
             ctx.puts(&h);
         }
         first = false;
+        // `..` is probed only when the parent lies inside the grants.
+        let up_ok = ctx
+            .sh
+            .grants
+            .readable_path(d.path().parent().unwrap_or(d.path()));
         let entries: Vec<Entry> = names
             .iter()
             .map(|(shown, n)| Entry {
                 name: shown.clone(),
                 target: d.child(n),
+                probe: n != ".." || up_ok,
             })
             .collect();
         let s = if long {

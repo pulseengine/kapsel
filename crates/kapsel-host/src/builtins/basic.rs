@@ -712,11 +712,23 @@ pub fn exit(ctx: &mut Ctx, a: &[String]) -> i32 {
 /// A file operator of `test` on a path, through the session's grants (a path
 /// outside them is reported and tests false).
 fn file_test(ctx: &mut Ctx, op: &str, arg: &str) -> bool {
+    if matches!(op, "-L" | "-h") {
+        // The entry itself: a final symlink is looked at, not followed.
+        if arg.is_empty() {
+            return false;
+        }
+        return match ctx.sh.grants.check_read_nofollow(&ctx.sh.cwd, arg) {
+            Ok(t) => t.lstat(&ctx.sh.grants).is_ok_and(|m| m.is_symlink()),
+            Err(w) => {
+                ctx.deny_msg(arg, w);
+                false
+            }
+        };
+    }
     let Some(p) = ctx.rpath(arg) else {
         return false;
     };
-    // The walk has followed every symlink, a final one included, so `-L`
-    // and `-h` look at the object the link leads to.
+    // Every symlink has been followed, a final one included.
     let Ok(md) = p.lstat(&ctx.sh.grants) else {
         return false;
     };
@@ -726,7 +738,6 @@ fn file_test(ctx: &mut Ctx, op: &str, arg: &str) -> bool {
         "-f" => md.is_file(),
         "-d" => md.is_dir(),
         "-s" => md.len() > 0,
-        "-L" | "-h" => md.is_symlink(),
         "-r" => mode & 0o444 != 0,
         "-w" => mode & 0o222 != 0,
         "-x" => mode & 0o111 != 0,

@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Cursor, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::HostError;
@@ -18,6 +18,22 @@ fn grant_class(w: GrantErr) -> ErrorClass {
     match w {
         GrantErr::Outside | GrantErr::Reserved | GrantErr::Contains => ErrorClass::Grants,
         GrantErr::Symlink | GrantErr::Loop => ErrorClass::Symlink,
+    }
+}
+
+/// A failed redirect open: a refusal found at use, or an I/O error.
+fn fs_err(path: &str, e: grants::FsErr) -> (ErrorClass, Option<String>, String) {
+    match e {
+        grants::FsErr::Grant(w) => (
+            grant_class(w),
+            Some(path.to_string()),
+            format!("kapsel: {path}: {}", w.reason()),
+        ),
+        grants::FsErr::Io(e) => (
+            ErrorClass::of_io(&e),
+            Some(path.to_string()),
+            format!("kapsel: {path}: {}", errstr(&e)),
+        ),
     }
 }
 
@@ -429,15 +445,15 @@ impl Shell {
     /// no stat runs on it. The entry itself is probed without following a
     /// final symlink.
     fn exists_visible(&self, p: &str) -> bool {
-        match grants::resolve_nofollow_last(&self.cwd, Path::new(p)) {
-            Ok(r) if self.grants.can_read(&r) => std::fs::symlink_metadata(&r).is_ok(),
-            _ => false,
+        match self.grants.check_read_nofollow(&self.cwd, p) {
+            Ok(t) => t.lstat(&self.grants).is_ok(),
+            Err(_) => false,
         }
     }
 
     fn dir_ok(&self, p: &str) -> bool {
         match self.grants.check_read(&self.cwd, p) {
-            Ok(r) => r.is_dir(),
+            Ok(t) => t.lstat(&self.grants).is_ok_and(|m| m.is_dir()),
             Err(_) => false,
         }
     }
@@ -447,12 +463,11 @@ impl Shell {
         let Ok(resolved) = self.grants.check_read(&self.cwd, arg) else {
             return Vec::new();
         };
-        let mut v: Vec<String> = match std::fs::read_dir(&resolved) {
-            Ok(rd) => rd
-                .filter_map(|e| e.ok())
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                // A denied entry (kapsel's key or cache) does not exist here.
-                .filter(|n| !self.grants.is_denied(&resolved.join(n)))
+        // A denied entry (kapsel's key or cache) does not exist here.
+        let mut v: Vec<String> = match resolved.list(&self.grants) {
+            Ok(names) => names
+                .iter()
+                .map(|n| n.to_string_lossy().into_owned())
                 .collect(),
             Err(_) => Vec::new(),
         };
@@ -625,13 +640,9 @@ impl Shell {
                             format!("kapsel: {path}: {}", w.reason()),
                         )
                     })?;
-                    let f = std::fs::File::open(&resolved).map_err(|e| {
-                        (
-                            ErrorClass::of_io(&e),
-                            Some(path.clone()),
-                            format!("kapsel: {path}: {}", errstr(&e)),
-                        )
-                    })?;
+                    let f = resolved
+                        .open_read(&self.grants)
+                        .map_err(|e| fs_err(path, e))?;
                     *stdin = Box::new(f);
                 } else {
                     if r.fd != 1 && r.fd != 2 {
@@ -653,20 +664,14 @@ impl Shell {
                                         format!("kapsel: {path}: {}", w.reason()),
                                     )
                                 })?;
-                        let mut oo = std::fs::OpenOptions::new();
-                        oo.create(true).write(true);
-                        if r.op == ROp::Append {
-                            oo.append(true);
+                        let mode = if r.op == ROp::Append {
+                            grants::WMode::Append
                         } else {
-                            oo.truncate(true);
-                        }
-                        let f = oo.open(&resolved).map_err(|e| {
-                            (
-                                ErrorClass::of_io(&e),
-                                Some(path.clone()),
-                                format!("kapsel: {path}: {}", errstr(&e)),
-                            )
-                        })?;
+                            grants::WMode::Truncate
+                        };
+                        let f = resolved
+                            .open_write(&self.grants, mode)
+                            .map_err(|e| fs_err(path, e))?;
                         Sink::new(f)
                     };
                     if r.fd == 1 {

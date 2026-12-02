@@ -5,6 +5,7 @@ use std::io::Write;
 
 use super::text::lines;
 use super::{Ctx, Spec, getopt};
+use crate::grants::{FsErr, WMode};
 use kapsel_plan::sem::{SeqError, SeqFlagError};
 
 // ---- sort ---------------------------------------------------------------
@@ -294,8 +295,8 @@ pub fn sort(ctx: &mut Ctx, a: &[String]) -> i32 {
         let Some(path) = ctx.wpath(o, true) else {
             return 2;
         };
-        if let Err(e) = std::fs::write(&path, &out) {
-            ctx.io_msg(o, &e);
+        if let Err(e) = path.write_all(&ctx.sh.grants, &out) {
+            ctx.fs_msg(o, e);
             return 2;
         }
     } else {
@@ -388,19 +389,17 @@ pub fn tee(ctx: &mut Ctx, a: &[String]) -> i32 {
             status = 1;
             continue;
         };
-        let mut oo = std::fs::OpenOptions::new();
-        oo.create(true).write(true);
-        if p.has('a') {
-            oo.append(true);
+        let mode = if p.has('a') {
+            WMode::Append
         } else {
-            oo.truncate(true);
-        }
-        match oo.open(&path).and_then(|mut fh| fh.write_all(&data)) {
-            Ok(()) => {}
-            Err(e) => {
-                ctx.io_msg(f, &e);
-                status = 1;
-            }
+            WMode::Truncate
+        };
+        let r = path
+            .open_write(&ctx.sh.grants, mode)
+            .and_then(|mut fh| fh.write_all(&data).map_err(FsErr::Io));
+        if let Err(e) = r {
+            ctx.fs_msg(f, e);
+            status = 1;
         }
     }
     ctx.put(&data);

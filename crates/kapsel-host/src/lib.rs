@@ -189,8 +189,7 @@ impl Session {
         env: impl IntoIterator<Item = (String, String)>,
     ) -> Result<Self, HostError> {
         let g = grants::Grants::new(&grants)?;
-        let cwd = grants::resolve(&PathBuf::from("/"), &cwd)
-            .map_err(|e| HostError(format!("cwd: {}", e.reason())))?;
+        let cwd = grants::physical(&cwd).map_err(|e| HostError(format!("cwd: {}", e.reason())))?;
         let mut sh = Shell::new(g, cwd.clone());
         for (k, v) in env {
             sh.exported.insert(k.clone());

@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Cursor, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::HostError;
@@ -15,9 +15,22 @@ use crate::runerr::{ErrorClass, RunError, help_for};
 type RedirErr = (ErrorClass, Option<String>, String);
 
 fn grant_class(w: GrantErr) -> ErrorClass {
-    match w {
-        GrantErr::Outside => ErrorClass::Grants,
-        GrantErr::Symlink | GrantErr::Loop => ErrorClass::Symlink,
+    w.class()
+}
+
+/// A failed redirect open: a refusal found at use, or an I/O error.
+fn fs_err(path: &str, e: grants::FsErr) -> (ErrorClass, Option<String>, String) {
+    match e {
+        grants::FsErr::Grant(w) => (
+            grant_class(w),
+            Some(path.to_string()),
+            format!("kapsel: {path}: {}", w.reason()),
+        ),
+        grants::FsErr::Io(e) => (
+            ErrorClass::of_io(&e),
+            Some(path.to_string()),
+            format!("kapsel: {path}: {}", errstr(&e)),
+        ),
     }
 }
 
@@ -260,6 +273,15 @@ impl Shell {
         if name == "?" {
             return self.status.to_string();
         }
+        // kapsel passes no positional parameters to a script: there are
+        // none, so `$#` is 0 (never empty: KS-R017 relies on that), and
+        // `$@` and `$*` (joined by the first IFS character) are empty.
+        if name == "#" {
+            return "0".to_string();
+        }
+        if name == "@" || name == "*" {
+            return String::new();
+        }
         self.vars.get(name).cloned().unwrap_or_default()
     }
 
@@ -312,6 +334,8 @@ impl Shell {
                     exists = true;
                     cur.extend(g.chars().map(|c| (c, true)));
                 }
+                // `"$@"` is one field per positional parameter: none.
+                WPart::Var(n, true) if n == "@" => {}
                 other => {
                     let (val, quoted) = self.part_value(other)?.unwrap();
                     if quoted {
@@ -418,15 +442,15 @@ impl Shell {
     /// no stat runs on it. The entry itself is probed without following a
     /// final symlink.
     fn exists_visible(&self, p: &str) -> bool {
-        match grants::resolve_nofollow_last(&self.cwd, Path::new(p)) {
-            Ok(r) if self.grants.can_read(&r) => std::fs::symlink_metadata(&r).is_ok(),
-            _ => false,
+        match self.grants.check_read_nofollow(&self.cwd, p) {
+            Ok(t) => t.lstat(&self.grants).is_ok(),
+            Err(_) => false,
         }
     }
 
     fn dir_ok(&self, p: &str) -> bool {
         match self.grants.check_read(&self.cwd, p) {
-            Ok(r) => r.is_dir(),
+            Ok(t) => t.lstat(&self.grants).is_ok_and(|m| m.is_dir()),
             Err(_) => false,
         }
     }
@@ -436,10 +460,11 @@ impl Shell {
         let Ok(resolved) = self.grants.check_read(&self.cwd, arg) else {
             return Vec::new();
         };
-        let mut v: Vec<String> = match std::fs::read_dir(&resolved) {
-            Ok(rd) => rd
-                .filter_map(|e| e.ok())
-                .map(|e| e.file_name().to_string_lossy().into_owned())
+        // A denied entry (kapsel's key or cache) does not exist here.
+        let mut v: Vec<String> = match resolved.list(&self.grants) {
+            Ok(names) => names
+                .iter()
+                .map(|n| n.to_string_lossy().into_owned())
                 .collect(),
             Err(_) => Vec::new(),
         };
@@ -490,7 +515,8 @@ impl Shell {
                 self.apply_redirect(r, &mut stdin_r, &mut out, &mut err)
             {
                 err_line(&mut err, &msg);
-                let help = help_for(class, &args[0], operand.as_deref(), None);
+                let help = grants::reserved_help(&msg)
+                    .unwrap_or_else(|| help_for(class, &args[0], operand.as_deref(), None));
                 self.pending_errors.push(RunError {
                     site: self.site,
                     builtin: args[0].clone(),
@@ -585,6 +611,14 @@ impl Shell {
                     ));
                 }
                 let path = &fields[0];
+                // An empty path names no file, never the current directory.
+                if path.is_empty() {
+                    return Err((
+                        ErrorClass::NotFound,
+                        Some(String::new()),
+                        "kapsel: '': No such file or directory".to_string(),
+                    ));
+                }
                 if r.op == ROp::Read {
                     if r.fd != 0 {
                         return Err(other(
@@ -603,13 +637,9 @@ impl Shell {
                             format!("kapsel: {path}: {}", w.reason()),
                         )
                     })?;
-                    let f = std::fs::File::open(&resolved).map_err(|e| {
-                        (
-                            ErrorClass::of_io(&e),
-                            Some(path.clone()),
-                            format!("kapsel: {path}: {}", errstr(&e)),
-                        )
-                    })?;
+                    let f = resolved
+                        .open_read(&self.grants)
+                        .map_err(|e| fs_err(path, e))?;
                     *stdin = Box::new(f);
                 } else {
                     if r.fd != 1 && r.fd != 2 {
@@ -631,20 +661,14 @@ impl Shell {
                                         format!("kapsel: {path}: {}", w.reason()),
                                     )
                                 })?;
-                        let mut oo = std::fs::OpenOptions::new();
-                        oo.create(true).write(true);
-                        if r.op == ROp::Append {
-                            oo.append(true);
+                        let mode = if r.op == ROp::Append {
+                            grants::WMode::Append
                         } else {
-                            oo.truncate(true);
-                        }
-                        let f = oo.open(&resolved).map_err(|e| {
-                            (
-                                ErrorClass::of_io(&e),
-                                Some(path.clone()),
-                                format!("kapsel: {path}: {}", errstr(&e)),
-                            )
-                        })?;
+                            grants::WMode::Truncate
+                        };
+                        let f = resolved
+                            .open_write(&self.grants, mode)
+                            .map_err(|e| fs_err(path, e))?;
                         Sink::new(f)
                     };
                     if r.fd == 1 {

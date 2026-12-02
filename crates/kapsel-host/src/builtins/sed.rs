@@ -4,6 +4,7 @@ use regex::bytes::Regex;
 
 use super::regex_conv;
 use super::{Ctx, Spec, getopt};
+use crate::grants::FsErr;
 
 enum Addr {
     Line(usize),
@@ -101,7 +102,9 @@ impl P<'_> {
     }
     fn addr(&mut self) -> Result<Option<Addr>, String> {
         match self.peek() {
-            Some(b'0'..=b'9') => Ok(Some(Addr::Line(self.number().unwrap()))),
+            Some(b'0'..=b'9') => Ok(Some(Addr::Line(
+                self.number().ok_or("line number too large")?,
+            ))),
             Some(b'$') => {
                 self.i += 1;
                 Ok(Some(Addr::Last))
@@ -224,7 +227,7 @@ fn parse_script(script: &[u8], ere: bool) -> Result<Vec<Cmd>, String> {
                         Some(b'p') => print = true,
                         Some(b'i' | b'I') => icase = true,
                         Some(b'0'..=b'9') => {
-                            nth = p.number().unwrap();
+                            nth = p.number().ok_or("number too large")?;
                             continue;
                         }
                         _ => break,
@@ -480,9 +483,14 @@ pub fn sed(ctx: &mut Ctx, a: &[String]) -> i32 {
                 status = status.max(1);
                 continue;
             };
-            let data = match std::fs::read(&path) {
+            let data = match path.read_all(&ctx.sh.grants) {
                 Ok(d) => d,
-                Err(e) => {
+                Err(FsErr::Grant(w)) => {
+                    ctx.deny_msg(f, w);
+                    status = status.max(1);
+                    continue;
+                }
+                Err(FsErr::Io(e)) => {
                     ctx.io_fail(
                         f,
                         &format!("can't read {f}: {}", crate::shell::errstr(&e)),
@@ -498,8 +506,8 @@ pub fn sed(ctx: &mut Ctx, a: &[String]) -> i32 {
                     status = status.max(1);
                     continue;
                 };
-                if let Err(e) = std::fs::write(&bp, &data) {
-                    ctx.io_msg(&bname, &e);
+                if let Err(e) = bp.write_all(&ctx.sh.grants, &data) {
+                    ctx.fs_msg(&bname, e);
                     status = status.max(1);
                     continue;
                 }
@@ -508,8 +516,8 @@ pub fn sed(ctx: &mut Ctx, a: &[String]) -> i32 {
                 c.active = false;
             }
             let out = process(&mut cmds, quiet, &data);
-            if let Err(e) = std::fs::write(&path, out) {
-                ctx.io_msg(f, &e);
+            if let Err(e) = path.write_all(&ctx.sh.grants, &out) {
+                ctx.fs_msg(f, e);
                 status = status.max(1);
             }
         }
@@ -527,9 +535,14 @@ pub fn sed(ctx: &mut Ctx, a: &[String]) -> i32 {
                 status = status.max(1);
                 continue;
             };
-            match std::fs::read(&path) {
+            match path.read_all(&ctx.sh.grants) {
                 Ok(d) => d,
-                Err(e) => {
+                Err(FsErr::Grant(w)) => {
+                    ctx.deny_msg(f, w);
+                    status = status.max(1);
+                    continue;
+                }
+                Err(FsErr::Io(e)) => {
                     ctx.io_fail(
                         f,
                         &format!("can't read {f}: {}", crate::shell::errstr(&e)),

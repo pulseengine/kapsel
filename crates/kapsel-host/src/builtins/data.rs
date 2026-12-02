@@ -246,7 +246,7 @@ pub(super) fn get_input(ctx: &mut Ctx, rest: &[String]) -> Option<String> {
 }
 
 /// FILE for an edit, as UTF-8 text.
-pub(super) fn edit_input(ctx: &mut Ctx, file: &str) -> Option<(std::path::PathBuf, String)> {
+pub(super) fn edit_input(ctx: &mut Ctx, file: &str) -> Option<(crate::grants::Target, String)> {
     let (path, data) = ctx.edit_target(file)?;
     match String::from_utf8(data) {
         Ok(s) => Some((path, s)),

@@ -1472,6 +1472,7 @@ dependencies = [
  "kapsel-syntax",
  "nu-ansi-term",
  "reedline",
+ "rustix",
  "salsa",
  "serde_json",
  "tempfile",
@@ -1551,6 +1552,7 @@ dependencies = [
  "kapsel-syntax",
  "regex",
  "rivet-yaml",
+ "rustix",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -1591,6 +1593,7 @@ version = "0.3.0-dev"
 dependencies = [
  "kapsel-compile",
  "kapsel-plan",
+ "rustix",
  "serde_json",
  "sha2 0.10.9",
  "wat",

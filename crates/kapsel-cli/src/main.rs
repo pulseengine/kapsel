@@ -56,7 +56,7 @@ struct Opts {
 }
 
 fn usage_error(msg: &str) -> i32 {
-    eprintln!("kapsel: {msg}");
+    eprintln!("kapsel: {}", esc(msg));
     eprint!("{USAGE}");
     exit::USAGE
 }
@@ -402,9 +402,17 @@ impl Ctx {
             Some(f) => SigningKey::from_file(f),
             None => SigningKey::load_or_create(&keys_dir()),
         };
-        k.map_err(|e| {
-            eprintln!("kapsel: internal: signing key: {e}");
-            exit::INTERNAL
+        k.map_err(|e| match e {
+            // A key others can read or replace is not trusted: a
+            // configuration error, like an invalid grant.
+            kapsel_seal::SealError::InsecureKey(_) => {
+                eprintln!("kapsel: signing key: {}", esc(&e));
+                exit::GRANTS
+            }
+            _ => {
+                eprintln!("kapsel: internal: signing key: {e}");
+                exit::INTERNAL
+            }
         })
     }
 
@@ -470,11 +478,11 @@ fn check_grant(flag: &str, dir: &str) -> Result<PathBuf, i32> {
     match p.canonicalize() {
         Ok(c) if c.is_dir() => Ok(c),
         Ok(_) => {
-            eprintln!("kapsel: {flag} {dir}: not a directory");
+            eprintln!("kapsel: {flag} {}: not a directory", esc(dir));
             Err(exit::GRANTS)
         }
         Err(e) => {
-            eprintln!("kapsel: {flag} {dir}: {e}");
+            eprintln!("kapsel: {flag} {}: {e}", esc(dir));
             Err(exit::GRANTS)
         }
     }
@@ -499,7 +507,7 @@ fn explain_rule(id: &str) -> i32 {
             0
         }
         None => {
-            eprintln!("kapsel: unknown rule id '{id}'");
+            eprintln!("kapsel: unknown rule id '{}'", esc(id));
             eprintln!("known rule ids: {}", kapsel_diag::RULE_IDS.join(" "));
             eprintln!(
                 "known run error ids: {}",
@@ -514,7 +522,7 @@ fn read_source(o: &Opts) -> Result<String, i32> {
     match (&o.cmd, &o.file) {
         (Some(c), _) => Ok(c.clone()),
         (None, Some(f)) => std::fs::read_to_string(f).map_err(|e| {
-            eprintln!("kapsel: {f}: {e}");
+            eprintln!("kapsel: {}: {e}", esc(f));
             exit::USAGE
         }),
         (None, None) => unreachable!("callers check"),
@@ -553,6 +561,12 @@ fn interactive(session: &mut Session, ctx: &Ctx, grants: Vec<PathBuf>) -> i32 {
             let _ = std::io::stderr().flush();
             let mut line = String::new();
             match stdin.lock().read_line(&mut line) {
+                // A line that is not UTF-8 cannot be checked; skipping it
+                // would run what follows out of context, so stop.
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                    eprintln!("kapsel: input is not valid UTF-8; nothing more is run");
+                    return exit::USAGE;
+                }
                 Ok(0) | Err(_) => {
                     if buf.is_empty() {
                         return last;
@@ -605,7 +619,22 @@ fn interactive(session: &mut Session, ctx: &Ctx, grants: Vec<PathBuf>) -> i32 {
 }
 
 fn real_main() -> i32 {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // `std::env::args` panics on an argument that is not UTF-8; refuse it
+    // with a usage error instead.
+    let mut args: Vec<String> = Vec::new();
+    for (i, a) in std::env::args_os().skip(1).enumerate() {
+        match a.into_string() {
+            Ok(s) => args.push(s),
+            Err(raw) => {
+                eprintln!(
+                    "kapsel: argument {} is not valid UTF-8: {}",
+                    i + 1,
+                    esc(raw.to_string_lossy())
+                );
+                return exit::USAGE;
+            }
+        }
+    }
     let o = match parse_args(&args) {
         Ok(o) => o,
         Err(code) => return code,
@@ -643,7 +672,7 @@ fn real_main() -> i32 {
             return match std::fs::write(out, bytes) {
                 Ok(()) => 0,
                 Err(e) => {
-                    eprintln!("kapsel: {}: {e}", out.display());
+                    eprintln!("kapsel: {}: {e}", esc(out.display()));
                     exit::INTERNAL
                 }
             };
@@ -665,6 +694,30 @@ fn real_main() -> i32 {
     if !o.grants_from_plan {
         grants.read_write.push(cwd.clone());
     }
+    // The signing key and the module cache are the trust root of every
+    // sealed module: no run may reach them, whatever the grants. The host
+    // resolves these physically and refuses a grant inside one of them.
+    grants.deny.push(cwd.join(keys_dir()));
+    // The key files themselves too, so that their identity is denied
+    // wherever another name (a hard link) for them lies.
+    for f in kapsel_seal::KEY_FILES {
+        grants.deny.push(cwd.join(keys_dir()).join(f));
+    }
+    grants.deny.push(cwd.join(kapsel_seal::cache_dir()));
+    // The default locations too, when $KAPSEL_HOME points elsewhere: a
+    // later run without $KAPSEL_HOME trusts the key found there.
+    for d in kapsel_seal::default_dirs() {
+        let d = cwd.join(d);
+        if !grants.deny.contains(&d) {
+            for f in kapsel_seal::KEY_FILES {
+                grants.deny.push(d.join(f));
+            }
+            grants.deny.push(d);
+        }
+    }
+    if let Some(k) = &o.key {
+        grants.deny.push(cwd.join(k));
+    }
     for d in &o.rw {
         match check_grant("--rw", d) {
             Ok(p) => grants.read_write.push(p),
@@ -677,7 +730,25 @@ fn real_main() -> i32 {
             Err(c) => return c,
         }
     }
+    let keys = cwd.join(keys_dir());
+    let cache = cwd.join(kapsel_seal::cache_dir());
     let new_session = |grants: GrantSet| {
+        // The key and cache directories exist before any script runs, also
+        // with --key: the session records their identities when it starts,
+        // so no spelling of them (another case, another normalization) can
+        // be created, renamed into or reached by a run. Without KAPSEL_HOME
+        // or HOME nothing is created here; compiling then fails closed
+        // before any script runs.
+        let set = |v: &str| std::env::var_os(v).is_some_and(|x| !x.is_empty());
+        if (set("KAPSEL_HOME") || set("HOME"))
+            && let Err(e) = kapsel_seal::create_dirs(&keys, &cache)
+        {
+            eprintln!(
+                "kapsel: cannot create the key or module cache directory: {}",
+                esc(&e)
+            );
+            return Err(exit::GRANTS);
+        }
         Session::new(grants).map_err(|e| {
             eprintln!("kapsel: {e}");
             exit::GRANTS
@@ -728,7 +799,7 @@ fn plan_grants(
     for d in drop {
         let known = plan.grants.read.contains(d) || plan.grants.write.contains(d);
         if !known {
-            eprintln!("kapsel: --drop-grant {d}: not a grant of the plan");
+            eprintln!("kapsel: --drop-grant {}: not a grant of the plan", esc(d));
             return Err(exit::GRANTS);
         }
     }
@@ -737,8 +808,25 @@ fn plan_grants(
     for p in plan.grants.read.iter().chain(&plan.grants.write) {
         if inside_cwd(p).is_none() {
             eprintln!(
-                "kapsel: --grants-from-plan: the plan grant {p} is absolute or outside the \
-                 current directory"
+                "kapsel: --grants-from-plan: the plan grant {} is absolute or outside the \
+                 current directory",
+                esc(p)
+            );
+            return Err(exit::GRANTS);
+        }
+    }
+    // Lexically inside is not enough: a symlink on the way (`link/x` with
+    // `link -> ../outside`) lands outside. Each grant is resolved physically
+    // (the deepest part that exists, symlinks followed) and must stay under
+    // the physical current directory.
+    let root = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    for p in plan.grants.read.iter().chain(&plan.grants.write) {
+        let lexical = cwd.join(inside_cwd(p).unwrap_or_default());
+        if !physical(&lexical).is_some_and(|r| r.starts_with(&root)) {
+            eprintln!(
+                "kapsel: --grants-from-plan: the plan grant {} resolves outside the current \
+                 directory (through a symlink)",
+                esc(p)
             );
             return Err(exit::GRANTS);
         }
@@ -752,6 +840,38 @@ fn plan_grants(
         .paths_write
         .extend(plan.grants.write.iter().filter(keep).map(abs));
     Ok(())
+}
+
+/// The physical path of `p`: its deepest existing ancestor with every
+/// symlink resolved, then the components that do not exist yet. None when a
+/// component exists but cannot be resolved (a dangling or looping symlink).
+fn physical(p: &std::path::Path) -> Option<PathBuf> {
+    let mut existing = p.to_path_buf();
+    let mut rest = Vec::new();
+    loop {
+        match existing.canonicalize() {
+            Ok(mut out) => {
+                for r in rest.iter().rev() {
+                    out.push(r);
+                }
+                return Some(out);
+            }
+            Err(_) if existing.symlink_metadata().is_ok() => return None,
+            Err(_) => {
+                rest.push(existing.file_name()?.to_owned());
+                if !existing.pop() {
+                    return None;
+                }
+            }
+        }
+    }
+}
+
+/// Text from the command line or a plan, safe to print: control characters
+/// escaped as the rendered diagnostics escape them, so an argument holding
+/// ESC cannot drive the terminal.
+fn esc(s: impl std::fmt::Display) -> String {
+    kapsel_diag::escape_controls(&s.to_string())
 }
 
 /// A relative path with its `.` and `..` resolved without leaving the

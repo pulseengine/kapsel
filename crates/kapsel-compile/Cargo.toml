@@ -20,3 +20,7 @@ serde_json.workspace = true
 sha2.workspace = true
 # Certificate-checked QF_BV solver for tests/proofs.rs; in-process so cargo test needs no varve.
 ordeal = { version = "=0.38.1", features = ["cert-bundle"] }
+
+[build-dependencies]
+# The build identity (build.rs) hashes the compiler's inputs.
+sha2.workspace = true

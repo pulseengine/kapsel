@@ -61,6 +61,12 @@ pub use validate::validate;
 /// the same text.
 pub const SHELL_WIT: &str = include_str!("../../../wit/kapsel-shell.wit");
 
+/// The identity of this compiler build: sha256 over this crate's sources and
+/// manifest, the plan crate's sources and the WIT (see `build.rs`). The
+/// module cache key includes it, so a module is served only to the compiler
+/// build that made it, whatever the package version says.
+pub const BUILD_ID: &str = env!("KAPSEL_COMPILE_BUILD_ID");
+
 /// The interface every compiled plan imports, and the only one.
 pub const HOST_INTERFACE: &str = "kapsel:shell/host@0.1.0";
 
@@ -163,7 +169,7 @@ pub mod rule {
         EXIT_SCOPE   = "KC-R20", "exit-scope",      "`exit n` inside a scope: pop it, status n";
         EXIT_PLAN    = "KC-R21", "exit-plan",       "`exit n` with no scope open: run returns n";
         CALL_SITE    = "KC-R22", "call-site",       "`site(id)` right before each call: the command's pre-order index";
-        ASSIGN_REDIR = "KC-R23", "assign-redirect", "`X=v > f` with no command: set-var each, then `:` with the redirects";
+        ASSIGN_REDIR = "KC-R23", "assign-redirect", "`X=v > f` with no command: set-var each, then `:` with the redirects; status: a failed redirect's, else the last capture's, else 0";
     }
 }
 pub use rule::RULES;

@@ -1,6 +1,7 @@
 //! echo printf pwd cd export exit test [
 
 use super::{Ctx, Spec, getopt};
+use crate::shell::errstr;
 use kapsel_plan::sem::{TestArg, TestOutcome, eval_test, exit_status, valid_name};
 
 /// Interprets backslash escapes as `echo -e` / `printf` do. Returns false if
@@ -109,6 +110,9 @@ pub fn echo(ctx: &mut Ctx, a: &[String]) -> i32 {
 }
 
 // ---- printf -------------------------------------------------------------
+
+/// Largest accepted printf field width or precision.
+const FMT_LIMIT: u128 = 4096;
 
 struct Fmt {
     minus: bool,
@@ -336,6 +340,11 @@ fn format_once(
             if v < 0 {
                 f.minus = true;
             }
+            if v.unsigned_abs() > FMT_LIMIT {
+                ctx.msg("field width too large");
+                *status = 1;
+                return Err(());
+            }
             f.width = Some(v.unsigned_abs() as usize);
         } else {
             let st = i;
@@ -343,7 +352,14 @@ fn format_once(
                 i += 1;
             }
             if i > st {
-                f.width = chars[st..i].iter().collect::<String>().parse().ok();
+                match chars[st..i].iter().collect::<String>().parse::<usize>() {
+                    Ok(n) if n <= FMT_LIMIT as usize => f.width = Some(n),
+                    _ => {
+                        ctx.msg("field width too large");
+                        *status = 1;
+                        return Err(());
+                    }
+                }
             }
         }
         if chars.get(i) == Some(&'.') {
@@ -352,13 +368,26 @@ fn format_once(
                 i += 1;
                 let a = next_arg(pos, &mut used).unwrap_or_default();
                 let v = parse_int(ctx, &a, status);
+                if v.unsigned_abs() > FMT_LIMIT && v >= 0 {
+                    ctx.msg("precision too large");
+                    *status = 1;
+                    return Err(());
+                }
                 f.prec = if v >= 0 { Some(v as usize) } else { None };
             } else {
                 let st = i;
                 while i < chars.len() && chars[i].is_ascii_digit() {
                     i += 1;
                 }
-                f.prec = Some(chars[st..i].iter().collect::<String>().parse().unwrap_or(0));
+                match chars[st..i].iter().collect::<String>().parse::<usize>() {
+                    Ok(n) if n <= FMT_LIMIT as usize => f.prec = Some(n),
+                    Err(_) if i == st => f.prec = Some(0),
+                    _ => {
+                        ctx.msg("precision too large");
+                        *status = 1;
+                        return Err(());
+                    }
+                }
             }
         }
         while i < chars.len() && matches!(chars[i], 'l' | 'h' | 'L' | 'q' | 'j' | 'z' | 't') {
@@ -527,6 +556,23 @@ pub fn pwd(ctx: &mut Ctx, a: &[String]) -> i32 {
     let Ok(_p) = getopt(ctx, a, &spec) else {
         return 2;
     };
+    // The working directory can be removed while the session is in it; GNU
+    // `pwd -P` then fails.
+    let cwd = ctx.sh.cwd.clone();
+    match ctx.sh.grants.cwd_meta(&cwd) {
+        Ok(md) if md.is_dir() => {}
+        Ok(_) => {
+            let m = format!("{}: Not a directory", cwd.display());
+            ctx.msg(&m);
+            return 1;
+        }
+        Err(e) => {
+            let op = cwd.display().to_string();
+            let m = format!("cannot access the working directory {op}: {}", errstr(&e));
+            ctx.io_fail(&op, &m, &e);
+            return 1;
+        }
+    }
     let s = format!("{}\n", ctx.sh.cwd.display());
     ctx.puts(&s);
     0
@@ -565,26 +611,30 @@ pub fn cd(ctx: &mut Ctx, a: &[String]) -> i32 {
                 return 1;
             }
         },
+        // `cd ""` stays where it is, as in dash.
+        Some("") => return 0,
         Some(t) => t.to_string(),
     };
     let Some(r) = ctx.rpath(&target) else {
         return 1;
     };
-    match std::fs::metadata(&r) {
+    match r.lstat(&ctx.sh.grants) {
         Ok(md) if md.is_dir() => {}
         Ok(_) => {
             ctx.msg(&format!("{target}: Not a directory"));
             return 1;
         }
         Err(e) => {
-            ctx.io_msg(&target, &e);
+            ctx.fs_msg(&target, e);
             return 1;
         }
     }
     let old = ctx.sh.cwd.display().to_string();
     ctx.sh.vars.insert("OLDPWD".into(), old);
-    ctx.sh.vars.insert("PWD".into(), r.display().to_string());
-    ctx.sh.cwd = r;
+    ctx.sh
+        .vars
+        .insert("PWD".into(), r.path().display().to_string());
+    ctx.sh.cwd = r.path().to_path_buf();
     if print {
         let s = format!("{}\n", ctx.sh.cwd.display());
         ctx.puts(&s);
@@ -662,23 +712,32 @@ pub fn exit(ctx: &mut Ctx, a: &[String]) -> i32 {
 /// A file operator of `test` on a path, through the session's grants (a path
 /// outside them is reported and tests false).
 fn file_test(ctx: &mut Ctx, op: &str, arg: &str) -> bool {
+    if matches!(op, "-L" | "-h") {
+        // The entry itself: a final symlink is looked at, not followed.
+        if arg.is_empty() {
+            return false;
+        }
+        return match ctx.sh.grants.check_read_nofollow(&ctx.sh.cwd, arg) {
+            Ok(t) => t.lstat(&ctx.sh.grants).is_ok_and(|m| m.is_symlink()),
+            Err(w) => {
+                ctx.deny_msg(arg, w);
+                false
+            }
+        };
+    }
     let Some(p) = ctx.rpath(arg) else {
         return false;
     };
-    let md = if op == "-L" || op == "-h" {
-        std::fs::symlink_metadata(&p)
-    } else {
-        std::fs::metadata(&p)
+    // Every symlink has been followed, a final one included.
+    let Ok(md) = p.lstat(&ctx.sh.grants) else {
+        return false;
     };
-    let Ok(md) = md else { return false };
-    use std::os::unix::fs::PermissionsExt;
-    let mode = md.permissions().mode();
+    let mode = md.mode();
     match op {
         "-e" => true,
         "-f" => md.is_file(),
         "-d" => md.is_dir(),
         "-s" => md.len() > 0,
-        "-L" | "-h" => md.file_type().is_symlink(),
         "-r" => mode & 0o444 != 0,
         "-w" => mode & 0o222 != 0,
         "-x" => mode & 0o111 != 0,

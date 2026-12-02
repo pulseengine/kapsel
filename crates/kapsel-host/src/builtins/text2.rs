@@ -5,6 +5,8 @@ use std::io::Write;
 
 use super::text::lines;
 use super::{Ctx, Spec, getopt};
+use crate::grants::{FsErr, WMode};
+use kapsel_plan::sem::{SeqError, SeqFlagError};
 
 // ---- sort ---------------------------------------------------------------
 
@@ -293,8 +295,8 @@ pub fn sort(ctx: &mut Ctx, a: &[String]) -> i32 {
         let Some(path) = ctx.wpath(o, true) else {
             return 2;
         };
-        if let Err(e) = std::fs::write(&path, &out) {
-            ctx.io_msg(o, &e);
+        if let Err(e) = path.write_all(&ctx.sh.grants, &out) {
+            ctx.fs_msg(o, e);
             return 2;
         }
     } else {
@@ -387,19 +389,17 @@ pub fn tee(ctx: &mut Ctx, a: &[String]) -> i32 {
             status = 1;
             continue;
         };
-        let mut oo = std::fs::OpenOptions::new();
-        oo.create(true).write(true);
-        if p.has('a') {
-            oo.append(true);
+        let mode = if p.has('a') {
+            WMode::Append
         } else {
-            oo.truncate(true);
-        }
-        match oo.open(&path).and_then(|mut fh| fh.write_all(&data)) {
-            Ok(()) => {}
-            Err(e) => {
-                ctx.io_msg(f, &e);
-                status = 1;
-            }
+            WMode::Truncate
+        };
+        let r = path
+            .open_write(&ctx.sh.grants, mode)
+            .and_then(|mut fh| fh.write_all(&data).map_err(FsErr::Io));
+        if let Err(e) = r {
+            ctx.fs_msg(f, e);
+            status = 1;
         }
     }
     ctx.put(&data);
@@ -738,100 +738,125 @@ fn decimals(s: &str) -> usize {
     }
 }
 
+/// Largest output `seq` produces, in bytes; a larger range is an error.
+const SEQ_MAX_BYTES: usize = 64 << 20;
+
 pub fn seq(ctx: &mut Ctx, a: &[String]) -> i32 {
-    let mut sep = "\n".to_string();
-    let mut equal = false;
-    let mut nums: Vec<String> = Vec::new();
-    let mut i = 0;
-    while i < a.len() {
-        let x = &a[i];
-        i += 1;
-        let numlike = x.len() > 1
-            && x.starts_with('-')
-            && x[1..].starts_with(|c: char| c.is_ascii_digit() || c == '.');
-        if x == "-s" || x == "--separator" {
-            if i >= a.len() {
-                ctx.msg("option requires an argument -- 's'");
-                return 2;
-            }
-            sep = a[i].clone();
-            i += 1;
-        } else if let Some(s) = x.strip_prefix("-s").filter(|_| !numlike) {
-            sep = s.to_string();
-        } else if x == "-w" || x == "--equal-width" {
-            equal = true;
-        } else if x == "--" {
-            nums.extend(a[i..].iter().cloned());
-            break;
-        } else if x.starts_with('-') && x.len() > 1 && !numlike {
+    // The flags and the operands' meaning are shared with the check stage
+    // (KS-R001), so both read `seq -- 2 1` or `seq -w 1 0` alike.
+    let refs: Vec<&str> = a.iter().map(String::as_str).collect();
+    let args = match kapsel_plan::sem::seq_args(&refs) {
+        Ok(args) => args,
+        Err(SeqFlagError::MissingSeparator) => {
+            ctx.msg("option requires an argument -- 's'");
+            return 2;
+        }
+        Err(SeqFlagError::Unknown(x)) => {
             ctx.msg(&format!("unknown flag {x}; kapsel's seq supports: -s SEP -w, and LAST | FIRST LAST | FIRST INCREMENT LAST"));
             return 2;
-        } else {
-            nums.push(x.clone());
         }
-    }
-    if nums.is_empty() {
-        ctx.msg("missing operand");
-        return 2;
-    }
-    if nums.len() > 3 {
-        let extra = nums[3].clone();
-        ctx.msg(&format!("extra operand '{extra}'"));
-        return 2;
-    }
-    let mut vals = Vec::new();
-    for n in &nums {
-        match n.trim().parse::<f64>() {
-            Ok(v) if v.is_finite() => vals.push(v),
-            _ => {
-                ctx.msg(&format!("invalid floating point argument: '{n}'"));
-                return 2;
-            }
-        }
-    }
-    let (first, inc, last) = match vals.len() {
-        1 => (1.0, 1.0, vals[0]),
-        2 => (vals[0], 1.0, vals[1]),
-        _ => (vals[0], vals[1], vals[2]),
     };
-    if inc == 0.0 {
-        ctx.msg(&format!("invalid Zero increment value: '{}'", nums[1]));
-        return 2;
-    }
+    let sep = args.sep.unwrap_or("\n").to_string();
+    let equal = args.equal;
+    let nums: Vec<String> = args.nums.iter().map(|s| s.to_string()).collect();
+    let refs = args.nums;
+    let (first, inc, last) = match kapsel_plan::sem::seq_range(&refs) {
+        Ok(r) => r,
+        Err(e) => {
+            let m = match e {
+                SeqError::Missing => "missing operand".to_string(),
+                SeqError::Extra(i) => format!("extra operand '{}'", nums[i]),
+                SeqError::Invalid(i) => format!("invalid floating point argument: '{}'", nums[i]),
+                SeqError::ZeroIncrement => {
+                    format!("invalid Zero increment value: '{}'", nums[1])
+                }
+            };
+            ctx.msg(&m);
+            return 2;
+        }
+    };
     let prec = match nums.len() {
         1 => decimals(&nums[0]),
         2 => decimals(&nums[0]),
         _ => decimals(&nums[0]).max(decimals(&nums[1])),
     };
-    let mut items = Vec::new();
-    let mut k = 0u64;
-    loop {
-        let v = first + (k as f64) * inc;
-        if (inc > 0.0 && v > last + 1e-9) || (inc < 0.0 && v < last - 1e-9) {
-            break;
+    let ints: Option<Vec<i128>> = nums.iter().map(|s| s.trim().parse::<i128>().ok()).collect();
+    let int_range = ints.map(|iv| match iv.as_slice() {
+        [l] => (1, 1, *l),
+        [f, l] => (*f, 1, *l),
+        [f, i, l, ..] => (*f, *i, *l),
+        [] => unreachable!("checked by seq_range"),
+    });
+    // Each value in turn, as text, until `f` returns false. No value is
+    // kept, so a range past the limit fails without ever holding it.
+    let each = |f: &mut dyn FnMut(&str) -> bool| {
+        if let Some((first, inc, last)) = int_range {
+            let mut v = first;
+            while (inc > 0 && v <= last) || (inc < 0 && v >= last) {
+                if !f(&v.to_string()) {
+                    return;
+                }
+                match v.checked_add(inc) {
+                    Some(n) => v = n,
+                    None => return,
+                }
+            }
+        } else {
+            let mut k = 0u64;
+            let mut prev: Option<f64> = None;
+            loop {
+                let v = first + (k as f64) * inc;
+                // A step too small to move the value would never end.
+                if kapsel_plan::sem::seq_past_end(v, inc, last) || prev == Some(v) {
+                    return;
+                }
+                prev = Some(v);
+                if !f(&format!("{v:.prec$}")) {
+                    return;
+                }
+                k += 1;
+            }
         }
-        items.push(format!("{v:.prec$}"));
-        k += 1;
-        if k > 100_000_000 {
-            break;
+    };
+    // First pass: the output's size and the widest value (for -w).
+    let (mut bytes, mut count, mut width) = (0usize, 0usize, 0usize);
+    let mut too_big = false;
+    each(&mut |s| {
+        bytes += s.len() + 1;
+        count += 1;
+        width = width.max(s.trim_start_matches('-').len());
+        too_big = bytes > SEQ_MAX_BYTES;
+        !too_big
+    });
+    if too_big {
+        ctx.msg("range too large: the output would exceed the limit");
+        return 1;
+    }
+    if count == 0 {
+        return 0;
+    }
+    // Second pass: the output, built once.
+    let pad = if equal { width } else { 0 };
+    let mut o = String::with_capacity(bytes + count * (sep.len() + pad));
+    let mut at_start = true;
+    each(&mut |s| {
+        if !at_start {
+            o.push_str(&sep);
         }
-    }
-    if equal {
-        let w = items
-            .iter()
-            .map(|s| s.trim_start_matches('-').len())
-            .max()
-            .unwrap_or(0);
-        for s in items.iter_mut() {
-            let neg = s.starts_with('-');
-            let body = s.trim_start_matches('-').to_string();
-            *s = format!("{}{:0>w$}", if neg { "-" } else { "" }, body);
+        at_start = false;
+        if equal {
+            let body = s.trim_start_matches('-');
+            if body.len() < s.len() {
+                o.push('-');
+            }
+            o.extend(std::iter::repeat_n('0', width.saturating_sub(body.len())));
+            o.push_str(body);
+        } else {
+            o.push_str(s);
         }
-    }
-    if !items.is_empty() {
-        let mut o = items.join(&sep);
-        o.push('\n');
-        ctx.puts(&o);
-    }
+        true
+    });
+    o.push('\n');
+    ctx.puts(&o);
     0
 }

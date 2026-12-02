@@ -724,7 +724,8 @@ fn number_sites(plan: &Plan) -> BTreeMap<usize, u32> {
 
 /// Whether a command makes a host call: a built-in, or (POSIX 2.9.1) a command
 /// with no name but with redirections, which are performed (by `:`) after the
-/// assignments persist; its status is that call's.
+/// assignments persist; its status is that call's when the call fails, else
+/// the last command substitution's, else 0.
 fn host_call(c: &kapsel_plan::Call) -> bool {
     c.tool.is_some() || !c.redirects.is_empty()
 }
@@ -744,6 +745,13 @@ fn capture_words(c: &kapsel_plan::Call) -> Vec<&PWord> {
     }
     v.extend(c.assignments.iter().map(|(_, w)| w));
     v
+}
+
+/// Whether any of the words has a `$(...)`.
+fn has_capture(words: &[&PWord]) -> bool {
+    words
+        .iter()
+        .any(|w| w.parts.iter().any(|p| matches!(p, PPart::Capture { .. })))
 }
 
 #[derive(Clone)]
@@ -939,7 +947,18 @@ impl Spec<'_> {
                         out.push(e);
                     }
                     if let Some(mut o) = ok {
-                        o.status = r;
+                        // POSIX 2.9.1: with no command name, the status is
+                        // the last command substitution's (`$?` after the
+                        // captures) unless a redirect failed.
+                        o.status = if c.tool.is_none() && has_capture(&words) {
+                            T::Ite(
+                                Box::new(eq(r.clone(), c32(0))),
+                                Box::new(o.status.clone()),
+                                Box::new(r),
+                            )
+                        } else {
+                            r
+                        };
                         out.push(o);
                     }
                 }

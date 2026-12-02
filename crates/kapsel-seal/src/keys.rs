@@ -9,11 +9,16 @@
 //! wired in (needs the `wsc` `async` feature and an OIDC token in CI).
 
 use crate::SealError;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use wsc::{KeyPair, PublicKey, PublicKeySet, SecretKey};
 
 const SECRET_NAME: &str = "kapsel.key";
 const PUBLIC_NAME: &str = "kapsel.pub";
+
+/// The names of the key files in [`keys_dir`]: the secret key and its
+/// public half.
+pub const KEY_FILES: [&str; 2] = [SECRET_NAME, PUBLIC_NAME];
 
 pub struct SigningKey {
     pub(crate) pair: KeyPair,
@@ -26,8 +31,11 @@ impl SigningKey {
         }
     }
 
-    /// Loads a secret key file (as written by [`SigningKey::write`]).
+    /// Loads a secret key file (as written by [`SigningKey::write`]). The
+    /// file must be a regular file that only its owner can read or write
+    /// (mode 0600 or narrower); anything wider is refused, not trusted.
     pub fn from_file(path: &Path) -> Result<Self, SealError> {
+        check_key_file(path)?;
         let sk = SecretKey::from_file(path).map_err(|e| SealError::Key(e.to_string()))?;
         let pk = PublicKey {
             pk: sk.sk.public_key(),
@@ -56,13 +64,23 @@ impl SigningKey {
         self.pair.pk.to_pem()
     }
 
-    /// The key pair kept under `dir` (usually [`keys_dir`]), created on first use.
+    /// The key pair kept under `dir` (usually [`keys_dir`]), created on first
+    /// use: the directory with mode 0700, the secret key with mode 0600. A
+    /// key directory writable by group or others is refused, as is a secret
+    /// key file readable or writable by them.
     pub fn load_or_create(dir: &Path) -> Result<Self, SealError> {
         let secret = dir.join(SECRET_NAME);
-        if secret.exists() {
+        if std::fs::symlink_metadata(&secret).is_ok() {
+            check_key_dir(dir)?;
             return Self::from_file(&secret);
         }
-        std::fs::create_dir_all(dir)?;
+        if std::fs::symlink_metadata(dir).is_err() {
+            if let Some(parent) = dir.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::DirBuilder::new().mode(0o700).create(dir)?;
+        }
+        check_key_dir(dir)?;
         let key = Self::generate();
         key.write(&secret, &dir.join(PUBLIC_NAME))?;
         Ok(key)
@@ -122,6 +140,89 @@ impl TrustedKeys {
     }
 }
 
+/// Creates the key directory (mode 0700, its parents as needed) and the
+/// module cache directory when they do not exist; an existing one is left
+/// as it is. Called before a run starts, whether or not the key directory
+/// will be used (`--key FILE`): the run's denial of both is then also by
+/// the identity of existing directories, recorded when the session starts.
+pub fn create_dirs(keys: &Path, cache: &Path) -> Result<(), SealError> {
+    let absent = |p: &Path| {
+        matches!(std::fs::symlink_metadata(p),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    };
+    if absent(keys) {
+        if let Some(parent) = keys.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        match std::fs::DirBuilder::new().mode(0o700).create(keys) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e.into()),
+            _ => {}
+        }
+    }
+    if absent(cache) {
+        std::fs::create_dir_all(cache)?;
+    }
+    Ok(())
+}
+
+/// Fails unless `md` belongs to the user kapsel runs as: a key directory
+/// or key file owned by another user is not trusted.
+fn check_owner(path: &Path, md: &std::fs::Metadata, what: &str) -> Result<(), SealError> {
+    let me = rustix::process::geteuid().as_raw();
+    if md.uid() != me {
+        return Err(SealError::InsecureKey(format!(
+            "{}: {what} is owned by uid {}, not by the current user (uid {me})",
+            path.display(),
+            md.uid()
+        )));
+    }
+    Ok(())
+}
+
+/// The key directory: a directory owned by the current user and not
+/// writable by group or others.
+fn check_key_dir(dir: &Path) -> Result<(), SealError> {
+    let md = std::fs::metadata(dir)?;
+    if !md.is_dir() {
+        return Err(SealError::InsecureKey(format!(
+            "{}: not a directory",
+            dir.display()
+        )));
+    }
+    check_owner(dir, &md, "key directory")?;
+    let mode = md.permissions().mode() & 0o777;
+    if mode & 0o022 != 0 {
+        return Err(SealError::InsecureKey(format!(
+            "{}: key directory is writable by group or others (mode {mode:03o}); \
+             expected 0700",
+            dir.display()
+        )));
+    }
+    Ok(())
+}
+
+/// The secret key file: a regular file owned by the current user, mode
+/// 0600 or narrower.
+fn check_key_file(path: &Path) -> Result<(), SealError> {
+    let md = std::fs::metadata(path)?;
+    if !md.is_file() {
+        return Err(SealError::InsecureKey(format!(
+            "{}: not a regular file",
+            path.display()
+        )));
+    }
+    check_owner(path, &md, "secret key")?;
+    let mode = md.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        return Err(SealError::InsecureKey(format!(
+            "{}: secret key is readable or writable by group or others (mode {mode:03o}); \
+             expected 0600",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 /// `$KAPSEL_HOME` if set and non-empty.
 fn kapsel_home() -> Option<PathBuf> {
     std::env::var_os("KAPSEL_HOME")
@@ -148,5 +249,19 @@ pub fn cache_dir() -> PathBuf {
     match kapsel_home() {
         Some(h) => h.join("cache"),
         None => home().join(".cache/kapsel"),
+    }
+}
+
+/// The default key and cache directories under `$HOME`, whatever
+/// `$KAPSEL_HOME` says. A run with its own `$KAPSEL_HOME` must not reach
+/// these either: a later run without `$KAPSEL_HOME` trusts what is there.
+/// Empty when `$HOME` is unset.
+pub fn default_dirs() -> Vec<PathBuf> {
+    match std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        Some(h) => {
+            let h = PathBuf::from(h);
+            vec![h.join(".config/kapsel/keys"), h.join(".cache/kapsel")]
+        }
+        None => Vec::new(),
     }
 }

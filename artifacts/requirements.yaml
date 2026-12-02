@@ -112,10 +112,15 @@ artifacts:
       a reason. The rest of the list (swallowed failures, hidden errors, code from the network
       or from strings, destructive expansion, escaping the session's lifetime, bypassing native
       tool checks, killing by pattern) is settled per item as refuse or warn.
+      Beyond `|| true` and `|| :`, KS-R001 refuses a published, enumerated list of right-hand
+      sides that are constant-0 by construction (kapsel-check's R001 table, rendered in
+      docs/first-shell.md and by `kapsel explain KS-R001`). Whether an arbitrary right-hand side
+      always exits 0 is undecidable, so nothing outside that list is claimed (owner, 2026-11-28);
+      REQ-KS-029 moves the decision to ordeal in v0.4.0.
     fields:
       priority: must
       category: functional
-      verification-criteria: "Fails if a script containing `|| true` or `|| :` gets a plan instead of a refusal, or a refusal has no rule id and reason."
+      verification-criteria: "Fails if a script containing `|| true`, `|| :` or any construct in the R001 table gets a plan instead of a refusal, the generated search over the table's grammar finds a planned right-hand side that exits 0 in every environment outside the allowlist (each allowlist entry carrying a test where it fails), the explain text or docs claim more than the table, or a refusal has no rule id and reason."
       upstream-ref: "kapsel#140"
 
   - id: REQ-KS-013
@@ -312,6 +317,30 @@ artifacts:
       - type: derives-from
         target: REQ-KS-041
 
+  - id: REQ-KS-065
+    type: requirement
+    title: "A run reaches only its grants, and never kapsel's signing key or module cache"
+    status: verified
+    release: v0.3.0
+    description: >
+      Every file operation of a built-in or redirection acts on an object inside a grant with
+      the access it needs, and its output does not depend on anything outside the grants. The
+      key directory and key files, the module cache, a --key file, and the default key and
+      cache under $HOME when $KAPSEL_HOME points elsewhere are unreachable whatever the grants:
+      not read, written, created, removed, renamed, listed or stat-ed, under any spelling the
+      file system treats as the same name, and the key and cache directories exist before a
+      script runs. This holds while other processes rename or swap path components
+      concurrently: the object checked is the object used. Recorded on 2026-12-02 from
+      independent reviews 4 to 10 of the v0.3.0 branch; the behaviour shipped in v0.3.0 had no
+      requirement of its own until then (owner approved REQ-KS-065 for v0.3.0 on 2026-12-02).
+    fields:
+      priority: must
+      category: security
+      verification-criteria: "Fails if any run, alone or with a concurrent process swapping path components, reads, writes, creates, removes, renames, lists or stats an object outside its grants or in the denied set; if a run's output differs between two different trees outside its grants; or if a key a run planted is ever trusted by a later run."
+    links:
+      - type: derives-from
+        target: REQ-KS-021
+
   # --- v0.4.0: compile and run ---
 
   - id: REQ-KS-020
@@ -465,6 +494,30 @@ artifacts:
       category: functional
       verification-criteria: "Fails if the page's plan, refusal or output for a corpus script differs from the native kapsel binary at the same tag, a command reaches a file outside the granted directory, the page makes a network request after load, it loads anything from a third party, the stage 1 or stage 2 wasm exceeds 5 MB or 20 MB compressed, it fails without the File System Access API, or the published tarball was built from a different tag than the release."
       upstream-ref: "kapsel#140"
+
+  - id: REQ-KS-029
+    type: requirement
+    title: "ordeal decides whether a right-hand side of || can ever fail, over a per-built-in status model"
+    status: approved
+    release: v0.4.0
+    description: >
+      Three independent reviews of v0.3.0 each found new `||` right-hand sides that always exit 0
+      past a hand-written analysis. The status of a shell construct is an 8-bit value, so v0.4.0
+      states, per built-in and operand shape, the set of exit statuses it can return (true {0},
+      test with unknown operands {0,1,2}, exit N {N mod 256}, …) and asks ordeal whether any
+      choice of leaf statuses, composed through !, &&, ||, pipelines and bounded loops, makes the
+      right-hand side non-zero. Unsat refuses, with a certificate; sat shows the witness leaf
+      statuses in the diagnostic. Claims stay limited to the model: a tautology over string
+      contents is caught only where the model encodes it (owner, 2026-11-28: report what we
+      decide, and accept that some always-true cases go the long way).
+    fields:
+      priority: should
+      category: functional
+      verification-criteria: "Fails if a right-hand side the model proves constant-0 gets a plan, a refusal has no checkable certificate, the model gives a built-in a status set the host can leave (checked by a differential test of each built-in against its model entry), or check time grows exponentially with nesting depth."
+      upstream-ref: "kapsel#140"
+    links:
+      - type: derives-from
+        target: REQ-KS-012
 
   # --- v0.5.0: native tools ---
 

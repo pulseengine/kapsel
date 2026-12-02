@@ -1,0 +1,15 @@
+# kapsel-diag golden `ks-r000-fd`. Regenerate with KAPSEL_BLESS=1.
+# file: -c
+--- input
+true 3>/dev/null
+--- output
+error[KS-R000]: `3>/dev/null` redirects file descriptor 3 for writing; only standard output (1) and error (2) can be in kapsel's shell subset; it is refused before anything runs instead of failing when it is reached
+ --> -c:1:6
+  |
+1 | true 3>/dev/null
+  |      ^^^^^^^^^^^
+  |
+  = note: kapsel runs a small, fully parsed subset of POSIX sh; anything outside it is refused instead of guessed at (REQ-KS-010)
+  = help: redirect only standard input, output and error: `< in.txt`, `> out.txt`, `>> out.txt`, `2> err.txt`, `2>&1` or `>&2`; to discard output use `> /dev/null`
+
+error: refused: 1 error

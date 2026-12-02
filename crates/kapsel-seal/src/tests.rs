@@ -210,6 +210,38 @@ fn key_is_created_once_with_mode_0600_and_reloads() {
     verify(&m, &p.normalized_sha256(), &t).unwrap();
 }
 
+/// A key file or key directory owned by another user is not used. Files
+/// owned by root stand in for them (skipped when the tests run as root).
+#[test]
+fn keys_owned_by_another_user_are_refused() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let owned = |r: Result<SigningKey, SealError>| match r {
+        Err(SealError::InsecureKey(m)) => assert!(m.contains("owned by uid 0"), "{m}"),
+        Err(e) => panic!("{e}"),
+        Ok(_) => panic!("a root-owned key was used"),
+    };
+    owned(SigningKey::from_file(std::path::Path::new("/etc/hosts")));
+    owned(SigningKey::load_or_create(std::path::Path::new("/usr/bin")));
+}
+
+/// `create_dirs` makes a missing key directory with mode 0700 and the
+/// cache directory, and leaves existing ones as they are.
+#[test]
+fn create_dirs_makes_the_key_and_cache_directories() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tmp("dirs");
+    let (keys, cache) = (d.join("h/keys"), d.join("h/cache"));
+    create_dirs(&keys, &cache).unwrap();
+    let mode = std::fs::metadata(&keys).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700);
+    assert!(cache.is_dir());
+    std::fs::write(keys.join("x"), "x").unwrap();
+    create_dirs(&keys, &cache).unwrap();
+    assert!(keys.join("x").exists());
+}
+
 // ---- cache ----
 
 fn run(plan: &Plan, source: &str, cache: &Cache, key: &SigningKey) -> (Vec<u8>, CacheOutcome) {
@@ -398,11 +430,37 @@ fn cache_key_changes_with_the_interface_text() {
     let p = plan(SRC, &["echo", "hi"], Grants::default(), 0);
     let one = "package kapsel:shell@0.1.0;\ninterface host { site: func(); }\n";
     let two = "package kapsel:shell@0.1.0;\ninterface host { }\n";
-    assert_ne!(Cache::key_for(&p, one), Cache::key_for(&p, two));
-    assert_eq!(Cache::key_for(&p, one), Cache::key_for(&p, one));
+    let b = kapsel_compile::BUILD_ID;
+    assert_ne!(Cache::key_for(&p, one, b), Cache::key_for(&p, two, b));
+    assert_eq!(Cache::key_for(&p, one, b), Cache::key_for(&p, one, b));
     assert_eq!(
         Cache::key(&p),
-        Cache::key_for(&p, kapsel_compile::SHELL_WIT)
+        Cache::key_for(&p, kapsel_compile::SHELL_WIT, b)
+    );
+}
+
+/// Fourth review, item 2: the cache key covers the compiler build identity,
+/// so two compiler builds with the same package version and WIT never share
+/// a cached module.
+#[test]
+fn cache_key_changes_with_the_compiler_build() {
+    let p = plan(SRC, &["echo", "hi"], Grants::default(), 0);
+    let wit = kapsel_compile::SHELL_WIT;
+    let other = "0".repeat(64);
+    assert_ne!(
+        Cache::key_for(&p, wit, kapsel_compile::BUILD_ID),
+        Cache::key_for(&p, wit, &other)
+    );
+    // The identity is a sha256 in hex, made by the build script.
+    assert_eq!(kapsel_compile::BUILD_ID.len(), 64);
+    assert!(
+        kapsel_compile::BUILD_ID
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit())
+    );
+    assert_eq!(
+        Cache::key(&p),
+        Cache::key_for(&p, wit, kapsel_compile::BUILD_ID)
     );
 }
 

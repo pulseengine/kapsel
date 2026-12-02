@@ -569,8 +569,9 @@ impl Cx {
     /// KC-R23. `X=1 > f`: assignments and redirects but no command name
     /// (POSIX 2.9.1). The assignments persist in the current environment
     /// (`set-var` each, in order); then a call of `:` (argv `[":"]`, no
-    /// assignments) performs the redirects, and its status is the command's:
-    /// 0, or non-zero when a redirect fails, with the variables still set.
+    /// assignments) performs the redirects. The status is that call's when a
+    /// redirect fails (non-zero, with the variables still set), else the last
+    /// command substitution's, else 0 (POSIX 2.9.1: `X=$(false) > f` is 1).
     /// Expansion order as for a call: redirections, then assignments.
     fn emit_assign_redirect(
         &mut self,
@@ -592,6 +593,13 @@ impl Cx {
         }
         let (sp, sl) = self.assignments(&[], &mut caps);
         self.emit_captures(&caps, stdin, span)?;
+        // The last capture's status, kept across the call.
+        let captured = (!caps.is_empty()).then(|| {
+            let l = self.new_local();
+            self.emit(Instruction::LocalGet(self.status));
+            self.emit(Instruction::LocalSet(l));
+            l
+        });
         for (np, nl, wp, wl) in sets {
             self.i32(np);
             self.i32(nl);
@@ -600,6 +608,16 @@ impl Cx {
             self.emit(Instruction::Call(F_SET_VAR));
         }
         self.emit_site_call(site, (ap, al), (sp, sl), (rp, rl), stdin, stdout);
+        // POSIX 2.9.1: with no command name the status is the last command
+        // substitution's; a failed redirect (a non-zero call) still wins.
+        if let Some(l) = captured {
+            self.emit(Instruction::LocalGet(self.status));
+            self.emit(Instruction::I32Eqz);
+            self.emit(Instruction::If(BlockType::Empty));
+            self.emit(Instruction::LocalGet(l));
+            self.emit(Instruction::LocalSet(self.status));
+            self.emit(Instruction::End);
+        }
         Ok(())
     }
 

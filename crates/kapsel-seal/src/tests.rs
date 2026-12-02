@@ -210,6 +210,38 @@ fn key_is_created_once_with_mode_0600_and_reloads() {
     verify(&m, &p.normalized_sha256(), &t).unwrap();
 }
 
+/// A key file or key directory owned by another user is not used. Files
+/// owned by root stand in for them (skipped when the tests run as root).
+#[test]
+fn keys_owned_by_another_user_are_refused() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let owned = |r: Result<SigningKey, SealError>| match r {
+        Err(SealError::InsecureKey(m)) => assert!(m.contains("owned by uid 0"), "{m}"),
+        Err(e) => panic!("{e}"),
+        Ok(_) => panic!("a root-owned key was used"),
+    };
+    owned(SigningKey::from_file(std::path::Path::new("/etc/hosts")));
+    owned(SigningKey::load_or_create(std::path::Path::new("/usr/bin")));
+}
+
+/// `create_dirs` makes a missing key directory with mode 0700 and the
+/// cache directory, and leaves existing ones as they are.
+#[test]
+fn create_dirs_makes_the_key_and_cache_directories() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tmp("dirs");
+    let (keys, cache) = (d.join("h/keys"), d.join("h/cache"));
+    create_dirs(&keys, &cache).unwrap();
+    let mode = std::fs::metadata(&keys).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700);
+    assert!(cache.is_dir());
+    std::fs::write(keys.join("x"), "x").unwrap();
+    create_dirs(&keys, &cache).unwrap();
+    assert!(keys.join("x").exists());
+}
+
 // ---- cache ----
 
 fn run(plan: &Plan, source: &str, cache: &Cache, key: &SigningKey) -> (Vec<u8>, CacheOutcome) {

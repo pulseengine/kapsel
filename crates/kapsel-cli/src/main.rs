@@ -719,7 +719,25 @@ fn real_main() -> i32 {
             Err(c) => return c,
         }
     }
+    let keys = cwd.join(keys_dir());
+    let cache = cwd.join(kapsel_seal::cache_dir());
     let new_session = |grants: GrantSet| {
+        // The key and cache directories exist before any script runs, also
+        // with --key: the session records their identities when it starts,
+        // so no spelling of them (another case, another normalization) can
+        // be created, renamed into or reached by a run. Without KAPSEL_HOME
+        // or HOME nothing is created here; compiling then fails closed
+        // before any script runs.
+        let set = |v: &str| std::env::var_os(v).is_some_and(|x| !x.is_empty());
+        if set("KAPSEL_HOME") || set("HOME") {
+            if let Err(e) = kapsel_seal::create_dirs(&keys, &cache) {
+                eprintln!(
+                    "kapsel: cannot create the key or module cache directory: {}",
+                    esc(&e)
+                );
+                return Err(exit::GRANTS);
+            }
+        }
         Session::new(grants).map_err(|e| {
             eprintln!("kapsel: {e}");
             exit::GRANTS

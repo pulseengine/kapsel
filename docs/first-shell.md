@@ -82,8 +82,21 @@ in the PR. A workstream that needs a breaking change stops and reports it instea
   module cache`). Listings and recursive walks leave them out, a directory on the way to them
   cannot be removed, moved or replaced as a whole, and a grant on or inside them, or a run
   started inside them, is refused with exit 78. A secret key readable or writable by group or
-  others, or a key directory writable by them, is not used (exit 78); kapsel creates the key
-  directory with mode 0700 and the key with mode 0600.
+  others, or a key directory writable by them, is not used (exit 78), nor is a key directory or
+  secret key (`--key` file included) owned by another user than the one kapsel runs as (exit
+  78); kapsel creates the key directory with mode 0700 and the key with mode 0600.
+- **Under every spelling of the name**: the path comparison with the key directory, the cache
+  and a `--key` file folds case (`str::to_lowercase`, plus the long s, sharp s, final sigma,
+  Latin ligatures, Kelvin sign and the other characters that decompose to a single ASCII
+  letter), so `KEYS`, `Keys`, `CACHE` or `Kapsel.Key` is refused like `keys` for every
+  operation, whether or not anything exists there yet; on APFS (case-insensitive by default)
+  those spellings name the same object. Before a run starts, kapsel creates the key directory
+  (mode 0700) and the cache directory when they are missing, also when `--key` is given, so
+  they always exist and are also denied by identity from the start of the session; that covers
+  Unicode normalization variants of a non-ASCII `KAPSEL_HOME`, which the comparison does not
+  fold. On a case-sensitive file system the comparison over-refuses: a file of your own named
+  `KEYS` or `Cache` next to `keys` and `cache` in `$KAPSEL_HOME` (or `K.PEM` beside a `--key
+  k.pem`) is unreachable from a run, and listings leave it out.
 - **The object checked is the object used** (grants and the carve-out alike): the host resolves
   a path one name at a time from `/`, holding each directory open and following symlinks
   itself, and opens, creates, lists, removes or renames the final name in the directory it

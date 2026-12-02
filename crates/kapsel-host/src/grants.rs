@@ -19,7 +19,12 @@
 //!   is outside the grants whatever grant would cover it. The check is on the
 //!   resolved physical path and on file identity (device and inode), so a
 //!   symlink, a `..`, a hard link or another spelling of the same directory
-//!   (a case-insensitive file system) reaches the same answer. No grant may
+//!   (a case-insensitive file system) reaches the same answer. The path
+//!   comparison is made on case-folded names, so a name that does not
+//!   exist yet (no identity to compare) is refused under every spelling a
+//!   case-insensitive file system treats as the same; on a case-sensitive
+//!   one, a distinct name differing from a denied one only in case is
+//!   refused too. No grant may
 //!   be a denied path or lie inside one. Directory listings leave denied
 //!   entries out, and removing, moving or replacing as a whole a path on the
 //!   way to a denied path is refused.
@@ -631,11 +636,12 @@ struct Gate<'a> {
 impl Gate<'_> {
     /// Whether the name with physical path `q` may be looked up: `q` must
     /// be inside a grant (any access) or on the way to one, and not a
-    /// denied path. Judged on the path alone, before anything is touched.
+    /// denied path under any case spelling ([`Grants::under_deny`]). Judged
+    /// on the path alone, before anything is touched.
     fn may_look_up(&self, q: &Path) -> Result<(), GrantErr> {
         if !(self.g.in_grants(q, false) || self.g.on_the_way(q)) {
             Err(GrantErr::Outside)
-        } else if self.g.deny.iter().any(|d| q.starts_with(d)) {
+        } else if self.g.under_deny(q) {
             Err(GrantErr::Reserved)
         } else {
             Ok(())
@@ -650,6 +656,50 @@ impl Gate<'_> {
             Ok(())
         }
     }
+}
+
+/// A path folded for comparison with the denied paths: one string per
+/// component (`..` kept as itself, `/` and `.` dropped), each name
+/// lower-cased ([`fold_name`]). Two names a case-insensitive file system
+/// treats as the same fold to the same string; a name that is not valid
+/// UTF-8 folds lossily, which can only make more names compare equal.
+fn fold(p: &Path) -> Vec<String> {
+    p.components()
+        .filter_map(|c| match c {
+            Component::Normal(n) => Some(fold_name(n)),
+            Component::ParentDir => Some("..".to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// One name folded: `str::to_lowercase`, plus the case foldings it does
+/// not perform (long s, sharp s, final sigma, the Latin ligatures) and the
+/// characters whose canonical decomposition is a single ASCII character
+/// (Kelvin sign, through lower-casing; Greek question mark; Greek varia).
+/// So every spelling APFS treats as equal to an ASCII name (`keys`,
+/// `cache`, `kapsel.key`) folds to the same string. Normalization variants
+/// of names that are not ASCII are not folded; those are refused by
+/// identity (the denied directories exist before a run starts).
+fn fold_name(n: &OsStr) -> String {
+    let mut s = String::with_capacity(n.len());
+    for ch in n.to_string_lossy().chars() {
+        match ch {
+            '\u{017F}' => s.push('s'),
+            '\u{00DF}' | '\u{1E9E}' => s.push_str("ss"),
+            '\u{03C2}' => s.push('\u{03C3}'),
+            '\u{FB00}' => s.push_str("ff"),
+            '\u{FB01}' => s.push_str("fi"),
+            '\u{FB02}' => s.push_str("fl"),
+            '\u{FB03}' => s.push_str("ffi"),
+            '\u{FB04}' => s.push_str("ffl"),
+            '\u{FB05}' | '\u{FB06}' => s.push_str("st"),
+            '\u{037E}' => s.push(';'),
+            '\u{1FEF}' => s.push('`'),
+            c => s.extend(c.to_lowercase()),
+        }
+    }
+    s
 }
 
 /// The normal components of a physical path.
@@ -694,6 +744,9 @@ pub struct Grants {
     /// be created after the session starts (the first compile creates the
     /// key directory), and a symlink on its path may change.
     deny: Vec<PathBuf>,
+    /// `deny` case-folded component by component ([`fold`]): every path
+    /// comparison against a denied path is made on these.
+    deny_folded: Vec<Vec<String>>,
     /// The identities the denied paths had when the session started, kept
     /// in addition to the ones read at each check: renaming a directory on
     /// a denied path during the session does not lift the denial of what
@@ -740,6 +793,7 @@ impl Grants {
                 .map(exact)
                 .collect::<Result<_, _>>()?,
             paths_read: set.paths_read.iter().map(exact).collect::<Result<_, _>>()?,
+            deny_folded: deny.iter().map(|d| fold(d)).collect(),
             deny,
             start_ids: Vec::new(),
             start_protected: Vec::new(),
@@ -792,11 +846,35 @@ impl Grants {
     /// True when the configured grant `p` is a denied path or lies inside
     /// one (checked once, when the session starts).
     fn grant_denied(&self, p: &Path) -> bool {
-        if self.deny.iter().any(|d| p.starts_with(d)) {
+        if self.under_deny(p) {
             return true;
         }
         let ids = self.deny_ids();
         !ids.is_empty() && p.ancestors().filter_map(own_id).any(|id| ids.contains(&id))
+    }
+
+    /// True when the physical path `p` is a denied path or lies under one,
+    /// compared component by component on case-folded names ([`fold`]): a
+    /// case-insensitive file system (APFS by default) treats `KEYS` and
+    /// `keys` as one name, and a name that does not exist yet has no
+    /// identity to compare. On a case-sensitive file system this also
+    /// refuses a distinct name that differs from a denied one only in case.
+    fn under_deny(&self, p: &Path) -> bool {
+        if self.deny_folded.is_empty() {
+            return false;
+        }
+        let p = fold(p);
+        self.deny_folded.iter().any(|d| p.starts_with(d))
+    }
+
+    /// True when the physical path `p` is a denied path or one of its
+    /// ancestors, compared on case-folded names like [`Grants::under_deny`].
+    fn on_the_way_to_deny(&self, p: &Path) -> bool {
+        if self.deny_folded.is_empty() {
+            return false;
+        }
+        let p = fold(p);
+        self.deny_folded.iter().any(|d| d.starts_with(&p))
     }
 
     /// The identities of the denied paths: read now, and those they had
@@ -830,7 +908,7 @@ impl Grants {
         if self.deny.is_empty() {
             return false;
         }
-        if self.deny.iter().any(|d| t.path.starts_with(d)) {
+        if self.under_deny(&t.path) {
             return true;
         }
         let ids = self.deny_ids();
@@ -909,7 +987,7 @@ impl Grants {
     /// True when the physical path `p` lies inside a grant that allows
     /// reading (no denial considered, nothing probed).
     pub fn readable_path(&self, p: &Path) -> bool {
-        self.in_grants(p, false) && !self.deny.iter().any(|d| p.starts_with(d))
+        self.in_grants(p, false) && !self.under_deny(p)
     }
 
     /// Resolves an operand without following a final symlink and checks it
@@ -972,7 +1050,7 @@ impl Grants {
     /// along. By path, or by identity against every directory and symlink
     /// on a denied path.
     pub fn holds_denied(&self, t: &Target) -> bool {
-        if self.deny.iter().any(|d| d.starts_with(&t.path)) {
+        if self.on_the_way_to_deny(&t.path) {
             return true;
         }
         let Some(id) = t.own_id() else {
@@ -1371,7 +1449,7 @@ impl DirH {
             .into_iter()
             .filter(|n| {
                 let p = self.path.join(n);
-                !(g.deny.iter().any(|d| p.starts_with(d))
+                !(g.under_deny(&p)
                     || lstat_at(&*self.fd, n).is_ok_and(|s| ids.contains(&stat_id(&s))))
             })
             .collect())
@@ -1601,6 +1679,87 @@ mod tests {
         let g = Grants::new(&set).unwrap();
         assert_eq!(g.check_read(&root, "hk").err(), Some(GrantErr::Reserved));
         assert!(g.check_read(&root, "hk").is_err());
+    }
+
+    /// The folded comparison: every case spelling of a denied name, and the
+    /// non-ASCII characters that fold or decompose to its letters, compare
+    /// equal; other names do not.
+    #[test]
+    fn deny_comparison_is_case_folded() {
+        let f = |s: &str| fold(Path::new(s));
+        assert_eq!(f("/H/Kh/KEYS"), f("/h/kh/keys"));
+        assert_eq!(f("/h/Kapsel.Key"), f("/h/kapsel.key"));
+        // Kelvin sign, long s, Latin ligature st
+        assert_eq!(f("/h/\u{212A}EYS"), f("/h/keys"));
+        assert_eq!(f("/h/key\u{017F}"), f("/h/keys"));
+        assert_eq!(f("/h/te\u{FB06}"), f("/h/test"));
+        assert_eq!(f("/a/../b"), vec!["a", "..", "b"]);
+        assert_ne!(f("/h/keys2"), f("/h/keys"));
+        assert_ne!(f("/h/kéys"), f("/h/keys"));
+
+        let set = GrantSet {
+            read_write: vec![PathBuf::from("/")],
+            ..Default::default()
+        };
+        let mut g = Grants::new(&set).unwrap();
+        g.deny = vec![PathBuf::from("/w/kh/keys"), PathBuf::from("/w/k.pem")];
+        g.deny_folded = g.deny.iter().map(|d| fold(d)).collect();
+        for p in [
+            "/w/kh/keys",
+            "/w/kh/KEYS",
+            "/w/KH/Keys/kapsel.key",
+            "/W/kh/kEyS/x/y",
+            "/w/K.PEM",
+            "/w/kh/\u{212A}eys",
+        ] {
+            assert!(g.under_deny(Path::new(p)), "{p}");
+        }
+        for p in ["/w/kh/keys2", "/w/kh", "/w/kh/key", "/w/k.pem2", "/w"] {
+            assert!(!g.under_deny(Path::new(p)), "{p}");
+        }
+        for p in ["/w", "/W/KH", "/w/kh/KEYS", "/"] {
+            assert!(g.on_the_way_to_deny(Path::new(p)), "{p}");
+        }
+        assert!(!g.on_the_way_to_deny(Path::new("/w/kh/keys/x")));
+        assert!(!g.on_the_way_to_deny(Path::new("/w/other")));
+    }
+
+    /// A denied directory that does not exist yet is refused under every
+    /// case spelling, for reading, writing and creating (mkdir, rename
+    /// destination), and listings leave such spellings out.
+    #[test]
+    fn a_missing_denied_path_is_refused_under_any_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("kh")).unwrap();
+        let set = GrantSet {
+            read_write: vec![root.clone()],
+            deny: vec![root.join("kh/keys"), root.join("kh/cache")],
+            ..Default::default()
+        };
+        let g = Grants::new(&set).unwrap();
+        for p in [
+            "kh/KEYS",
+            "kh/Keys",
+            "kh/keys",
+            "kh/CACHE",
+            "KH/KEYS/kapsel.key",
+            "kh/KEYS/Kapsel.Key",
+        ] {
+            assert_eq!(
+                g.check_write(&root, p, true).err(),
+                Some(GrantErr::Reserved),
+                "{p}"
+            );
+            assert_eq!(
+                g.check_write(&root, p, false).err(),
+                Some(GrantErr::Reserved),
+                "{p}"
+            );
+        }
+        // An ancestor spelled in another case is on the way to the denied path.
+        let t = g.check_write(&root, "kh", false).unwrap();
+        assert!(g.holds_denied(&t));
     }
 
     /// A walked-down directory is left through `..` only when `..` is the

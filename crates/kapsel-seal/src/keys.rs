@@ -9,7 +9,7 @@
 //! wired in (needs the `wsc` `async` feature and an OIDC token in CI).
 
 use crate::SealError;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use wsc::{KeyPair, PublicKey, PublicKeySet, SecretKey};
 
@@ -140,7 +140,47 @@ impl TrustedKeys {
     }
 }
 
-/// The key directory: a directory not writable by group or others.
+/// Creates the key directory (mode 0700, its parents as needed) and the
+/// module cache directory when they do not exist; an existing one is left
+/// as it is. Called before a run starts, whether or not the key directory
+/// will be used (`--key FILE`): the run's denial of both is then also by
+/// the identity of existing directories, recorded when the session starts.
+pub fn create_dirs(keys: &Path, cache: &Path) -> Result<(), SealError> {
+    let absent = |p: &Path| {
+        matches!(std::fs::symlink_metadata(p),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    };
+    if absent(keys) {
+        if let Some(parent) = keys.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        match std::fs::DirBuilder::new().mode(0o700).create(keys) {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e.into()),
+            _ => {}
+        }
+    }
+    if absent(cache) {
+        std::fs::create_dir_all(cache)?;
+    }
+    Ok(())
+}
+
+/// Fails unless `md` belongs to the user kapsel runs as: a key directory
+/// or key file owned by another user is not trusted.
+fn check_owner(path: &Path, md: &std::fs::Metadata, what: &str) -> Result<(), SealError> {
+    let me = rustix::process::geteuid().as_raw();
+    if md.uid() != me {
+        return Err(SealError::InsecureKey(format!(
+            "{}: {what} is owned by uid {}, not by the current user (uid {me})",
+            path.display(),
+            md.uid()
+        )));
+    }
+    Ok(())
+}
+
+/// The key directory: a directory owned by the current user and not
+/// writable by group or others.
 fn check_key_dir(dir: &Path) -> Result<(), SealError> {
     let md = std::fs::metadata(dir)?;
     if !md.is_dir() {
@@ -149,6 +189,7 @@ fn check_key_dir(dir: &Path) -> Result<(), SealError> {
             dir.display()
         )));
     }
+    check_owner(dir, &md, "key directory")?;
     let mode = md.permissions().mode() & 0o777;
     if mode & 0o022 != 0 {
         return Err(SealError::InsecureKey(format!(
@@ -160,7 +201,8 @@ fn check_key_dir(dir: &Path) -> Result<(), SealError> {
     Ok(())
 }
 
-/// The secret key file: a regular file, mode 0600 or narrower.
+/// The secret key file: a regular file owned by the current user, mode
+/// 0600 or narrower.
 fn check_key_file(path: &Path) -> Result<(), SealError> {
     let md = std::fs::metadata(path)?;
     if !md.is_file() {
@@ -169,6 +211,7 @@ fn check_key_file(path: &Path) -> Result<(), SealError> {
             path.display()
         )));
     }
+    check_owner(path, &md, "secret key")?;
     let mode = md.permissions().mode() & 0o777;
     if mode & 0o077 != 0 {
         return Err(SealError::InsecureKey(format!(

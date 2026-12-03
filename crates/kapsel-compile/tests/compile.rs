@@ -181,6 +181,50 @@ fn p_if_no_else() -> Plan {
         else_body: None,
     }]))
 }
+/// `{ test a; echo one; } || echo two; { echo x; exit 4; } | cat`
+fn p_brace() -> Plan {
+    plan(vec![
+        PAndOr {
+            first: pl(vec![PStage::Brace {
+                body: seq(vec![c("test a"), c("echo one")]),
+            }]),
+            rest: vec![(AndOrOp::Or, pl(vec![c("echo two")]))],
+        },
+        PAndOr {
+            first: pl(vec![
+                PStage::Brace {
+                    body: seq(vec![c("echo x"), c("exit 4")]),
+                },
+                c("cat"),
+            ]),
+            rest: vec![],
+        },
+    ])
+}
+/// `case $x in a|b) echo ab ;; c) ;; *) echo other ;; esac`
+fn p_case() -> Plan {
+    plan(seq(vec![PStage::Case {
+        word: var("x"),
+        clauses: vec![
+            kapsel_plan::PCaseClause {
+                patterns: vec![lit("a"), lit("b")],
+                body: seq(vec![c("echo ab")]),
+            },
+            kapsel_plan::PCaseClause {
+                patterns: vec![lit("c")],
+                body: vec![],
+            },
+            kapsel_plan::PCaseClause {
+                patterns: vec![PWord {
+                    parts: vec![PPart::Glob {
+                        pattern: "*".into(),
+                    }],
+                }],
+                body: seq(vec![c("echo other")]),
+            },
+        ],
+    }]))
+}
 fn p_until() -> Plan {
     plan(seq(vec![PStage::While {
         until: true,
@@ -347,6 +391,8 @@ fn all_plans() -> Vec<(&'static str, Plan)> {
         ("until", p_until()),
         ("if", p_if()),
         ("if_no_else", p_if_no_else()),
+        ("brace", p_brace()),
+        ("case", p_case()),
         ("capture", p_capture()),
         ("redirects", p_redirects()),
         ("nested_capture", p_nested_capture()),
@@ -478,6 +524,20 @@ impl wit::Host for Mock {
             .get_mut(&words[0])
             .and_then(|q| q.pop_front())
             .unwrap_or(modelled)
+    }
+
+    fn case_match(&mut self, subject: wit::Word, patterns: Vec<wit::Word>) -> bool {
+        let ps: Vec<String> = patterns.iter().map(|w| render(w)).collect();
+        self.log.push(format!(
+            "case-match {} [{}]",
+            render(&subject),
+            ps.join("|")
+        ));
+        self.script
+            .get_mut("case-match")
+            .and_then(|q| q.pop_front())
+            .unwrap_or(0)
+            != 0
     }
 
     fn set_var(&mut self, name: String, value: wit::Word) {
@@ -1222,7 +1282,7 @@ fn known_md_counts_are_pinned() {
     // Pinned: a change in either direction must update this test, KNOWN.md
     // and the tables in lib.rs together.
     assert_eq!(KNOWN_WRONG.len(), 0);
-    assert_eq!(DECLINED.len(), 8);
+    assert_eq!(DECLINED.len(), 10);
     assert_eq!(header("Known-wrong count:"), KNOWN_WRONG.len());
     assert_eq!(header("Declined count:"), DECLINED.len());
     assert_eq!(count("### KW-"), KNOWN_WRONG.len());
@@ -1412,6 +1472,24 @@ fn kd8_while_empty_condition() {
         body: seq(vec![c("true")]),
     }]));
     assert_kc001(&p, "while", None);
+}
+
+#[test]
+fn kd11_case_without_pattern_or_with_capture_pattern() {
+    let p = plan(seq(vec![PStage::Case {
+        word: lit("x"),
+        clauses: vec![kapsel_plan::PCaseClause {
+            patterns: vec![],
+            body: seq(vec![c("true")]),
+        }],
+    }]));
+    assert_kc001(&p, "case", None);
+}
+
+#[test]
+fn kd10_brace_empty_body() {
+    let p = plan(seq(vec![PStage::Brace { body: vec![] }]));
+    assert_kc001(&p, "brace-group", None);
 }
 
 #[test]
@@ -1607,6 +1685,8 @@ const RULE_TESTS: &[(&str, &str)] = &[
     ("KC-R22", "single"),
     ("KC-R23", "assign_redirect"),
     ("KC-R24", "if"),
+    ("KC-R25", "brace"),
+    ("KC-R26", "case"),
 ];
 
 #[test]
@@ -1747,6 +1827,13 @@ fn decorate(mut p: Plan) -> Plan {
                         e.iter_mut().for_each(|a| and_or(a, n));
                     }
                 }
+                PStage::Brace { body } => body.iter_mut().for_each(|a| and_or(a, n)),
+                PStage::Case { word: w, clauses } => {
+                    word(w, n);
+                    for c in clauses {
+                        c.body.iter_mut().for_each(|a| and_or(a, n));
+                    }
+                }
             }
         }
     }
@@ -1861,4 +1948,86 @@ fn site_ids_do_not_depend_on_spans() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn brace_group_status_is_its_last_command() {
+    // `test a` fails, `echo one` gives 0: the group is 0, so `echo two` is
+    // skipped. The second group runs as a pipeline stage: its `exit 4` ends
+    // only the stage, and `cat` gives the pipeline's status.
+    check(
+        &p_brace(),
+        &[
+            ("test", &[1]),
+            ("echo", &[0, 0]),
+            ("exit", &[260]),
+            ("cat", &[0]),
+        ],
+        &[
+            "call test a <0 >0",
+            "set-status 1",
+            "call echo one <0 >0",
+            "set-status 0",
+            "set-status 0",
+            "pipe -> 1",
+            "scope-push",
+            "call echo x <0 >1",
+            "set-status 0",
+            "call exit 4 <0 >1",
+            "scope-pop",
+            "scope-push",
+            "call cat <1 >0",
+            "scope-pop",
+            "set-status 0",
+        ],
+        0,
+    );
+}
+
+#[test]
+fn case_runs_the_first_matching_clause() {
+    // The first clause matches: its body's status stands.
+    check(
+        &p_case(),
+        &[("case-match", &[1]), ("echo", &[3])],
+        &[
+            "case-match $x [a|b]",
+            "call echo ab <0 >0",
+            "set-status 3",
+            "set-status 3",
+        ],
+        3,
+    );
+    // The second clause matches and its body is empty: status 0.
+    check(
+        &p_case(),
+        &[("case-match", &[0, 1])],
+        &["case-match $x [a|b]", "case-match $x [c]", "set-status 0"],
+        0,
+    );
+}
+
+#[test]
+fn case_with_no_match_is_status_zero() {
+    let p = plan(seq(vec![
+        c("false"),
+        PStage::Case {
+            word: lit("x"),
+            clauses: vec![kapsel_plan::PCaseClause {
+                patterns: vec![lit("y")],
+                body: seq(vec![c("echo y")]),
+            }],
+        },
+    ]));
+    check(
+        &p,
+        &[("case-match", &[0])],
+        &[
+            "call false <0 >0",
+            "set-status 1",
+            "case-match x [y]",
+            "set-status 0",
+        ],
+        0,
+    );
 }

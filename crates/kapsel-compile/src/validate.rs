@@ -50,6 +50,8 @@ enum Ev {
     SetVar(String, String),
     SetStatus,
     ExpandList(Vec<String>),
+    /// `case-match(subject, patterns)`.
+    CaseMatch(String, Vec<String>),
     BindItem(String),
     /// A pipe handle stored into a captured-part slot.
     StoreCapture(u32),
@@ -270,6 +272,21 @@ impl Expected {
                 branches,
                 else_body,
             } => self.if_chain(branches, else_body.as_deref(), stdin, stdout),
+            PStage::Brace { body } => self.list(body, stdin, stdout),
+            PStage::Case { word: w, clauses } => {
+                let ids = self.captures(std::iter::once(w), stdin);
+                let mut ids = ids.into_iter();
+                let subject = word(w, &mut ids);
+                for c in clauses {
+                    let mut none = Vec::new().into_iter();
+                    let pats = c.patterns.iter().map(|p| word(p, &mut none)).collect();
+                    self.evs.push(Ev::CaseMatch(subject.clone(), pats));
+                    self.evs.push(Ev::If);
+                    self.list(&c.body, stdin, stdout);
+                    self.evs.push(Ev::Else);
+                }
+                self.evs.extend(clauses.iter().map(|_| Ev::End));
+            }
         }
     }
 
@@ -719,6 +736,17 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
                         let vl = konst(pop(&mut stack)?)?;
                         let vp = konst(pop(&mut stack)?)?;
                         evs.push(Ev::BindItem(mem.string(vp, vl)?));
+                    }
+                    "case-match" => {
+                        let pl = konst(pop(&mut stack)?)?;
+                        let pp = konst(pop(&mut stack)?)?;
+                        let sl = konst(pop(&mut stack)?)?;
+                        let sp = konst(pop(&mut stack)?)?;
+                        evs.push(Ev::CaseMatch(
+                            mem.word(sp, sl, &slots)?,
+                            mem.words(pp, pl, &slots)?,
+                        ));
+                        stack.push(Val::Unknown);
                     }
                     "scope-push" => evs.push(Ev::ScopePush),
                     "scope-pop" => evs.push(Ev::ScopePop),

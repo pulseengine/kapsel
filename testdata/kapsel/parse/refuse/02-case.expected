@@ -1,3 +1,0 @@
-error[case] 0..46 "case $x in a|b) echo ab;; *) echo other;; esac"
-  message: case: `case` statements are not in kapsel's shell subset
-  help: compare with test: `[ "$x" = value ] && cmd`

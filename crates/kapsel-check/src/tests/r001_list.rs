@@ -289,6 +289,12 @@ fn deep_loop_nests_check_in_linear_time() {
         ),
         // No branch taken and no `else` is status 0 too.
         ("if", "cat missing.txt || if cat a; then true; fi\n", true),
+        ("brace", "cat missing.txt || { cat a; true; }\n", true),
+        (
+            "case",
+            "cat missing.txt || case x in x) cat a; true;; esac\n",
+            true,
+        ),
     ] {
         let depth = 50;
         let mut script = kapsel_syntax::parse(one).unwrap();
@@ -309,6 +315,8 @@ fn deep_loop_nests_check_in_linear_time() {
                 ast::Command::For(f) => f.body = vec![item],
                 ast::Command::While(w) => w.body = vec![item],
                 ast::Command::If(i) => i.branches[0].body = vec![item],
+                ast::Command::Brace(g) => g.body = vec![item],
+                ast::Command::Case(k) => k.clauses[0].body = vec![item],
                 ast::Command::Simple(_) => unreachable!(),
             }
             cmd = outer;
@@ -332,13 +340,21 @@ fn deep_loop_nests_check_in_linear_time() {
             "for" => "for i in a; do ",
             "while" => "while cat a; do ",
             "if" => "if cat a; then ",
+            "brace" => "{ cat a; ",
+            "case" => "case x in x) cat a; ",
             _ => "until false; do ",
         };
         let depth = 49;
         let src = format!(
             "cat missing.txt || {}true{}\n",
             open.repeat(depth),
-            if kind == "if" { "; fi" } else { "; done" }.repeat(depth)
+            match kind {
+                "if" => "; fi",
+                "brace" => "; }",
+                "case" => ";; esac",
+                _ => "; done",
+            }
+            .repeat(depth)
         );
         let script = kapsel_syntax::parse(&src).unwrap();
         let start = std::time::Instant::now();

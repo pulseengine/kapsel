@@ -171,6 +171,8 @@ pub mod rule {
         CALL_SITE    = "KC-R22", "call-site",       "`site(id)` right before each call: the command's pre-order index";
         ASSIGN_REDIR = "KC-R23", "assign-redirect", "`X=v > f` with no command: set-var each, then `:` with the redirects; status: a failed redirect's, else the last capture's, else 0";
         IF_CMD       = "KC-R24", "if",              "`if c; then b; [elif c; then b;] [else e;] fi`: the first branch whose condition gives 0 runs its body; else the else body; status 0 when no branch runs";
+        BRACE_GROUP  = "KC-R25", "brace-group",     "`{ list; }`: the list in the current shell; status: its last command's";
+        CASE_CMD     = "KC-R26", "case",            "`case w in p|p) b ;; ... esac`: `case-match` per clause, in order; the first match runs its body; status 0 with no match or an empty body";
     }
 }
 pub use rule::RULES;
@@ -200,6 +202,11 @@ pub const DECLINED: &[(&str, &str)] = &[
     (
         "KD-9",
         "`if` with no branch, or a branch with an empty condition",
+    ),
+    ("KD-10", "`{ }` group with an empty body"),
+    (
+        "KD-11",
+        "`case` clause with no pattern, or a pattern with a `$(...)`",
     ),
 ];
 

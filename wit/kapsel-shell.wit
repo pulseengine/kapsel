@@ -76,6 +76,14 @@ interface host {
   // Sets `$name` to item `index` of `list`.
   bind-item: func(name: string, %list: u32, index: u32);
 
+  // One `case` clause test: true when `subject` matches any of `patterns`.
+  // Each word is expanded once, without field splitting or pathname
+  // expansion. In a pattern, `glob` parts and the values of unquoted
+  // parameters and captures are pattern characters; quoted text and
+  // literals match themselves. A component imports it only when its plan
+  // has a `case`.
+  case-match: func(subject: word, patterns: list<word>) -> bool;
+
   // Subshell scope, as POSIX runs `$(...)` and each stage of a multi-stage
   // pipeline in a subshell. Changes to variables, exported names, cwd and `$?`
   // made between scope-push and the matching scope-pop are discarded at the

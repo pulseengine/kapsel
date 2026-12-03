@@ -383,6 +383,18 @@ fn walk_pipeline(
                 }
                 upstream = None;
             }
+            ast::Command::Brace(g) => {
+                for l in &g.body {
+                    walk_and_or(source, l, item, depth, out);
+                }
+                upstream = None;
+            }
+            ast::Command::Case(k) => {
+                for l in k.clauses.iter().flat_map(|c| &c.body) {
+                    walk_and_or(source, l, item, depth, out);
+                }
+                upstream = None;
+            }
         }
     }
 }

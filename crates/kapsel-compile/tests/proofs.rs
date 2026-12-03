@@ -312,6 +312,8 @@ enum Ev {
     Call(u32),
     /// `expand-list` at static site k.
     Expand(u32),
+    /// `case-match` at static site k.
+    Match(u32),
     SetStatus(T),
     ScopePush,
     ScopePop,
@@ -332,6 +334,11 @@ fn call_var(k: u32, iter: u32) -> T {
 }
 fn count_var(k: u32, iter: u32) -> T {
     v32(&format!("n{k}_{iter}"))
+}
+/// The result of the `iter`-th run of the `case-match` at site k: 0 is no
+/// match, anything else a match.
+fn match_var(k: u32, iter: u32) -> T {
+    v32(&format!("m{k}_{iter}"))
 }
 
 // ---- implementation side: symbolic execution of the emitted wasm --------------
@@ -379,6 +386,7 @@ fn decode_run(module: &[u8]) -> Vec<Op> {
                         "scope-push" => "scope-push",
                         "scope-pop" => "scope-pop",
                         "site" => "site",
+                        "case-match" => "case-match",
                         other => panic!("unknown import {other}"),
                     };
                     imports.push(name);
@@ -455,7 +463,7 @@ fn exec_wasm(ops: &[Op]) -> Vec<Run> {
                     end_of[o] = i;
                 }
             }
-            Op::Host("call") | Op::Host("expand-list") => {
+            Op::Host("call") | Op::Host("expand-list") | Op::Host("case-match") => {
                 site_of[i] = sites;
                 sites += 1;
             }
@@ -594,7 +602,7 @@ fn exec_wasm(ops: &[Op]) -> Vec<Run> {
                 }
                 Op::Host(name) => match name {
                     "pipe" => s.stack.push(v32("pipe_handle")),
-                    "call" | "expand-list" => {
+                    "call" | "expand-list" | "case-match" => {
                         let k = site_of[s.ip];
                         let it = s.iters.entry(k).or_insert(0);
                         if *it >= BOUND {
@@ -611,6 +619,10 @@ fn exec_wasm(ops: &[Op]) -> Vec<Run> {
                             s.stack.truncate(s.stack.len() - 8);
                             s.trace.push(Ev::Call(k));
                             s.stack.push(call_var(k, i));
+                        } else if name == "case-match" {
+                            s.stack.truncate(s.stack.len() - 4);
+                            s.trace.push(Ev::Match(k));
+                            s.stack.push(match_var(k, i));
                         } else {
                             let T::C(ret, _) = pop(&mut s) else {
                                 panic!("symbolic retptr")
@@ -717,6 +729,16 @@ fn number_sites(plan: &Plan) -> BTreeMap<usize, u32> {
                     }
                     if let Some(e) = else_body {
                         list(e, m);
+                    }
+                }
+                PStage::Brace { body } => list(body, m),
+                PStage::Case { word, clauses } => {
+                    captures_of(word, m);
+                    for c in clauses {
+                        c.patterns.iter().for_each(|w| captures_of(w, m));
+                        let k = m.len() as u32;
+                        m.insert(c as *const _ as usize, k);
+                        list(&c.body, m);
                     }
                 }
             }
@@ -1010,6 +1032,19 @@ impl Spec<'_> {
                 branches,
                 else_body,
             } => self.if_spec(s, branches, else_body.as_deref()),
+            // POSIX 2.9.4.1: the list runs in the current environment.
+            PStage::Brace { body } => self.list(s, body),
+            PStage::Case { word, clauses } => {
+                let mut out = Vec::new();
+                for c in self.captures(s, &[word]) {
+                    if !c.live() {
+                        out.push(c);
+                        continue;
+                    }
+                    out.extend(self.case_spec(c, clauses));
+                }
+                out
+            }
         }
     }
 
@@ -1045,6 +1080,38 @@ impl Spec<'_> {
             if let Some(n) = no {
                 out.extend(self.if_spec(n, rest, else_body));
             }
+        }
+        out
+    }
+
+    /// POSIX 2.9.4.3: each clause's patterns are tested in order (the host's
+    /// `case-match`, an input here); the first clause that matches runs its
+    /// body. With no match, or an empty body, the status is 0.
+    fn case_spec(&self, s: SState, clauses: &[kapsel_plan::PCaseClause]) -> Vec<SState> {
+        let Some((c, rest)) = clauses.split_first() else {
+            let mut s = s;
+            s.status = c32(0);
+            return vec![s];
+        };
+        let mut s = s;
+        let k = self.sites[&(c as *const _ as usize)];
+        let Some(i) = Self::next_iter(&mut s, k) else {
+            return vec![s];
+        };
+        s.trace.push(Ev::Match(k));
+        let m = match_var(k, i);
+        let mut out = Vec::new();
+        let (yes, no) = Self::split(s, not(eq(m, c32(0))));
+        if let Some(mut y) = yes {
+            if c.body.is_empty() {
+                y.status = c32(0);
+                out.push(y);
+            } else {
+                out.extend(self.list(y, &c.body));
+            }
+        }
+        if let Some(n) = no {
+            out.extend(self.case_spec(n, rest));
         }
         out
     }
@@ -1215,6 +1282,8 @@ const PROVEN: &[(&str, &str)] = &[
     ("KC-R21", "exit"),
     ("KC-R23", "assign_redirect"),
     ("KC-R24", "if"),
+    ("KC-R25", "brace"),
+    ("KC-R26", "case"),
 ];
 
 /// Rules with no status arithmetic: they lay out argument data only.

@@ -1,0 +1,327 @@
+{
+  "body": [
+    {
+      "first": {
+        "negated": false,
+        "stages": [
+          {
+            "body": [
+              {
+                "first": {
+                  "negated": false,
+                  "stages": [
+                    {
+                      "argv": [
+                        {
+                          "parts": [
+                            {
+                              "kind": "lit",
+                              "quoted": false,
+                              "text": "test"
+                            }
+                          ]
+                        },
+                        {
+                          "parts": [
+                            {
+                              "kind": "lit",
+                              "quoted": false,
+                              "text": "-f"
+                            }
+                          ]
+                        },
+                        {
+                          "parts": [
+                            {
+                              "kind": "lit",
+                              "quoted": false,
+                              "text": "a"
+                            }
+                          ]
+                        }
+                      ],
+                      "assignments": [],
+                      "kind": "call",
+                      "redirects": [],
+                      "span": {
+                        "end": 11,
+                        "start": 2
+                      },
+                      "tool": {
+                        "kind": "builtin",
+                        "name": "test"
+                      }
+                    }
+                  ]
+                },
+                "rest": []
+              },
+              {
+                "first": {
+                  "negated": false,
+                  "stages": [
+                    {
+                      "argv": [
+                        {
+                          "parts": [
+                            {
+                              "kind": "lit",
+                              "quoted": false,
+                              "text": "echo"
+                            }
+                          ]
+                        },
+                        {
+                          "parts": [
+                            {
+                              "kind": "lit",
+                              "quoted": false,
+                              "text": "one"
+                            }
+                          ]
+                        }
+                      ],
+                      "assignments": [],
+                      "kind": "call",
+                      "redirects": [],
+                      "span": {
+                        "end": 21,
+                        "start": 13
+                      },
+                      "tool": {
+                        "kind": "builtin",
+                        "name": "echo"
+                      }
+                    }
+                  ]
+                },
+                "rest": []
+              }
+            ],
+            "kind": "brace"
+          }
+        ]
+      },
+      "rest": [
+        [
+          "or",
+          {
+            "negated": false,
+            "stages": [
+              {
+                "argv": [
+                  {
+                    "parts": [
+                      {
+                        "kind": "lit",
+                        "quoted": false,
+                        "text": "echo"
+                      }
+                    ]
+                  },
+                  {
+                    "parts": [
+                      {
+                        "kind": "lit",
+                        "quoted": false,
+                        "text": "two"
+                      }
+                    ]
+                  }
+                ],
+                "assignments": [],
+                "kind": "call",
+                "redirects": [],
+                "span": {
+                  "end": 36,
+                  "start": 28
+                },
+                "tool": {
+                  "kind": "builtin",
+                  "name": "echo"
+                }
+              }
+            ]
+          }
+        ]
+      ]
+    },
+    {
+      "first": {
+        "negated": false,
+        "stages": [
+          {
+            "body": [
+              {
+                "first": {
+                  "negated": false,
+                  "stages": [
+                    {
+                      "argv": [
+                        {
+                          "parts": [
+                            {
+                              "kind": "lit",
+                              "quoted": false,
+                              "text": "echo"
+                            }
+                          ]
+                        },
+                        {
+                          "parts": [
+                            {
+                              "kind": "lit",
+                              "quoted": false,
+                              "text": "x"
+                            }
+                          ]
+                        }
+                      ],
+                      "assignments": [],
+                      "kind": "call",
+                      "redirects": [],
+                      "span": {
+                        "end": 46,
+                        "start": 40
+                      },
+                      "tool": {
+                        "kind": "builtin",
+                        "name": "echo"
+                      }
+                    }
+                  ]
+                },
+                "rest": []
+              },
+              {
+                "first": {
+                  "negated": false,
+                  "stages": [
+                    {
+                      "argv": [
+                        {
+                          "parts": [
+                            {
+                              "kind": "lit",
+                              "quoted": false,
+                              "text": "exit"
+                            }
+                          ]
+                        },
+                        {
+                          "parts": [
+                            {
+                              "kind": "lit",
+                              "quoted": false,
+                              "text": "4"
+                            }
+                          ]
+                        }
+                      ],
+                      "assignments": [],
+                      "kind": "call",
+                      "redirects": [],
+                      "span": {
+                        "end": 54,
+                        "start": 48
+                      },
+                      "tool": {
+                        "kind": "builtin",
+                        "name": "exit"
+                      }
+                    }
+                  ]
+                },
+                "rest": []
+              }
+            ],
+            "kind": "brace"
+          },
+          {
+            "argv": [
+              {
+                "parts": [
+                  {
+                    "kind": "lit",
+                    "quoted": false,
+                    "text": "cat"
+                  }
+                ]
+              }
+            ],
+            "assignments": [],
+            "kind": "call",
+            "redirects": [],
+            "span": {
+              "end": 63,
+              "start": 60
+            },
+            "tool": {
+              "kind": "builtin",
+              "name": "cat"
+            }
+          }
+        ]
+      },
+      "rest": []
+    }
+  ],
+  "diagnostics": {
+    "diagnostics": [
+      {
+        "end": {
+          "col": 37,
+          "line": 1
+        },
+        "excerpt": "|| echo two",
+        "help": "stop the line on failure: `cmd || exit 1`, or drop the `|| echo` and let the command fail; keep `|| echo` only when the message is the whole report",
+        "level": "warning",
+        "message": "`|| echo ...` as the last step prints a note when the command fails and then succeeds, so the failure no longer changes the exit status",
+        "notes": [
+          "`|| echo` was how two CI steps in kapsel#143 passed while the build or signature check had failed"
+        ],
+        "related": [],
+        "rule": "KS-R011",
+        "severity": "warn",
+        "span": {
+          "end": 36,
+          "start": 25
+        },
+        "start": {
+          "col": 26,
+          "line": 1
+        }
+      }
+    ],
+    "errors": 0,
+    "file": "-c",
+    "schema": "kapsel.diag.v0",
+    "warnings": 1
+  },
+  "grants": {
+    "dynamic": false,
+    "native": [],
+    "read": [
+      "a"
+    ],
+    "write": []
+  },
+  "schema": "kapsel.plan.v0",
+  "source_sha256": "d9ed9af454fa472093b922adff58abc4cf0f1a857a588896248ac0d745cfc962",
+  "warnings": [
+    {
+      "excerpt": "|| echo two",
+      "help": "stop the line on failure: `cmd || exit 1`, or drop the `|| echo` and let the command fail; keep `|| echo` only when the message is the whole report",
+      "message": "`|| echo ...` as the last step prints a note when the command fails and then succeeds, so the failure no longer changes the exit status",
+      "notes": [
+        "`|| echo` was how two CI steps in kapsel#143 passed while the build or signature check had failed"
+      ],
+      "rule": "KS-R011",
+      "severity": "warn",
+      "span": {
+        "end": 36,
+        "start": 25
+      }
+    }
+  ]
+}

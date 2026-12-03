@@ -148,6 +148,15 @@ impl Lower {
                 FOR_LOOP => commands.push(Command::For(self.for_loop(&c))),
                 WHILE_LOOP => commands.push(Command::While(self.while_loop(&c))),
                 IF_CMD => commands.push(Command::If(self.if_cmd(&c))),
+                CASE_CMD => commands.push(Command::Case(self.case_cmd(&c))),
+                BRACE_GROUP => commands.push(Command::Brace(BraceGroup {
+                    body: c
+                        .children()
+                        .find(|n| n.kind() == LIST)
+                        .map(|n| self.and_ors(&n))
+                        .unwrap_or_default(),
+                    span: span_of(&c),
+                })),
                 _ => self.bug(&c, "unexpected node in pipeline"),
             }
         }
@@ -225,6 +234,40 @@ impl Lower {
             var,
             items,
             body,
+            span: span_of(node),
+        }
+    }
+
+    fn case_cmd(&mut self, node: &SyntaxNode) -> CaseCmd {
+        let word = match node.children().find(|c| c.kind() == WORD) {
+            Some(w) => self.word(&w),
+            None => {
+                self.bug(node, "`case` without a word");
+                Word {
+                    parts: Vec::new(),
+                    span: span_of(node),
+                }
+            }
+        };
+        let clauses = node
+            .children()
+            .filter(|c| c.kind() == CASE_CLAUSE)
+            .map(|cl| CaseClause {
+                patterns: cl
+                    .children()
+                    .filter(|c| c.kind() == WORD)
+                    .map(|c| self.word(&c))
+                    .collect(),
+                body: match cl.children().find(|c| c.kind() == LIST) {
+                    Some(l) => self.and_ors(&l),
+                    None => Vec::new(),
+                },
+                span: span_of(&cl),
+            })
+            .collect();
+        CaseCmd {
+            word,
+            clauses,
             span: span_of(node),
         }
     }

@@ -6,8 +6,8 @@
 //! of its source, so a refusal can quote exactly what it refuses.
 //!
 //! The subset: pipes, redirection, `&&` and `||`, `;` and newlines, quoting,
-//! parameters, globs, heredocs, `$(...)`, `for`/`while`/`until` loops and
-//! `if`/`elif`/`else`.
+//! parameters, globs, heredocs, `$(...)`, `for`/`while`/`until` loops,
+//! `if`/`elif`/`else`, `{ }` groups and `case`.
 //! Anything else is a [`ParseError`] naming the construct; it never reaches
 //! execution.
 
@@ -67,6 +67,11 @@ pub enum Command {
     While(WhileLoop),
     /// `if ... then ... [elif ... then ...] [else ...] fi`.
     If(IfCmd),
+    /// `{ list; }`: the list in the current shell; its status is the last
+    /// command's.
+    Brace(BraceGroup),
+    /// `case word in pattern|pattern) list ;; ... esac`.
+    Case(CaseCmd),
 }
 
 /// `NAME=value ... word ... redirect ...`. `words` may be empty when the
@@ -220,11 +225,36 @@ impl IfCmd {
     }
 }
 
+/// `{ list; }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BraceGroup {
+    pub body: Vec<AndOrList>,
+    pub span: Span,
+}
+
+/// `case word in ... esac`: the first clause with a pattern that matches the
+/// expanded word runs its body. With no match, or an empty body, the status
+/// is 0.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseCmd {
+    pub word: Word,
+    pub clauses: Vec<CaseClause>,
+    pub span: Span,
+}
+
+/// `pattern|pattern) list ;;`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaseClause {
+    pub patterns: Vec<Word>,
+    pub body: Vec<AndOrList>,
+    pub span: Span,
+}
+
 /// A construct outside the subset, or malformed input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParseError {
     /// Stable short name of the construct, e.g. `"subshell"`, `"backquote"`,
-    /// `"function-definition"`, `"case"`, `"param-operator"`,
+    /// `"function-definition"`, `"param-operator"`,
     /// `"background"`, or `"syntax"` for malformed input.
     pub construct: String,
     pub message: String,

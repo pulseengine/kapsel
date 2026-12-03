@@ -299,6 +299,31 @@ impl Shell {
         })
     }
 
+    /// One `case` clause test (POSIX 2.9.4.3): the subject and each pattern
+    /// are expanded without field splitting or pathname expansion. In a
+    /// pattern, glob parts and unquoted parameter and capture values are
+    /// pattern characters; quoted text and literals match themselves.
+    pub fn case_match(&self, subject: &WWord, patterns: &[WWord]) -> R<bool> {
+        let s: Vec<char> = self.expand_nosplit(subject)?.chars().collect();
+        for p in patterns {
+            let mut pat: Vec<(char, bool)> = Vec::new();
+            for part in p {
+                match part {
+                    WPart::Lit(t, _) => pat.extend(t.chars().map(|c| (c, false))),
+                    WPart::Glob(g) => pat.extend(g.chars().map(|c| (c, true))),
+                    other => {
+                        let (val, quoted) = self.part_value(other)?.unwrap();
+                        pat.extend(val.chars().map(|c| (c, !quoted)));
+                    }
+                }
+            }
+            if fnmatch(&pat, &s) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Concatenates the parts; no field splitting, no globbing.
     pub fn expand_nosplit(&self, w: &WWord) -> R<String> {
         let mut out = String::new();

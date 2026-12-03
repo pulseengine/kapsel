@@ -1054,6 +1054,9 @@ impl A<'_> {
                 ast::Command::For(f) => some_item(f) && a.list_exits(&f.body, prev) == Some(false),
                 // Only the first condition certainly runs.
                 ast::Command::If(i) => a.list_exits(&i.branches[0].condition, prev) == Some(false),
+                ast::Command::Brace(g) => a.list_exits(&g.body, prev) == Some(false),
+                // No branch certainly runs: with no match the status is 0.
+                ast::Command::Case(_) => false,
             })
         })
         .bool()
@@ -1076,6 +1079,10 @@ impl A<'_> {
                 ast::Command::If(i) => a
                     .list_exits_zero(&i.branches[0].condition, prev)
                     .map(|why| format!("the `if` condition exits with status 0 ({why})")),
+                ast::Command::Brace(g) => a
+                    .list_exits_zero(&g.body, prev)
+                    .map(|why| format!("the `{{ }}` group exits with status 0 ({why})")),
+                ast::Command::Case(_) => None,
             })
         })
         .why()
@@ -1151,6 +1158,8 @@ impl A<'_> {
                         || (a.never_runs(c).is_none() && a.list_may_exit(&w.body))
                 }
                 ast::Command::If(i) => i.lists().into_iter().any(|l| a.list_may_exit(l)),
+                ast::Command::Brace(g) => a.list_may_exit(&g.body),
+                ast::Command::Case(k) => k.clauses.iter().any(|c| a.list_may_exit(&c.body)),
             })
         })
         .bool()
@@ -1188,6 +1197,12 @@ impl A<'_> {
                         .as_ref()
                         .is_some_and(|e| a.list_may_exit_nonzero(e, Prev::Fails))
                 }
+                ast::Command::Brace(g) => a.list_may_exit_nonzero(&g.body, prev),
+                // A word with `$(...)` sets `$?` before a branch runs.
+                ast::Command::Case(k) => k
+                    .clauses
+                    .iter()
+                    .any(|c| a.list_may_exit_nonzero(&c.body, Prev::Unknown)),
             })
         })
         .bool()
@@ -1300,6 +1315,30 @@ impl A<'_> {
                     whys.join("; ")
                 ))
             }
+            ast::Command::Brace(g) => self
+                .list_zero_from(&g.body, prev)
+                .map(|why| format!("the `{{ }}` group ends with status 0 ({why})")),
+            // With no match, or an empty branch, the status is 0; otherwise
+            // the branch's last command's.
+            ast::Command::Case(k) => {
+                let mut whys = Vec::new();
+                for c in &k.clauses {
+                    if c.body.is_empty() {
+                        continue;
+                    }
+                    whys.push(self.list_zero_from(&c.body, Prev::Unknown)?);
+                }
+                Some(if whys.is_empty() {
+                    "every branch of the `case` is empty, and with no match its status is 0 too"
+                        .to_string()
+                } else {
+                    format!(
+                        "every branch of the `case` ends with status 0 ({}), and with no match \
+                         its status is 0 too",
+                        whys.join("; ")
+                    )
+                })
+            }
         }
     }
 
@@ -1380,6 +1419,9 @@ impl A<'_> {
                         "the `for` loop runs its body, which always ends with a failure ({why})"
                     )
                 }),
+            ast::Command::Brace(g) => self
+                .list_fails_from(&g.body, prev)
+                .map(|why| format!("the `{{ }}` group always ends with a failure ({why})")),
             _ => None,
         }
     }

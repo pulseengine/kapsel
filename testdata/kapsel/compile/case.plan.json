@@ -1,0 +1,337 @@
+{
+  "body": [
+    {
+      "first": {
+        "negated": false,
+        "stages": [
+          {
+            "clauses": [
+              {
+                "body": [
+                  {
+                    "first": {
+                      "negated": false,
+                      "stages": [
+                        {
+                          "argv": [
+                            {
+                              "parts": [
+                                {
+                                  "kind": "lit",
+                                  "quoted": false,
+                                  "text": "echo"
+                                }
+                              ]
+                            },
+                            {
+                              "parts": [
+                                {
+                                  "kind": "lit",
+                                  "quoted": false,
+                                  "text": "ab"
+                                }
+                              ]
+                            }
+                          ],
+                          "assignments": [],
+                          "kind": "call",
+                          "redirects": [],
+                          "span": {
+                            "end": 32,
+                            "start": 25
+                          },
+                          "tool": {
+                            "kind": "builtin",
+                            "name": "echo"
+                          }
+                        }
+                      ]
+                    },
+                    "rest": []
+                  }
+                ],
+                "patterns": [
+                  {
+                    "parts": [
+                      {
+                        "kind": "lit",
+                        "quoted": false,
+                        "text": "a"
+                      }
+                    ]
+                  },
+                  {
+                    "parts": [
+                      {
+                        "kind": "lit",
+                        "quoted": false,
+                        "text": "b"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "body": [],
+                "patterns": [
+                  {
+                    "parts": [
+                      {
+                        "kind": "lit",
+                        "quoted": false,
+                        "text": "c"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "body": [
+                  {
+                    "first": {
+                      "negated": false,
+                      "stages": [
+                        {
+                          "argv": [
+                            {
+                              "parts": [
+                                {
+                                  "kind": "lit",
+                                  "quoted": false,
+                                  "text": "echo"
+                                }
+                              ]
+                            },
+                            {
+                              "parts": [
+                                {
+                                  "kind": "lit",
+                                  "quoted": false,
+                                  "text": "other"
+                                }
+                              ]
+                            }
+                          ],
+                          "assignments": [],
+                          "kind": "call",
+                          "redirects": [],
+                          "span": {
+                            "end": 55,
+                            "start": 45
+                          },
+                          "tool": {
+                            "kind": "builtin",
+                            "name": "echo"
+                          }
+                        }
+                      ]
+                    },
+                    "rest": []
+                  },
+                  {
+                    "first": {
+                      "negated": false,
+                      "stages": [
+                        {
+                          "argv": [
+                            {
+                              "parts": [
+                                {
+                                  "kind": "lit",
+                                  "quoted": false,
+                                  "text": "exit"
+                                }
+                              ]
+                            },
+                            {
+                              "parts": [
+                                {
+                                  "kind": "lit",
+                                  "quoted": false,
+                                  "text": "2"
+                                }
+                              ]
+                            }
+                          ],
+                          "assignments": [],
+                          "kind": "call",
+                          "redirects": [],
+                          "span": {
+                            "end": 63,
+                            "start": 57
+                          },
+                          "tool": {
+                            "kind": "builtin",
+                            "name": "exit"
+                          }
+                        }
+                      ]
+                    },
+                    "rest": []
+                  }
+                ],
+                "patterns": [
+                  {
+                    "parts": [
+                      {
+                        "kind": "glob",
+                        "pattern": "*"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "kind": "case",
+            "word": {
+              "parts": [
+                {
+                  "body": [
+                    {
+                      "first": {
+                        "negated": false,
+                        "stages": [
+                          {
+                            "argv": [
+                              {
+                                "parts": [
+                                  {
+                                    "kind": "lit",
+                                    "quoted": false,
+                                    "text": "echo"
+                                  }
+                                ]
+                              },
+                              {
+                                "parts": [
+                                  {
+                                    "kind": "lit",
+                                    "quoted": false,
+                                    "text": "a"
+                                  }
+                                ]
+                              }
+                            ],
+                            "assignments": [],
+                            "kind": "call",
+                            "redirects": [],
+                            "span": {
+                              "end": 14,
+                              "start": 8
+                            },
+                            "tool": {
+                              "kind": "builtin",
+                              "name": "echo"
+                            }
+                          }
+                        ]
+                      },
+                      "rest": []
+                    }
+                  ],
+                  "kind": "capture",
+                  "quoted": true
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "rest": []
+    },
+    {
+      "first": {
+        "negated": false,
+        "stages": [
+          {
+            "clauses": [
+              {
+                "body": [
+                  {
+                    "first": {
+                      "negated": false,
+                      "stages": [
+                        {
+                          "argv": [
+                            {
+                              "parts": [
+                                {
+                                  "kind": "lit",
+                                  "quoted": false,
+                                  "text": "echo"
+                                }
+                              ]
+                            },
+                            {
+                              "parts": [
+                                {
+                                  "kind": "lit",
+                                  "quoted": false,
+                                  "text": "y"
+                                }
+                              ]
+                            }
+                          ],
+                          "assignments": [],
+                          "kind": "call",
+                          "redirects": [],
+                          "span": {
+                            "end": 92,
+                            "start": 86
+                          },
+                          "tool": {
+                            "kind": "builtin",
+                            "name": "echo"
+                          }
+                        }
+                      ]
+                    },
+                    "rest": []
+                  }
+                ],
+                "patterns": [
+                  {
+                    "parts": [
+                      {
+                        "kind": "lit",
+                        "quoted": false,
+                        "text": "y"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "kind": "case",
+            "word": {
+              "parts": [
+                {
+                  "kind": "lit",
+                  "quoted": false,
+                  "text": "x"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "rest": []
+    }
+  ],
+  "diagnostics": {
+    "diagnostics": [],
+    "errors": 0,
+    "file": "-c",
+    "schema": "kapsel.diag.v0",
+    "warnings": 0
+  },
+  "grants": {
+    "dynamic": false,
+    "native": [],
+    "read": [],
+    "write": []
+  },
+  "schema": "kapsel.plan.v0",
+  "source_sha256": "5f518dabb8ac7260fe410ee45a566ddfc13a94178e9f6a6041979bf8c50f98bb",
+  "warnings": []
+}

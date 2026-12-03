@@ -52,7 +52,7 @@ const CASES: &[(&str, Severity, &str, &str)] = &[
     (
         "KS-R000",
         Severity::Refuse,
-        "case x in a) echo hi;; esac",
+        "echo $((1 + 2))",
         "true && echo hi",
     ),
     (
@@ -233,6 +233,108 @@ fn every_rule_fires_inside_every_part_of_an_if() {
                 findings(&out)
             );
         }
+    }
+}
+
+/// REQ-KS-027: a rule keeps firing when its planted case sits inside a
+/// `{ }` group (alone, after another command, on the right of `&&`, nested),
+/// and the control stays clean there.
+#[test]
+fn every_rule_fires_inside_a_brace_group() {
+    const WRAPS: &[(&str, &str)] = &[
+        ("alone", "{ {}; }"),
+        ("second", "{ echo a; {}; }"),
+        ("after &&", "test -f a && { {}; }"),
+        ("nested", "{ { {}; }; }"),
+    ];
+    for (rule, sev, planted, control) in CASES {
+        if *rule == "KS-R000" {
+            continue;
+        }
+        for (part, wrap) in WRAPS {
+            let p = wrap.replacen("{}", planted, 1);
+            assert!(
+                has(&p, rule, *sev),
+                "{rule} planted in a `{{ }}` group ({part}): {p:?} gave {:?}",
+                rules(&p)
+            );
+            let c = wrap.replacen("{}", control, 1);
+            let out = run(&c);
+            assert!(
+                findings(&out).iter().all(|f| f.rule != *rule),
+                "{rule} control in a `{{ }}` group ({part}): {c:?} gave {:?}",
+                findings(&out)
+            );
+        }
+    }
+}
+
+/// REQ-KS-027: a rule keeps firing when its planted case sits in any branch
+/// of a `case` (the first, a later one, the `*` default), and the control
+/// stays clean there.
+#[test]
+fn every_rule_fires_inside_every_branch_of_a_case() {
+    const WRAPS: &[(&str, &str)] = &[
+        ("first", "case $x in a) {} ;; esac"),
+        ("later", "case $x in a) echo a ;; b|c) {} ;; esac"),
+        ("default", "case $x in a) echo a ;; *) {} ;; esac"),
+        ("last, no ;;", "case $x in a) echo a ;; *) {}\nesac"),
+    ];
+    for (rule, sev, planted, control) in CASES {
+        if *rule == "KS-R000" {
+            continue;
+        }
+        for (part, wrap) in WRAPS {
+            let p = wrap.replacen("{}", planted, 1);
+            assert!(
+                has(&p, rule, *sev),
+                "{rule} planted in a `case` branch ({part}): {p:?} gave {:?}",
+                rules(&p)
+            );
+            let c = wrap.replacen("{}", control, 1);
+            let out = run(&c);
+            assert!(
+                findings(&out).iter().all(|f| f.rule != *rule),
+                "{rule} control in a `case` branch ({part}): {c:?} gave {:?}",
+                findings(&out)
+            );
+        }
+    }
+}
+
+/// The status analysis sees through `case`: `|| case ...` whose every branch
+/// ends with 0 cannot fail (no match is 0 too), and one with a branch that
+/// can fail can.
+#[test]
+fn r001_judges_a_case_on_the_right_of_or() {
+    for (src, refused) in [
+        ("cat a || case $x in a) true ;; esac", true),
+        ("cat a || case $x in a) ;; b) : ;; esac", true),
+        ("cat a || case $x in a) true ;; *) cat b ;; esac", false),
+        ("cat a || case $x in a) echo a; exit 1 ;; esac", false),
+        ("cat a || case $x in a) cat b ;; esac", false),
+    ] {
+        let out = run(src);
+        let hit = findings(&out).iter().any(|f| f.rule == "KS-R001");
+        assert_eq!(hit, refused, "{src:?}: {:?}", findings(&out));
+    }
+}
+
+/// The status analysis sees through `{ }`: `|| { ...; }` whose last command
+/// always gives 0 cannot fail (KS-R001); one whose last command can fail can.
+#[test]
+fn r001_judges_a_brace_group_on_the_right_of_or() {
+    for (src, refused) in [
+        ("cat a || { echo failed; true; }", true),
+        ("cat a || { cat b; :; }", true),
+        ("cat a || { true; cat b; }", false),
+        ("cat a || { echo failed; exit 1; }", false),
+        ("cat a || { exit 0; }", true),
+        ("cat a || { { true; }; }", true),
+    ] {
+        let out = run(src);
+        let hit = findings(&out).iter().any(|f| f.rule == "KS-R001");
+        assert_eq!(hit, refused, "{src:?}: {:?}", findings(&out));
     }
 }
 
@@ -666,8 +768,9 @@ fn r016_does_not_name_stdin() {
 
 #[test]
 fn the_help_example_check_can_fail() {
-    // The pre-review KS-R011 help: a brace group, refused with KS-R000.
-    let src = "cmd || { echo 'cmd failed' >&2; exit 1; }";
+    // A help example with arithmetic, refused with KS-R000. (The pre-review
+    // KS-R011 help used a brace group, which v0.4 accepts.)
+    let src = "cmd || exit $((1 + 2))";
     assert!(
         rules(src).contains(&"KS-R000".to_string()),
         "{:?}",

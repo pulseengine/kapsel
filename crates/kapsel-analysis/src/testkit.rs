@@ -195,6 +195,8 @@ impl P<'_> {
             Command::For(f) => f.span.end,
             Command::While(w) => w.span.end,
             Command::If(i) => i.span.end,
+            Command::Brace(g) => g.span.end,
+            Command::Case(k) => k.span.end,
         };
         Pipeline {
             negated,

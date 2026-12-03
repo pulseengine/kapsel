@@ -485,6 +485,8 @@ pub fn rm_danger(w: &PWord) -> Option<String> {
         .parts
         .iter()
         .find(|p| !matches!(p, PPart::Lit { text, .. } if text.is_empty()));
+    // Exhaustive on purpose (no `_` arm): a new kind of part must decide
+    // here whether a path that starts with it can be refused.
     match first {
         Some(PPart::Var { name, .. }) => {
             return Some(format!(
@@ -496,7 +498,20 @@ pub fn rm_danger(w: &PWord) -> Option<String> {
                 "begins with a command substitution, whose output may be empty".to_string(),
             );
         }
-        _ => {}
+        // Every operator form, `${x:?}` included: a default can be empty
+        // or another variable, and kapsel does not reason about which
+        // operators stop the script before the path is used.
+        Some(PPart::Param { name, op, .. }) => {
+            let shown = if *op == kapsel_plan::ParamOp::Length {
+                format!("#{name}")
+            } else {
+                format!("{name}{}", op.text())
+            };
+            return Some(format!(
+                "begins with `${{{shown}...}}`, a parameter expansion that may be empty or unexpected"
+            ));
+        }
+        Some(PPart::Lit { .. } | PPart::Glob { .. }) | None => {}
     }
     if w.parts
         .iter()

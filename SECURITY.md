@@ -5,13 +5,13 @@
 Each release publishes `file_ops_component.wasm` and
 `file_ops_component_aot.wasm` as GitHub release assets with sha256 files, and
 as OCI artifacts at `ghcr.io/pulseengine/kapsel:<tag>` and `:<tag>-aot`. The
-pre-rename path `ghcr.io/pulseengine/bazel-file-ops-component` receives the
-same artifacts through v0.3.x.
+pre-rename path `ghcr.io/pulseengine/bazel-file-ops-component` is no longer
+published (#152).
 
 - **OCI signing (Cosign)**: Sigstore keyless signing with GitHub OIDC, plus a
-  SLSA provenance attestation, for every published reference on both paths.
-  The release job verifies both before it uploads the assets and fails if
-  either is missing (`.github/workflows/release.yml`).
+  SLSA provenance attestation, for every published reference. The release job
+  verifies them before it uploads the assets and fails if one is missing
+  (`.github/workflows/release.yml`).
 - **Component signing (wasmsign2)**: not done. The component itself carries no
   embedded signature.
 

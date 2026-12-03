@@ -13,8 +13,6 @@ on:
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
-  # Pre-rename path, dual-published through v0.3.x
-  LEGACY_IMAGE_NAME: pulseengine/bazel-file-ops-component
 
 jobs:
   build-and-release:
@@ -173,34 +171,28 @@ jobs:
           TAG="$RELEASE_TAG"
         fi
 
-        # Primary path follows the repository (ghcr.io/pulseengine/kapsel).
-        # The pre-rename path is still published through v0.3.x so existing
-        # consumers keep receiving releases; its manifests carry an annotation
-        # that names the new path.
+        # The path follows the repository (ghcr.io/pulseengine/kapsel). The
+        # pre-rename path bazel-file-ops-component is no longer published
+        # (owner, 2026-12-03, #152).
         IMAGE_TAG="${REGISTRY}/${IMAGE_NAME}:${TAG}"
         IMAGE_LATEST="${REGISTRY}/${IMAGE_NAME}:latest"
         IMAGE_AOT_TAG="${REGISTRY}/${IMAGE_NAME}:${TAG}-aot"
         IMAGE_AOT_LATEST="${REGISTRY}/${IMAGE_NAME}:latest-aot"
-        MOVED="org.opencontainers.image.description=Moved to ${REGISTRY}/${IMAGE_NAME}; this path is published through v0.3.x only"
         MEDIA=application/vnd.wasm.component.layer.v1+wasm
 
         SIGN_REFS=""
         VERIFY_REFS=""
-        for NAME in "${IMAGE_NAME}" "${LEGACY_IMAGE_NAME}"; do
-          ANNOTATE=()
-          if [ "${NAME}" = "${LEGACY_IMAGE_NAME}" ]; then
-            ANNOTATE=(--annotation "${MOVED}")
-          fi
+        for NAME in "${IMAGE_NAME}"; do
           REF="${REGISTRY}/${NAME}"
 
           echo "Publishing regular WASM component to ${REF}:${TAG}"
-          oras push "${REF}:${TAG}" "${ANNOTATE[@]}" \
+          oras push "${REF}:${TAG}" \
             --artifact-type "${MEDIA}" \
             "file_ops_component.wasm:${MEDIA}"
           oras tag "${REF}:${TAG}" latest
 
           echo "Publishing AOT-embedded WASM component to ${REF}:${TAG}-aot"
-          oras push "${REF}:${TAG}-aot" "${ANNOTATE[@]}" \
+          oras push "${REF}:${TAG}-aot" \
             --artifact-type "${MEDIA}" \
             "file_ops_component_aot.wasm:${MEDIA}"
           oras tag "${REF}:${TAG}-aot" latest-aot
@@ -385,7 +377,6 @@ jobs:
         echo "- [Download WASM (AOT)](https://github.com/${{ github.repository }}/releases/tag/${TAG})" >> $GITHUB_STEP_SUMMARY
         echo "- [Pull OCI (Regular)](${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${TAG})" >> $GITHUB_STEP_SUMMARY
         echo "- [Pull OCI (AOT)](${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${TAG}-aot)" >> $GITHUB_STEP_SUMMARY
-        echo "- Pre-rename path, published through v0.3.x: ${REGISTRY}/${LEGACY_IMAGE_NAME}" >> $GITHUB_STEP_SUMMARY
 
   # PR checks run the macOS leg on macos-15-intel while the hosted arm64 pool
   # is short (owner, 2026-12-03). This job keeps one arm64 check, at release

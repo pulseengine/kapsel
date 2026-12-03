@@ -101,3 +101,20 @@ parser addition to watch the plan count rise.
 
 Reproduce with `kapsel-scan --rule run-blocks --repos-in <dir of repository checkouts> --json`.
 The snapshots are not committed.
+
+## The fork-guard rule
+
+`kapsel-scan --rule fork-guard` (the default rule) checks every job whose `runs-on` can
+select a self-hosted runner. Only the `runs-on` value is evaluated: a fork pull request
+must resolve it to a hosted label. A job-level `if:` that skips fork pull requests does
+not count as the guard, and such a job is reported `FAIL`; move the condition into
+`runs-on`, as the `help:` line after the summary shows. A repository with no
+self-hosted job exits 1 with "this check compared nothing".
+
+Install and run (needs rustc 1.100 or later; earlier compilers refuse the workspace's
+`rust-version`):
+
+```
+cargo install --locked --git https://github.com/pulseengine/kapsel --tag v0.3.0 kapsel-scan
+kapsel-scan --root . --rule fork-guard
+```

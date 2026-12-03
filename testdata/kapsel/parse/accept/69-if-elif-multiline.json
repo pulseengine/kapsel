@@ -1,0 +1,441 @@
+{
+  "items": [
+    {
+      "first": {
+        "negated": false,
+        "commands": [
+          {
+            "kind": "if",
+            "branches": [
+              {
+                "condition": [
+                  {
+                    "first": {
+                      "negated": false,
+                      "commands": [
+                        {
+                          "kind": "simple",
+                          "assignments": [],
+                          "words": [
+                            {
+                              "parts": [
+                                {
+                                  "kind": "literal",
+                                  "text": "test"
+                                }
+                              ],
+                              "span": {
+                                "start": 3,
+                                "end": 7
+                              }
+                            },
+                            {
+                              "parts": [
+                                {
+                                  "kind": "literal",
+                                  "text": "-f"
+                                }
+                              ],
+                              "span": {
+                                "start": 8,
+                                "end": 10
+                              }
+                            },
+                            {
+                              "parts": [
+                                {
+                                  "kind": "literal",
+                                  "text": "a"
+                                }
+                              ],
+                              "span": {
+                                "start": 11,
+                                "end": 12
+                              }
+                            }
+                          ],
+                          "redirects": [],
+                          "span": {
+                            "start": 3,
+                            "end": 12
+                          }
+                        }
+                      ],
+                      "span": {
+                        "start": 3,
+                        "end": 12
+                      }
+                    },
+                    "rest": [],
+                    "span": {
+                      "start": 3,
+                      "end": 12
+                    }
+                  }
+                ],
+                "body": [
+                  {
+                    "first": {
+                      "negated": false,
+                      "commands": [
+                        {
+                          "kind": "simple",
+                          "assignments": [],
+                          "words": [
+                            {
+                              "parts": [
+                                {
+                                  "kind": "literal",
+                                  "text": "echo"
+                                }
+                              ],
+                              "span": {
+                                "start": 19,
+                                "end": 23
+                              }
+                            },
+                            {
+                              "parts": [
+                                {
+                                  "kind": "literal",
+                                  "text": "a"
+                                }
+                              ],
+                              "span": {
+                                "start": 24,
+                                "end": 25
+                              }
+                            }
+                          ],
+                          "redirects": [],
+                          "span": {
+                            "start": 19,
+                            "end": 25
+                          }
+                        }
+                      ],
+                      "span": {
+                        "start": 19,
+                        "end": 25
+                      }
+                    },
+                    "rest": [],
+                    "span": {
+                      "start": 19,
+                      "end": 25
+                    }
+                  }
+                ]
+              },
+              {
+                "condition": [
+                  {
+                    "first": {
+                      "negated": false,
+                      "commands": [
+                        {
+                          "kind": "simple",
+                          "assignments": [],
+                          "words": [
+                            {
+                              "parts": [
+                                {
+                                  "kind": "literal",
+                                  "text": "test"
+                                }
+                              ],
+                              "span": {
+                                "start": 32,
+                                "end": 36
+                              }
+                            },
+                            {
+                              "parts": [
+                                {
+                                  "kind": "literal",
+                                  "text": "-f"
+                                }
+                              ],
+                              "span": {
+                                "start": 37,
+                                "end": 39
+                              }
+                            },
+                            {
+                              "parts": [
+                                {
+                                  "kind": "literal",
+                                  "text": "b"
+                                }
+                              ],
+                              "span": {
+                                "start": 40,
+                                "end": 41
+                              }
+                            }
+                          ],
+                          "redirects": [],
+                          "span": {
+                            "start": 32,
+                            "end": 41
+                          }
+                        }
+                      ],
+                      "span": {
+                        "start": 32,
+                        "end": 41
+                      }
+                    },
+                    "rest": [],
+                    "span": {
+                      "start": 32,
+                      "end": 41
+                    }
+                  }
+                ],
+                "body": [
+                  {
+                    "first": {
+                      "negated": false,
+                      "commands": [
+                        {
+                          "kind": "simple",
+                          "assignments": [],
+                          "words": [
+                            {
+                              "parts": [
+                                {
+                                  "kind": "literal",
+                                  "text": "echo"
+                                }
+                              ],
+                              "span": {
+                                "start": 48,
+                                "end": 52
+                              }
+                            },
+                            {
+                              "parts": [
+                                {
+                                  "kind": "literal",
+                                  "text": "b"
+                                }
+                              ],
+                              "span": {
+                                "start": 53,
+                                "end": 54
+                              }
+                            }
+                          ],
+                          "redirects": [],
+                          "span": {
+                            "start": 48,
+                            "end": 54
+                          }
+                        }
+                      ],
+                      "span": {
+                        "start": 48,
+                        "end": 54
+                      }
+                    },
+                    "rest": [],
+                    "span": {
+                      "start": 48,
+                      "end": 54
+                    }
+                  }
+                ]
+              }
+            ],
+            "span": {
+              "start": 0,
+              "end": 58
+            }
+          }
+        ],
+        "span": {
+          "start": 0,
+          "end": 58
+        }
+      },
+      "rest": [],
+      "span": {
+        "start": 0,
+        "end": 58
+      }
+    },
+    {
+      "first": {
+        "negated": false,
+        "commands": [
+          {
+            "kind": "if",
+            "branches": [
+              {
+                "condition": [
+                  {
+                    "first": {
+                      "negated": false,
+                      "commands": [
+                        {
+                          "kind": "simple",
+                          "assignments": [],
+                          "words": [
+                            {
+                              "parts": [
+                                {
+                                  "kind": "literal",
+                                  "text": "cat"
+                                }
+                              ],
+                              "span": {
+                                "start": 62,
+                                "end": 65
+                              }
+                            },
+                            {
+                              "parts": [
+                                {
+                                  "kind": "literal",
+                                  "text": "x"
+                                }
+                              ],
+                              "span": {
+                                "start": 66,
+                                "end": 67
+                              }
+                            }
+                          ],
+                          "redirects": [],
+                          "span": {
+                            "start": 62,
+                            "end": 67
+                          }
+                        }
+                      ],
+                      "span": {
+                        "start": 62,
+                        "end": 67
+                      }
+                    },
+                    "rest": [],
+                    "span": {
+                      "start": 62,
+                      "end": 67
+                    }
+                  }
+                ],
+                "body": [
+                  {
+                    "first": {
+                      "negated": false,
+                      "commands": [
+                        {
+                          "kind": "simple",
+                          "assignments": [],
+                          "words": [
+                            {
+                              "parts": [
+                                {
+                                  "kind": "literal",
+                                  "text": "echo"
+                                }
+                              ],
+                              "span": {
+                                "start": 75,
+                                "end": 79
+                              }
+                            },
+                            {
+                              "parts": [
+                                {
+                                  "kind": "literal",
+                                  "text": "y"
+                                }
+                              ],
+                              "span": {
+                                "start": 80,
+                                "end": 81
+                              }
+                            }
+                          ],
+                          "redirects": [],
+                          "span": {
+                            "start": 75,
+                            "end": 81
+                          }
+                        }
+                      ],
+                      "span": {
+                        "start": 75,
+                        "end": 81
+                      }
+                    },
+                    "rest": [],
+                    "span": {
+                      "start": 75,
+                      "end": 81
+                    }
+                  }
+                ]
+              }
+            ],
+            "span": {
+              "start": 59,
+              "end": 84
+            }
+          },
+          {
+            "kind": "simple",
+            "assignments": [],
+            "words": [
+              {
+                "parts": [
+                  {
+                    "kind": "literal",
+                    "text": "wc"
+                  }
+                ],
+                "span": {
+                  "start": 87,
+                  "end": 89
+                }
+              },
+              {
+                "parts": [
+                  {
+                    "kind": "literal",
+                    "text": "-l"
+                  }
+                ],
+                "span": {
+                  "start": 90,
+                  "end": 92
+                }
+              }
+            ],
+            "redirects": [],
+            "span": {
+              "start": 87,
+              "end": 92
+            }
+          }
+        ],
+        "span": {
+          "start": 59,
+          "end": 92
+        }
+      },
+      "rest": [],
+      "span": {
+        "start": 59,
+        "end": 92
+      }
+    }
+  ],
+  "span": {
+    "start": 0,
+    "end": 92
+  }
+}

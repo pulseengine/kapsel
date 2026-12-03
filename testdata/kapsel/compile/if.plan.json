@@ -1,0 +1,414 @@
+{
+  "schema": "kapsel.plan.v0",
+  "source_sha256": "",
+  "body": [
+    {
+      "first": {
+        "negated": false,
+        "stages": [
+          {
+            "branches": [
+              {
+                "body": [
+                  {
+                    "first": {
+                      "negated": false,
+                      "stages": [
+                        {
+                          "argv": [
+                            {
+                              "parts": [
+                                {
+                                  "kind": "lit",
+                                  "quoted": false,
+                                  "text": "echo"
+                                }
+                              ]
+                            },
+                            {
+                              "parts": [
+                                {
+                                  "kind": "lit",
+                                  "quoted": false,
+                                  "text": "one"
+                                }
+                              ]
+                            }
+                          ],
+                          "assignments": [],
+                          "kind": "call",
+                          "redirects": [],
+                          "span": {
+                            "end": 27,
+                            "start": 19
+                          },
+                          "tool": {
+                            "kind": "builtin",
+                            "name": "echo"
+                          }
+                        }
+                      ]
+                    },
+                    "rest": []
+                  }
+                ],
+                "condition": [
+                  {
+                    "first": {
+                      "negated": false,
+                      "stages": [
+                        {
+                          "argv": [
+                            {
+                              "parts": [
+                                {
+                                  "kind": "lit",
+                                  "quoted": false,
+                                  "text": "test"
+                                }
+                              ]
+                            },
+                            {
+                              "parts": [
+                                {
+                                  "kind": "lit",
+                                  "quoted": false,
+                                  "text": "-f"
+                                }
+                              ]
+                            },
+                            {
+                              "parts": [
+                                {
+                                  "kind": "lit",
+                                  "quoted": false,
+                                  "text": "a"
+                                }
+                              ]
+                            }
+                          ],
+                          "assignments": [],
+                          "kind": "call",
+                          "redirects": [],
+                          "span": {
+                            "end": 12,
+                            "start": 3
+                          },
+                          "tool": {
+                            "kind": "builtin",
+                            "name": "test"
+                          }
+                        }
+                      ]
+                    },
+                    "rest": []
+                  }
+                ]
+              },
+              {
+                "body": [
+                  {
+                    "first": {
+                      "negated": false,
+                      "stages": [
+                        {
+                          "argv": [
+                            {
+                              "parts": [
+                                {
+                                  "kind": "lit",
+                                  "quoted": false,
+                                  "text": "echo"
+                                }
+                              ]
+                            },
+                            {
+                              "parts": [
+                                {
+                                  "kind": "lit",
+                                  "quoted": false,
+                                  "text": "two"
+                                }
+                              ]
+                            }
+                          ],
+                          "assignments": [],
+                          "kind": "call",
+                          "redirects": [],
+                          "span": {
+                            "end": 58,
+                            "start": 50
+                          },
+                          "tool": {
+                            "kind": "builtin",
+                            "name": "echo"
+                          }
+                        }
+                      ]
+                    },
+                    "rest": []
+                  },
+                  {
+                    "first": {
+                      "negated": false,
+                      "stages": [
+                        {
+                          "argv": [
+                            {
+                              "parts": [
+                                {
+                                  "kind": "lit",
+                                  "quoted": false,
+                                  "text": "exit"
+                                }
+                              ]
+                            },
+                            {
+                              "parts": [
+                                {
+                                  "kind": "lit",
+                                  "quoted": false,
+                                  "text": "3"
+                                }
+                              ]
+                            }
+                          ],
+                          "assignments": [],
+                          "kind": "call",
+                          "redirects": [],
+                          "span": {
+                            "end": 66,
+                            "start": 60
+                          },
+                          "tool": {
+                            "kind": "builtin",
+                            "name": "exit"
+                          }
+                        }
+                      ]
+                    },
+                    "rest": []
+                  }
+                ],
+                "condition": [
+                  {
+                    "first": {
+                      "negated": false,
+                      "stages": [
+                        {
+                          "argv": [
+                            {
+                              "parts": [
+                                {
+                                  "kind": "lit",
+                                  "quoted": false,
+                                  "text": "test"
+                                }
+                              ]
+                            },
+                            {
+                              "parts": [
+                                {
+                                  "kind": "lit",
+                                  "quoted": false,
+                                  "text": "-f"
+                                }
+                              ]
+                            },
+                            {
+                              "parts": [
+                                {
+                                  "kind": "lit",
+                                  "quoted": false,
+                                  "text": "b"
+                                }
+                              ]
+                            }
+                          ],
+                          "assignments": [],
+                          "kind": "call",
+                          "redirects": [],
+                          "span": {
+                            "end": 43,
+                            "start": 34
+                          },
+                          "tool": {
+                            "kind": "builtin",
+                            "name": "test"
+                          }
+                        }
+                      ]
+                    },
+                    "rest": []
+                  }
+                ]
+              }
+            ],
+            "else_body": [
+              {
+                "first": {
+                  "negated": false,
+                  "stages": [
+                    {
+                      "argv": [
+                        {
+                          "parts": [
+                            {
+                              "kind": "lit",
+                              "quoted": false,
+                              "text": "echo"
+                            }
+                          ]
+                        },
+                        {
+                          "parts": [
+                            {
+                              "kind": "lit",
+                              "quoted": false,
+                              "text": "three"
+                            }
+                          ]
+                        }
+                      ],
+                      "assignments": [],
+                      "kind": "call",
+                      "redirects": [],
+                      "span": {
+                        "end": 83,
+                        "start": 73
+                      },
+                      "tool": {
+                        "kind": "builtin",
+                        "name": "echo"
+                      }
+                    }
+                  ]
+                },
+                "rest": []
+              }
+            ],
+            "kind": "if"
+          }
+        ]
+      },
+      "rest": []
+    },
+    {
+      "first": {
+        "negated": false,
+        "stages": [
+          {
+            "branches": [
+              {
+                "body": [
+                  {
+                    "first": {
+                      "negated": false,
+                      "stages": [
+                        {
+                          "argv": [
+                            {
+                              "parts": [
+                                {
+                                  "kind": "lit",
+                                  "quoted": false,
+                                  "text": "echo"
+                                }
+                              ]
+                            },
+                            {
+                              "parts": [
+                                {
+                                  "kind": "lit",
+                                  "quoted": false,
+                                  "text": "four"
+                                }
+                              ]
+                            }
+                          ],
+                          "assignments": [],
+                          "kind": "call",
+                          "redirects": [],
+                          "span": {
+                            "end": 117,
+                            "start": 108
+                          },
+                          "tool": {
+                            "kind": "builtin",
+                            "name": "echo"
+                          }
+                        }
+                      ]
+                    },
+                    "rest": []
+                  }
+                ],
+                "condition": [
+                  {
+                    "first": {
+                      "negated": false,
+                      "stages": [
+                        {
+                          "argv": [
+                            {
+                              "parts": [
+                                {
+                                  "kind": "lit",
+                                  "quoted": false,
+                                  "text": "test"
+                                }
+                              ]
+                            },
+                            {
+                              "parts": [
+                                {
+                                  "kind": "lit",
+                                  "quoted": false,
+                                  "text": "-f"
+                                }
+                              ]
+                            },
+                            {
+                              "parts": [
+                                {
+                                  "kind": "lit",
+                                  "quoted": false,
+                                  "text": "c"
+                                }
+                              ]
+                            }
+                          ],
+                          "assignments": [],
+                          "kind": "call",
+                          "redirects": [],
+                          "span": {
+                            "end": 101,
+                            "start": 92
+                          },
+                          "tool": {
+                            "kind": "builtin",
+                            "name": "test"
+                          }
+                        }
+                      ]
+                    },
+                    "rest": []
+                  }
+                ]
+              }
+            ],
+            "kind": "if"
+          }
+        ]
+      },
+      "rest": []
+    }
+  ],
+  "grants": {
+    "dynamic": false,
+    "native": [],
+    "read": [],
+    "write": []
+  },
+  "warnings": []
+}

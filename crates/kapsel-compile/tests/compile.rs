@@ -157,6 +157,30 @@ fn p_while() -> Plan {
         body: seq(vec![c("echo loop")]),
     }]))
 }
+fn p_if() -> Plan {
+    plan(seq(vec![PStage::If {
+        branches: vec![
+            kapsel_plan::PIfBranch {
+                condition: seq(vec![c("test a")]),
+                body: seq(vec![c("echo one")]),
+            },
+            kapsel_plan::PIfBranch {
+                condition: seq(vec![c("test b")]),
+                body: seq(vec![c("echo two")]),
+            },
+        ],
+        else_body: Some(seq(vec![c("echo three")])),
+    }]))
+}
+fn p_if_no_else() -> Plan {
+    plan(seq(vec![PStage::If {
+        branches: vec![kapsel_plan::PIfBranch {
+            condition: seq(vec![c("test a")]),
+            body: seq(vec![c("echo one")]),
+        }],
+        else_body: None,
+    }]))
+}
 fn p_until() -> Plan {
     plan(seq(vec![PStage::While {
         until: true,
@@ -321,6 +345,8 @@ fn all_plans() -> Vec<(&'static str, Plan)> {
         ("for", p_for()),
         ("while", p_while()),
         ("until", p_until()),
+        ("if", p_if()),
+        ("if_no_else", p_if_no_else()),
         ("capture", p_capture()),
         ("redirects", p_redirects()),
         ("nested_capture", p_nested_capture()),
@@ -732,6 +758,64 @@ fn while_loop_stops_after_two_iterations() {
 }
 
 #[test]
+fn if_takes_the_first_branch_whose_condition_is_zero() {
+    check(
+        &p_if(),
+        &[("test", &[0]), ("echo", &[0])],
+        &[
+            "call test a <0 >0",
+            "set-status 0",
+            "call echo one <0 >0",
+            "set-status 0",
+            "set-status 0",
+        ],
+        0,
+    );
+    check(
+        &p_if(),
+        &[("test", &[1, 0]), ("echo", &[5])],
+        &[
+            "call test a <0 >0",
+            "set-status 1",
+            "call test b <0 >0",
+            "set-status 0",
+            "call echo two <0 >0",
+            "set-status 5",
+            "set-status 5",
+        ],
+        5,
+    );
+}
+
+#[test]
+fn if_runs_else_when_no_condition_is_zero() {
+    check(
+        &p_if(),
+        &[("test", &[1, 2]), ("echo", &[7])],
+        &[
+            "call test a <0 >0",
+            "set-status 1",
+            "call test b <0 >0",
+            "set-status 2",
+            "call echo three <0 >0",
+            "set-status 7",
+            "set-status 7",
+        ],
+        7,
+    );
+}
+
+#[test]
+fn if_with_no_branch_taken_and_no_else_is_status_zero() {
+    check(
+        &p_if_no_else(),
+        &[("test", &[1])],
+        &["call test a <0 >0", "set-status 1", "set-status 0"],
+        0,
+    );
+}
+
+#[test]
 fn while_loop_never_runs_status_zero() {
     check(
         &p_while(),
@@ -1138,7 +1222,7 @@ fn known_md_counts_are_pinned() {
     // Pinned: a change in either direction must update this test, KNOWN.md
     // and the tables in lib.rs together.
     assert_eq!(KNOWN_WRONG.len(), 0);
-    assert_eq!(DECLINED.len(), 7);
+    assert_eq!(DECLINED.len(), 8);
     assert_eq!(header("Known-wrong count:"), KNOWN_WRONG.len());
     assert_eq!(header("Declined count:"), DECLINED.len());
     assert_eq!(count("### KW-"), KNOWN_WRONG.len());
@@ -1331,6 +1415,29 @@ fn kd8_while_empty_condition() {
 }
 
 #[test]
+fn kd9_if_empty_condition() {
+    let p = plan(seq(vec![PStage::If {
+        branches: vec![],
+        else_body: Some(seq(vec![c("true")])),
+    }]));
+    assert_kc001(&p, "if", None);
+    let p = plan(seq(vec![PStage::If {
+        branches: vec![
+            kapsel_plan::PIfBranch {
+                condition: seq(vec![c("true")]),
+                body: seq(vec![c("true")]),
+            },
+            kapsel_plan::PIfBranch {
+                condition: vec![],
+                body: seq(vec![c("true")]),
+            },
+        ],
+        else_body: None,
+    }]));
+    assert_kc001(&p, "if", None);
+}
+
+#[test]
 fn decline_inside_capture_carries_enclosing_span() {
     let bad_inner = raw_call(true, vec![var("CMD")], vec![], vec![]).body;
     let mut outer = callw(vec![lit("echo"), cap(bad_inner)]);
@@ -1499,6 +1606,7 @@ const RULE_TESTS: &[(&str, &str)] = &[
     ("KC-R21", "exit"),
     ("KC-R22", "single"),
     ("KC-R23", "assign_redirect"),
+    ("KC-R24", "if"),
 ];
 
 #[test]
@@ -1625,6 +1733,20 @@ fn decorate(mut p: Plan) -> Plan {
                     .iter_mut()
                     .chain(body.iter_mut())
                     .for_each(|a| and_or(a, n)),
+                PStage::If {
+                    branches,
+                    else_body,
+                } => {
+                    for b in branches {
+                        b.condition
+                            .iter_mut()
+                            .chain(b.body.iter_mut())
+                            .for_each(|a| and_or(a, n));
+                    }
+                    if let Some(e) = else_body {
+                        e.iter_mut().for_each(|a| and_or(a, n));
+                    }
+                }
             }
         }
     }

@@ -707,6 +707,18 @@ fn number_sites(plan: &Plan) -> BTreeMap<usize, u32> {
                     list(condition, m);
                     list(body, m);
                 }
+                PStage::If {
+                    branches,
+                    else_body,
+                } => {
+                    for b in branches {
+                        list(&b.condition, m);
+                        list(&b.body, m);
+                    }
+                    if let Some(e) = else_body {
+                        list(e, m);
+                    }
+                }
             }
         }
     }
@@ -994,7 +1006,47 @@ impl Spec<'_> {
                 condition,
                 body,
             } => self.while_iter(s, *until, condition, body, c32(0)),
+            PStage::If {
+                branches,
+                else_body,
+            } => self.if_spec(s, branches, else_body.as_deref()),
         }
+    }
+
+    /// POSIX 2.9.4.4: the condition of each branch runs in turn; the first
+    /// whose status is 0 runs its body. When none is 0, the `else` body runs,
+    /// or, with no `else`, the status is 0.
+    fn if_spec(
+        &self,
+        s: SState,
+        branches: &[kapsel_plan::PIfBranch],
+        else_body: Option<&[PAndOr]>,
+    ) -> Vec<SState> {
+        let Some((b, rest)) = branches.split_first() else {
+            return match else_body {
+                Some(e) => self.list(s, e),
+                None => {
+                    let mut s = s;
+                    s.status = c32(0);
+                    vec![s]
+                }
+            };
+        };
+        let mut out = Vec::new();
+        for c in self.list(s, &b.condition) {
+            if !c.live() {
+                out.push(c);
+                continue;
+            }
+            let (yes, no) = Self::split(c.clone(), eq(c.status.clone(), c32(0)));
+            if let Some(y) = yes {
+                out.extend(self.list(y, &b.body));
+            }
+            if let Some(n) = no {
+                out.extend(self.if_spec(n, rest, else_body));
+            }
+        }
+        out
     }
 
     /// Iteration `i` of a for loop over `n` items; `last` is the last body
@@ -1162,6 +1214,7 @@ const PROVEN: &[(&str, &str)] = &[
     ("KC-R20", "sub_exit"),
     ("KC-R21", "exit"),
     ("KC-R23", "assign_redirect"),
+    ("KC-R24", "if"),
 ];
 
 /// Rules with no status arithmetic: they lay out argument data only.

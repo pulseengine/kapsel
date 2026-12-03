@@ -1,3 +1,0 @@
-error[if] 0..45 "if test -f a; then echo yes; else echo no; fi"
-  message: if: `if` statements are not in kapsel's shell subset yet
-  help: use `cmd && then-part || else-part` only when the else part cannot mask a failure

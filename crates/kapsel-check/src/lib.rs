@@ -10,8 +10,8 @@
 
 use kapsel_ast as ast;
 use kapsel_plan::{
-    Call, CheckOutcome, Finding, Grants, PAndOr, PLAN_SCHEMA, PPart, PPipeline, PRedirect,
-    PRedirectTarget, PStage, PWord, Plan, Refusal, Severity, Tool,
+    Call, CheckOutcome, Finding, Grants, PAndOr, PIfBranch, PLAN_SCHEMA, PPart, PPipeline,
+    PRedirect, PRedirectTarget, PStage, PWord, Plan, Refusal, Severity, Tool,
 };
 use sha2::{Digest, Sha256};
 
@@ -571,6 +571,24 @@ impl Cx<'_> {
                     body,
                 }
             }
+            ast::Command::If(i) => {
+                if i.lists().into_iter().any(contains_cd) {
+                    self.cd_seen = true;
+                }
+                let branches = i
+                    .branches
+                    .iter()
+                    .map(|b| PIfBranch {
+                        condition: self.lower_list(&b.condition, true),
+                        body: self.lower_list(&b.body, false),
+                    })
+                    .collect();
+                let else_body = i.else_body.as_ref().map(|e| self.lower_list(e, false));
+                PStage::If {
+                    branches,
+                    else_body,
+                }
+            }
         }
     }
 
@@ -1046,6 +1064,32 @@ impl Cx<'_> {
         if let Some(table) = xflags_for(name) {
             return Self::x_accesses(name, &xsplit(table, args, &spans));
         }
+        // `test` / `[`: the operand of a file primary (`-f x`) and both sides
+        // of `-nt` / `-ot` / `-ef` are looked up, so they are reads.
+        if name == "test" || name == "[" {
+            const FILE_PRIMARIES: &[&str] = &[
+                "-b", "-c", "-d", "-e", "-f", "-g", "-G", "-h", "-k", "-L", "-N", "-O", "-p", "-r",
+                "-s", "-S", "-u", "-w", "-x",
+            ];
+            let lit = |i: usize| args.get(i).and_then(PWord::as_literal);
+            for i in 0..args.len() {
+                let Some(op) = lit(i) else { continue };
+                let mut read = |j: usize| {
+                    if let (Some(w), Some(span)) = (args.get(j), spans.get(j))
+                        && w.as_literal().as_deref() != Some("]")
+                    {
+                        out.push((w.clone(), Access::Read, *span));
+                    }
+                };
+                if FILE_PRIMARIES.contains(&op.as_str()) {
+                    read(i + 1);
+                } else if matches!(op.as_str(), "-nt" | "-ot" | "-ef") && i > 0 {
+                    read(i - 1);
+                    read(i + 1);
+                }
+            }
+            return (out, false);
+        }
         let Some(spec) = spec_for(name) else {
             return (out, false);
         };
@@ -1322,6 +1366,7 @@ fn contains_cd(items: &[ast::AndOrList]) -> bool {
             }
             ast::Command::For(f) => contains_cd(&f.body),
             ast::Command::While(w) => contains_cd(&w.condition) || contains_cd(&w.body),
+            ast::Command::If(i) => i.lists().into_iter().any(contains_cd),
         }
     }
     items.iter().any(|i| {

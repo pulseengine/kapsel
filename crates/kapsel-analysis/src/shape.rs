@@ -376,6 +376,13 @@ fn walk_pipeline(
                 }
                 upstream = None;
             }
+            // Not a loop: the commands keep the enclosing loop depth.
+            ast::Command::If(i) => {
+                for l in i.lists().into_iter().flatten() {
+                    walk_and_or(source, l, item, depth, out);
+                }
+                upstream = None;
+            }
         }
     }
 }

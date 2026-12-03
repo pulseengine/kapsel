@@ -113,7 +113,7 @@ fn inputs() -> Vec<(String, String)> {
         ("refused", "rm -rf $BUILD/"),
         // A parse error.
         ("parse error", "echo `date`"),
-        ("parse error", "if true; then echo x; fi"),
+        ("parse error", "case x in a) echo x;; esac"),
         ("parse error", "echo \"unterminated"),
         // A warning, then the run.
         ("warning", "cd d; ls"),

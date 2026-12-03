@@ -170,6 +170,7 @@ pub mod rule {
         EXIT_PLAN    = "KC-R21", "exit-plan",       "`exit n` with no scope open: run returns n";
         CALL_SITE    = "KC-R22", "call-site",       "`site(id)` right before each call: the command's pre-order index";
         ASSIGN_REDIR = "KC-R23", "assign-redirect", "`X=v > f` with no command: set-var each, then `:` with the redirects; status: a failed redirect's, else the last capture's, else 0";
+        IF_CMD       = "KC-R24", "if",              "`if c; then b; [elif c; then b;] [else e;] fi`: the first branch whose condition gives 0 runs its body; else the else body; status 0 when no branch runs";
     }
 }
 pub use rule::RULES;
@@ -196,6 +197,10 @@ pub const DECLINED: &[(&str, &str)] = &[
         "redirect whose target kind does not match its operator",
     ),
     ("KD-8", "`while`/`until` with an empty condition"),
+    (
+        "KD-9",
+        "`if` with no branch, or a branch with an empty condition",
+    ),
 ];
 
 /// What one compilation produced, with the rules that fired.

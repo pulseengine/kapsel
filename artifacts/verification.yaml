@@ -487,3 +487,18 @@ artifacts:
         target: REQ-KS-065
       - type: verifies
         target: REQ-KS-021
+
+  - id: VER-KS-030
+    type: verification
+    title: "`if`/`elif`/`else` is accepted, checked, compiled and proven like the loops"
+    status: implemented
+    release: v0.4.0
+    description: "The first of REQ-KS-027's five constructs. The parser accepts `if c; then b; [elif c; then b;]... [else e;] fi` (an empty condition or body is a syntax error) and lowers it to the IfCmd node. The check stage lowers it to the additive plan stage `if` (schema stays kapsel.plan.v0, re-blessed), judges its status (a body runs after its condition gave 0, an elif condition and the else body after it gave non-zero, no branch taken is 0), and every rule in the planted-case table still fires, and its control stays clean, in the condition, then body, elif condition and else body (status-only warnings KS-R002, KS-R011, KS-R016 in the bodies). KS-R001 refuses `|| if ...` whose every branch ends with 0. The compiler lowers it with rule KC-R24 (nested if/else per branch) and declines an `if` with no branch or an empty condition (KD-9); the translation validator checks its skeleton. ordeal proves KC-R24 on testdata/kapsel/compile/if.plan.json (elif, else with exit, and a second `if` with no else): unsat over 18 paths, and an inverted-condition lowering is SAT. Dash corpus scripts 039-041 compare if/elif/else, statuses and exit inside a branch with dash."
+    fields:
+      method: automated-test
+      steps: "cmd: cargo test --locked --workspace --no-fail-fast; cargo test --locked -p kapsel-compile --test proofs; cargo test --locked -p kapsel-corpus -- --nocapture (authoritative on Linux)"
+      test-location: crates/kapsel-check/src/tests.rs; crates/kapsel-check/src/tests/r001_list.rs; crates/kapsel-compile/tests/proofs.rs; crates/kapsel-compile/tests/compile.rs; crates/kapsel-corpus/tests/corpus.rs; testdata/kapsel/parse/accept; testdata/kapsel/corpus/039-if.sh; testdata/kapsel/corpus/040-if-status.sh; testdata/kapsel/corpus/041-if-exit.sh
+      test-name: every_rule_fires_inside_every_part_of_an_if, r001_judges_an_if_on_the_right_of_or, deep_loop_nests_check_in_linear_time, status_logic_proofs, every_rule_is_proven_or_listed, kd9_if_empty_condition, corpus_agrees_with_dash
+    links:
+      - type: verifies
+        target: REQ-KS-027

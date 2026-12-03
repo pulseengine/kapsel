@@ -108,10 +108,6 @@ fn is_name_char(c: char) -> bool {
 /// Message and help for each refused construct.
 fn refusal(construct: &str) -> (&'static str, &'static str) {
     match construct {
-        "if" => (
-            "`if` statements are not in kapsel's shell subset yet",
-            "use `cmd && then-part || else-part` only when the else part cannot mask a failure",
-        ),
         "case" => (
             "`case` statements are not in kapsel's shell subset",
             "compare with test: `[ \"$x\" = value ] && cmd`",
@@ -196,8 +192,8 @@ fn refusal(construct: &str) -> (&'static str, &'static str) {
             "redirect to /dev/null instead: 2>/dev/null",
         ),
         "compound-redirect" => (
-            "redirections on a whole loop are not in kapsel's shell subset yet",
-            "pipe into the loop (`cat file | while read l; do ...; done`) or redirect the commands inside it",
+            "redirections on a whole loop or `if` are not in kapsel's shell subset yet",
+            "pipe into it (`cat file | while read l; do ...; done`) or redirect the commands inside it",
         ),
         "array-assignment" => (
             "array assignment `name=(...)` is not in kapsel's shell subset",
@@ -741,7 +737,7 @@ impl<'a> Parser<'a> {
             }
             Some("if") => {
                 self.if_cmd();
-                false
+                true
             }
             Some("case") => {
                 self.case_cmd();
@@ -1243,24 +1239,28 @@ impl<'a> Parser<'a> {
     fn if_cmd(&mut self) {
         let s = self.pos;
         let op = (s, s + 2);
-        self.b.start_node(ERROR.into());
+        self.b.start_node(IF_CMD.into());
         self.kw("if");
-        self.sub_list();
+        self.if_part("if", s, "a condition command before `then`");
+        let t = self.past_blanks();
         if self.expect_kw("then", op, "if") {
-            self.sub_list();
+            self.if_part("then", t, "at least one command");
             loop {
                 match self.peek_reserved() {
                     Some("elif") => {
+                        let e = self.pos;
                         self.kw("elif");
-                        self.sub_list();
+                        self.if_part("elif", e, "a condition command before `then`");
+                        let t = self.past_blanks();
                         if !self.expect_kw("then", op, "if") {
                             break;
                         }
-                        self.sub_list();
+                        self.if_part("then", t, "at least one command");
                     }
                     Some("else") => {
+                        let e = self.pos;
                         self.kw("else");
-                        self.sub_list();
+                        self.if_part("else", e, "at least one command");
                         self.expect_kw("fi", op, "if");
                         break;
                     }
@@ -1276,7 +1276,21 @@ impl<'a> Parser<'a> {
             }
         }
         self.b.finish_node();
-        self.refuse("if", s, self.pos);
+    }
+
+    /// One condition or body of an `if`: a list that must not be empty. The
+    /// error points at the keyword `kw` at `s`.
+    fn if_part(&mut self, kw: &str, s: usize, need: &str) {
+        let n = self.sub_list();
+        if n == 0 && !self.eof() {
+            self.syntax(
+                format!("`{kw}` needs {need}"),
+                s,
+                s + kw.len(),
+                &["command"],
+                None,
+            );
+        }
     }
 
     fn case_cmd(&mut self) {

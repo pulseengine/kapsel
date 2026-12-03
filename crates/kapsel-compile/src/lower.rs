@@ -7,8 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kapsel_plan::{
-    AndOrOp, Call, PAndOr, PPart, PPipeline, PRedirect, PRedirectTarget, PStage, PWord, Plan,
-    RedirectOp, Span,
+    AndOrOp, Call, PAndOr, PIfBranch, PPart, PPipeline, PRedirect, PRedirectTarget, PStage, PWord,
+    Plan, RedirectOp, Span,
 };
 use wasm_encoder::{
     BlockType, CodeSection, ConstExpr, DataSection, EntityType, ExportKind, ExportSection,
@@ -115,6 +115,16 @@ fn select_stage(s: &PStage) -> Result<Rule, CompileError> {
         )),
         PStage::While { until: false, .. } => Ok(WHILE_LOOP),
         PStage::While { until: true, .. } => Ok(UNTIL_LOOP),
+        PStage::If { branches, .. }
+            if branches.is_empty() || branches.iter().any(|b| b.condition.is_empty()) =>
+        {
+            Err(decline(
+                "if",
+                None,
+                "`if` with no branch, or a branch with an empty condition",
+            ))
+        }
+        PStage::If { .. } => Ok(IF_CMD),
     }
 }
 
@@ -500,6 +510,10 @@ impl Cx {
                 condition,
                 body,
             } => self.emit_while(*until, condition, body, stdin, stdout, span),
+            PStage::If {
+                branches,
+                else_body,
+            } => self.emit_if(branches, else_body.as_deref(), stdin, stdout, span),
         }
     }
 
@@ -776,6 +790,38 @@ impl Cx {
         self.emit(Instruction::End);
         self.emit(Instruction::LocalGet(last));
         self.emit(Instruction::LocalSet(self.status));
+        Ok(())
+    }
+
+    /// KC-R24. Each branch nests in the previous one's `else`: run the
+    /// condition, and on status 0 the body; otherwise the next branch, then
+    /// the `else` body. With no branch taken and no `else`, the status is 0.
+    fn emit_if(
+        &mut self,
+        branches: &[PIfBranch],
+        else_body: Option<&[PAndOr]>,
+        stdin: Handle,
+        stdout: Handle,
+        span: Option<Span>,
+    ) -> Result<(), CompileError> {
+        let Some((first, rest)) = branches.split_first() else {
+            return Err(decline("if", span, "`if` with no branch"));
+        };
+        self.emit_list(&first.condition, stdin, stdout, span)?;
+        self.emit(Instruction::LocalGet(self.status));
+        self.emit(Instruction::I32Eqz);
+        self.emit(Instruction::If(BlockType::Empty));
+        self.emit_list(&first.body, stdin, stdout, span)?;
+        self.emit(Instruction::Else);
+        if !rest.is_empty() {
+            self.emit_if(rest, else_body, stdin, stdout, span)?;
+        } else if let Some(e) = else_body {
+            self.emit_list(e, stdin, stdout, span)?;
+        } else {
+            self.i32(0);
+            self.emit(Instruction::LocalSet(self.status));
+        }
+        self.emit(Instruction::End);
         Ok(())
     }
 

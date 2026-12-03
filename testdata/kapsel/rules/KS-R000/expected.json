@@ -2,13 +2,13 @@
   {
     "rule": "KS-R000",
     "severity": "refuse",
-    "message": "`if` is outside kapsel's shell subset and is refused: if: `if` statements are not in kapsel's shell subset yet",
+    "message": "`case` is outside kapsel's shell subset and is refused: case: `case` statements are not in kapsel's shell subset",
     "span": {
       "start": 0,
-      "end": 25
+      "end": 27
     },
-    "excerpt": "if true; then echo hi; fi",
-    "help": "use `cmd && then-part || else-part` only when the else part cannot mask a failure",
+    "excerpt": "case x in a) echo hi;; esac",
+    "help": "compare with test: `[ \"$x\" = value ] && cmd`",
     "notes": [
       "kapsel runs a small, fully parsed subset of POSIX sh; anything outside it is refused instead of guessed at (REQ-KS-010)"
     ]

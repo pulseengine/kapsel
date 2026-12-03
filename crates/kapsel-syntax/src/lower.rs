@@ -147,6 +147,7 @@ impl Lower {
                 SIMPLE_CMD => commands.push(Command::Simple(self.simple(&c))),
                 FOR_LOOP => commands.push(Command::For(self.for_loop(&c))),
                 WHILE_LOOP => commands.push(Command::While(self.while_loop(&c))),
+                IF_CMD => commands.push(Command::If(self.if_cmd(&c))),
                 _ => self.bug(&c, "unexpected node in pipeline"),
             }
         }
@@ -244,6 +245,44 @@ impl Lower {
             until,
             condition,
             body,
+            span: span_of(node),
+        }
+    }
+
+    fn if_cmd(&mut self, node: &SyntaxNode) -> IfCmd {
+        // Children in order: KEYWORD and LIST. A LIST after `if` or `elif` is
+        // a condition, after `then` a body, after `else` the else body.
+        let mut branches = Vec::new();
+        let mut else_body = None;
+        let mut pending: Option<Vec<AndOrList>> = None;
+        let mut last_kw = String::new();
+        for e in node.children_with_tokens() {
+            match e {
+                NodeOrToken::Token(t) if t.kind() == KEYWORD => last_kw = t.text().to_string(),
+                NodeOrToken::Node(n) if n.kind() == LIST => {
+                    let list = self.and_ors(&n);
+                    match last_kw.as_str() {
+                        "if" | "elif" => pending = Some(list),
+                        "then" => match pending.take() {
+                            Some(condition) => branches.push(IfBranch {
+                                condition,
+                                body: list,
+                            }),
+                            None => self.bug(node, "`then` body without a condition"),
+                        },
+                        "else" => else_body = Some(list),
+                        _ => self.bug(node, "list in `if` after an unexpected keyword"),
+                    }
+                }
+                _ => {}
+            }
+        }
+        if branches.is_empty() || pending.is_some() {
+            self.bug(node, "`if` without a complete branch");
+        }
+        IfCmd {
+            branches,
+            else_body,
             span: span_of(node),
         }
     }

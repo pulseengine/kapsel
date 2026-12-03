@@ -38,14 +38,23 @@ jobs:
   # Build the JSON-config component and prove it equivalent to the released
   # TinyGo v0.2.2 artifact.
   component:
-    name: Component Build & Test
+    # The name keeps matrix.os so the required contexts stay
+    # "Component Build & Test (ubuntu-24.04)" and "(macos-latest)".
+    name: Component Build & Test (${{ matrix.os }})
     # Stays on hosted: macOS matrix, and the oracle is fetched with gh.
-    runs-on: ${{ matrix.os }}
+    # The macos-latest leg runs on macos-15-intel while the hosted arm64 pool
+    # is short (owner, 2026-12-03); set runner back to macos-latest once it
+    # recovers. release.yml keeps an arm64 smoke test of the released assets.
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest]
+        include:
+        - os: ubuntu-24.04
+          runner: ubuntu-24.04
+        - os: macos-latest
+          runner: macos-15-intel
 
     steps:
     - name: Checkout code

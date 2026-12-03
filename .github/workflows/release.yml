@@ -386,3 +386,59 @@ jobs:
         echo "- [Pull OCI (Regular)](${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${TAG})" >> $GITHUB_STEP_SUMMARY
         echo "- [Pull OCI (AOT)](${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${TAG}-aot)" >> $GITHUB_STEP_SUMMARY
         echo "- Pre-rename path, published through v0.3.x: ${REGISTRY}/${LEGACY_IMAGE_NAME}" >> $GITHUB_STEP_SUMMARY
+
+  # PR checks run the macOS leg on macos-15-intel while the hosted arm64 pool
+  # is short (owner, 2026-12-03). This job keeps one arm64 check, at release
+  # time only: the published assets run on Apple silicon. It runs after the
+  # upload, so a stuck arm64 queue does not hold the release back.
+  arm64-smoke:
+    name: Released assets run on macOS arm64
+    runs-on: macos-latest
+    needs: [build-and-release]
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
+    steps:
+    - name: Checkout the tag
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      with:
+        ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
+
+    - name: Runner is arm64
+      run: test "$(uname -m)" = arm64
+
+    - name: Setup Rust
+      uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable (2026-10-16)
+      with:
+        toolchain: 1.100.0
+
+    - name: Install wasmtime
+      run: scripts/install-wasmtime.sh
+
+    - name: Download the released assets and check SHA256SUMS.txt
+      run: |
+        D="$RUNNER_TEMP/rel"
+        mkdir -p "$D"
+        gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$D" \
+          -p SHA256SUMS.txt -p file_ops_component.wasm -p file_ops_component_aot.wasm -p kapsel-scan.wasm
+        (cd "$D" && shasum -a 256 -c --ignore-missing SHA256SUMS.txt)
+
+    - name: Component and darwin-arm64 precompiled code run
+      run: |
+        D="$RUNNER_TEMP/rel"
+        T="$RUNNER_TEMP/aot-run"
+        mkdir -p "$T/src"
+        echo hello > "$T/src/a.txt"
+        printf '%s' '{"workspace_dir":"/w/ws","operations":[{"type":"copy_file","src_path":"/w/src/a.txt","dest_path":"a.txt"}]}' > "$T/c.json"
+        wasmtime run --dir "$T::/w" "$D/file_ops_component.wasm" /w/c.json
+        test "$(cat "$T/ws/a.txt")" = hello
+        rm -r "$T/ws"
+        cargo run --locked --quiet -p kapsel-aot-embed -- extract "$D/file_ops_component_aot.wasm" darwin-arm64 "$RUNNER_TEMP/darwin-arm64.cwasm"
+        wasmtime run --allow-precompiled --dir "$T::/w" "$RUNNER_TEMP/darwin-arm64.cwasm" /w/c.json
+        test "$(cat "$T/ws/a.txt")" = hello
+
+    - name: kapsel-scan.wasm runs
+      run: wasmtime run --dir ".::/w/kapsel" "$RUNNER_TEMP/rel/kapsel-scan.wasm" --root /w/kapsel --rule fork-guard

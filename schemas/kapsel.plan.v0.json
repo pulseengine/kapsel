@@ -299,6 +299,35 @@
             "quoted"
           ],
           "type": "object"
+        },
+        {
+          "description": "`${name<op>word}` or `${#name}` (POSIX 2.6.2): the host computes the\nvalue, and the result is then split like any unquoted expansion when\n`quoted` is false. `word` holds `Lit`, `Var` and, for the trim\noperators, `Glob` parts; in a trim pattern every part is unquoted, so\na variable's value is pattern text, as in a `case` pattern.",
+          "properties": {
+            "kind": {
+              "const": "param",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "op": {
+              "$ref": "#/$defs/ParamOp"
+            },
+            "quoted": {
+              "type": "boolean"
+            },
+            "word": {
+              "$ref": "#/$defs/PWord"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "op",
+            "word",
+            "quoted"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -561,6 +590,76 @@
         "parts"
       ],
       "type": "object"
+    },
+    "ParamOp": {
+      "description": "A POSIX parameter operator (2.6.2). The `_unset` forms are the ones\nwritten without `:`, which test only whether the parameter is set.",
+      "oneOf": [
+        {
+          "const": "default",
+          "description": "`${x:-w}`",
+          "type": "string"
+        },
+        {
+          "const": "default_unset",
+          "description": "`${x-w}`",
+          "type": "string"
+        },
+        {
+          "const": "assign",
+          "description": "`${x:=w}`",
+          "type": "string"
+        },
+        {
+          "const": "assign_unset",
+          "description": "`${x=w}`",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "`${x:?w}`",
+          "type": "string"
+        },
+        {
+          "const": "error_unset",
+          "description": "`${x?w}`",
+          "type": "string"
+        },
+        {
+          "const": "alt",
+          "description": "`${x:+w}`",
+          "type": "string"
+        },
+        {
+          "const": "alt_unset",
+          "description": "`${x+w}`",
+          "type": "string"
+        },
+        {
+          "const": "length",
+          "description": "`${#x}`",
+          "type": "string"
+        },
+        {
+          "const": "trim_suffix",
+          "description": "`${x%p}`",
+          "type": "string"
+        },
+        {
+          "const": "trim_suffix_long",
+          "description": "`${x%%p}`",
+          "type": "string"
+        },
+        {
+          "const": "trim_prefix",
+          "description": "`${x#p}`",
+          "type": "string"
+        },
+        {
+          "const": "trim_prefix_long",
+          "description": "`${x##p}`",
+          "type": "string"
+        }
+      ]
     },
     "Plan": {
       "properties": {

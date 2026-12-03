@@ -237,6 +237,24 @@ fn classify(word: &ast::Word) -> (ArgClass, String, BTreeSet<String>) {
                         *class = ArgClass::Var;
                     }
                 }
+                ast::WordPart::ParamOp { name, op, word } => {
+                    vars.insert(name.clone());
+                    text.push_str("${");
+                    if *op == ast::ParamOp::Length {
+                        text.push('#');
+                        text.push_str(name);
+                    } else {
+                        text.push_str(name);
+                        text.push_str(op.text());
+                        let mut inner = String::new();
+                        walk(word, &mut ArgClass::Var, &mut inner, vars);
+                        text.push_str(&inner);
+                    }
+                    text.push('}');
+                    if *class == ArgClass::Literal {
+                        *class = ArgClass::Var;
+                    }
+                }
                 ast::WordPart::CommandSubst { .. } => {
                     text.push_str("$(...)");
                     *class = ArgClass::Capture;

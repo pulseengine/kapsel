@@ -1,0 +1,3 @@
+error[param-word] 10..11 "*"
+  message: param-word: quotes, escapes, `$(...)`, nested operators and unquoted globs are not accepted inside the word of `${name<op>word}`
+  help: quote the whole expansion (`"${x:-*}"`): kapsel does not expand globs in a parameter's value

@@ -500,6 +500,35 @@ impl Lower {
                         .unwrap_or_default();
                     parts.push(WordPart::Param { name });
                 }
+                PARAM_OP => {
+                    let mut name = String::new();
+                    let mut op = None;
+                    let mut word = Vec::new();
+                    for c in n.children_with_tokens() {
+                        match c.kind() {
+                            DOLLAR_LBRACE | PARAM_RBRACE => {}
+                            PARAM_NAME => {
+                                if let NodeOrToken::Token(t) = &c {
+                                    name = t.text().to_string();
+                                }
+                            }
+                            PARAM_OPERATOR => {
+                                if let NodeOrToken::Token(t) = &c {
+                                    op = Some(if name.is_empty() {
+                                        ParamOp::Length
+                                    } else {
+                                        ParamOp::after_name(t.text()).unwrap_or(ParamOp::Default)
+                                    });
+                                }
+                            }
+                            _ => self.part(c, &mut word),
+                        }
+                    }
+                    match op {
+                        Some(op) => parts.push(WordPart::ParamOp { name, op, word }),
+                        None => self.bug(&n, "parameter operator without an operator"),
+                    }
+                }
                 CMD_SUBST => {
                     let script = match n.children().find(|c| c.kind() == SCRIPT) {
                         Some(s) => self.script(&s),

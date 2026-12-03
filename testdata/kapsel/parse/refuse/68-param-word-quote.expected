@@ -1,0 +1,3 @@
+error[param-word] 10..11 "\""
+  message: param-word: quotes, escapes, `$(...)`, nested operators and unquoted globs are not accepted inside the word of `${name<op>word}`
+  help: assign the word to a variable first (`d=...`), then use it inside: `${x:-$d}`

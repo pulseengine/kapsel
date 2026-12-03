@@ -197,7 +197,9 @@ fn help_for(rule: &str, name: &str) -> String {
         R014 => "chain with `&&`: `cd X && cmd`, so the next command only runs if the cd worked".to_string(),
         R015 => "quote the word so the glob reaches the program: `--include='*.rs'`, `'https://x/issues?since=1'`".to_string(),
         R016 => format!("test the path first (`[ -e {name} ] &&`) or make it the last stage"),
-        R017 => format!("check it first: `test -n \"${name}\" &&`"),
+        R017 => format!(
+            "stop when it is empty: `\"${{{name}:?}}/x\"` exits with status 2 and a message if {name} is unset or empty"
+        ),
         R010 => "write the command name literally, e.g. `cp` instead of `$CMD`; put the variable in an argument instead".to_string(),
         R018 => format!("pick a status kapsel does not use, e.g. `exit 1` instead of `{name}`; kapsel's own failures also print `kapsel:` (usage, grants, internal) or an `error[KS-…]` diagnostic (refused) on stderr, and `kapsel check --json` tells a refusal from a plan before anything runs"),
         _ => String::new(),
@@ -931,7 +933,8 @@ impl Cx<'_> {
                     match p {
                         PPart::Lit { quoted, .. }
                         | PPart::Var { quoted, .. }
-                        | PPart::Capture { quoted, .. } => *quoted = true,
+                        | PPart::Capture { quoted, .. }
+                        | PPart::Param { quoted, .. } => *quoted = true,
                         PPart::Glob { .. } => {}
                     }
                 }
@@ -982,6 +985,28 @@ impl Cx<'_> {
             ast::WordPart::CommandSubst { script } => {
                 let body = self.lower_list(&script.items, false);
                 out.push(PPart::Capture { body, quoted });
+            }
+            ast::WordPart::ParamOp { name, op, word } => {
+                // A trim pattern's parts are pattern text (POSIX 2.6.2: the
+                // enclosing double quotes do not quote it); a value word's
+                // parts are text whose result is split, or not, as a whole.
+                let mut parts = Vec::new();
+                for q in word {
+                    self.lower_part(q, false, &mut parts);
+                }
+                if !op.is_trim() {
+                    for p in &mut parts {
+                        if let PPart::Lit { quoted, .. } | PPart::Var { quoted, .. } = p {
+                            *quoted = true;
+                        }
+                    }
+                }
+                out.push(PPart::Param {
+                    name: name.clone(),
+                    op: *op,
+                    word: PWord { parts },
+                    quoted,
+                });
             }
             ast::WordPart::Glob { glob } => {
                 if quoted {
@@ -1389,6 +1414,31 @@ impl Cx<'_> {
 
     /// KS-R017: a path whose first part is a variable that may be empty.
     fn check_empty_prefix(&mut self, w: &PWord, span: ast::Span) {
+        // `${x:?}` stops the script when x is unset or empty, `${x:-d}` with
+        // a literal default is never empty, and a length is never empty.
+        if let Some(PPart::Param { name, op, word, .. }) = w.parts.first() {
+            let literal_default = word
+                .parts
+                .iter()
+                .any(|p| matches!(p, PPart::Lit { text, .. } if !text.is_empty()));
+            let never_empty = match op {
+                ast::ParamOp::Error | ast::ParamOp::Length => true,
+                ast::ParamOp::Default | ast::ParamOp::Assign => literal_default,
+                _ => false,
+            };
+            if !never_empty && name != "?" && name != "#" {
+                let shown = format!("{name}{}", op.text());
+                self.warn(
+                    R017,
+                    format!(
+                        "the path begins with `${{{shown}...}}`, which may be empty: the path then starts at `/`"
+                    ),
+                    span,
+                );
+                self.help(help_for(R017, name));
+            }
+            return;
+        }
         if let Some(PPart::Var { name, .. }) = w.parts.first() {
             if name == "?" || name == "#" {
                 return;
@@ -1459,6 +1509,7 @@ fn has_command_subst(w: &ast::Word) -> bool {
 fn unquoted_expansion(w: &ast::Word) -> bool {
     w.parts.iter().any(|p| match p {
         ast::WordPart::Param { name } => name != "?" && name != "#",
+        ast::WordPart::ParamOp { op, .. } => *op != ast::ParamOp::Length,
         ast::WordPart::CommandSubst { .. } => true,
         _ => false,
     })

@@ -1495,3 +1495,32 @@ mod quality;
 mod security;
 
 mod r001_list;
+
+/// REQ-KS-027: KS-R017 knows which parameter operators can be empty at the
+/// start of a path, and suggests `${x:?}` itself.
+#[test]
+fn r017_judges_parameter_operators_at_the_start_of_a_path() {
+    let r017 = |src: &str| {
+        findings(&run(src))
+            .iter()
+            .filter(|f| f.rule == R017)
+            .map(|f| f.help.clone().unwrap_or_default())
+            .collect::<Vec<_>>()
+    };
+    // Never empty: `:?` stops the script, a literal default, a length.
+    assert!(r017("cat \"${d:?}/x\"").is_empty());
+    assert!(r017("cat \"${d:-/tmp}/x\"").is_empty());
+    assert!(r017("cat \"${d:=out}/x\"").is_empty());
+    // Can be empty: `:+`, a trim, a default that is itself a variable.
+    for src in [
+        "cat \"${d:+a}/x\"",
+        "cat \"${d%/}/x\"",
+        "cat \"${d:-$e}/x\"",
+    ] {
+        let help = r017(src);
+        assert_eq!(help.len(), 1, "{src}: {help:?}");
+        assert!(help[0].contains("${d:?}"), "{src}: {help:?}");
+    }
+    // A plain variable keeps the warning, and its help names `:?`.
+    assert!(r017("cat \"$d/x\"")[0].contains("\"${d:?}/x\""));
+}

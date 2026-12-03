@@ -172,7 +172,8 @@ pub mod rule {
         ASSIGN_REDIR = "KC-R23", "assign-redirect", "`X=v > f` with no command: set-var each, then `:` with the redirects; status: a failed redirect's, else the last capture's, else 0";
         IF_CMD       = "KC-R24", "if",              "`if c; then b; [elif c; then b;] [else e;] fi`: the first branch whose condition gives 0 runs its body; else the else body; status 0 when no branch runs";
         BRACE_GROUP  = "KC-R25", "brace-group",     "`{ list; }`: the list in the current shell; status: its last command's";
-        CASE_CMD     = "KC-R26", "case",            "`case w in p|p) b ;; ... esac`: `case-match` per clause, in order; the first match runs its body; status 0 with no match or an empty body";
+        CASE_CMD     = "KC-R26", "case",           "`case w in p|p) b ;; ... esac`: `case-match` per clause, in order; the first match runs its body; status 0 with no match or an empty body";
+        PARAM_OP     = "KC-R27", "param-op",        "`${name<op>word}` part: `param` before the call, its pipe in the part's slot; a 0 handle (`:?` / `?`) exits with status 2 (KC-R20 / KC-R21)";
     }
 }
 pub use rule::RULES;

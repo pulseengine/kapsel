@@ -10,6 +10,3 @@ error[background] 23..24 "&"
 error[process-substitution] 29..34 "<(ls)"
   message: process-substitution: process substitution `<( )` and `>( )` is not in kapsel's shell subset
   help: write the output to a file first: `cmd > tmp.txt`, then pass tmp.txt
-error[param-operator] 42..49 "${y:-z}"
-  message: param-operator: parameter operators inside `${...}` are not in kapsel's shell subset
-  help: assign a default first: `[ -n "$y" ] || y=default`, then use ${y}

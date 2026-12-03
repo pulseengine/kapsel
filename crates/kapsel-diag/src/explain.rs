@@ -67,14 +67,16 @@ KS-R000: construct outside kapsel's subset (refuse)
 
 kapsel parses a POSIX subset: pipes, redirection, `&&` and `||`, `;` and
 newlines, quoting, parameters, globs, heredocs, `$(...)`, `for`/`while`/`until`
-loops, `if`/`elif`/`else`, `{ }` groups and `case`. Anything else is refused
-before it can run, and the error names the construct, for example:
+loops, `if`/`elif`/`else`, `{ }` groups, `case` and the POSIX parameter
+operators (`${X:-default}`, `${f%.txt}`, `${#X}`, ...). Anything else is
+refused before it can run, and the error names the construct, for example:
 
     echo `date`          # backquote
     (cd sub && make)     # subshell
     f() { echo hi; }     # function-definition
     echo $((1 + 2))      # arithmetic
-    echo ${X:-default}   # param-operator
+    echo ${X/a/b}        # param-operator (not POSIX)
+    echo ${X:-'a b'}     # param-word (quotes inside the word)
 
 Malformed input (an unterminated quote, a `|` with nothing after it) is
 reported with construct `syntax` and what the parser expected.
@@ -93,8 +95,10 @@ What to do instead:
 - backquotes: use `$(...)`.
 - subshell `( ... )`: run the commands in sequence; use `cd` and `cd -` or
   absolute paths instead of a subshell's private directory.
-- `${X:-default}`: assign the default first (`X=${X}`, then test it), or
-  pass the value explicitly.
+- `${X/a/b}`, `${X:2}`, `${!X}`: not POSIX; use sed, cut or a plain
+  variable.
+- quotes, escapes, `$(...)` or a nested operator inside `${X:-word}`: assign
+  the word to a variable first (`d=$(date)`), then use `${X:-$d}`.
 - syntax errors: the `expected ... found ...` note says what is missing.
 - other file descriptors: redirect standard input, output or error instead
   (`< in.txt`, `> out.txt`, `2> err.txt`, `2>&1`, `>&2`); to discard

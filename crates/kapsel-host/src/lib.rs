@@ -169,6 +169,27 @@ impl wit::Host for HostState {
         let ps: Vec<WWord> = patterns.iter().map(|w| word(w)).collect();
         self.shell.case_match(&word(&subject), &ps).map_err(trap)
     }
+
+    fn param(&mut self, name: String, op: wit::ParamOp, w: wit::Word) -> wasmtime::Result<u32> {
+        use kapsel_plan::ParamOp as P;
+        let op = match op {
+            wit::ParamOp::Default => P::Default,
+            wit::ParamOp::DefaultUnset => P::DefaultUnset,
+            wit::ParamOp::Assign => P::Assign,
+            wit::ParamOp::AssignUnset => P::AssignUnset,
+            wit::ParamOp::Error => P::Error,
+            wit::ParamOp::ErrorUnset => P::ErrorUnset,
+            wit::ParamOp::Alt => P::Alt,
+            wit::ParamOp::AltUnset => P::AltUnset,
+            wit::ParamOp::Length => P::Length,
+            wit::ParamOp::TrimSuffix => P::TrimSuffix,
+            wit::ParamOp::TrimSuffixLong => P::TrimSuffixLong,
+            wit::ParamOp::TrimPrefix => P::TrimPrefix,
+            wit::ParamOp::TrimPrefixLong => P::TrimPrefixLong,
+        };
+        let h = self.shell.param(&name, op, &word(&w)).map_err(trap)?;
+        Ok(h.unwrap_or(0))
+    }
 }
 
 impl Session {

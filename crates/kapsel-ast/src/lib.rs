@@ -50,6 +50,89 @@ pub enum AndOrOp {
     Or,
 }
 
+/// A POSIX parameter operator (2.6.2). The `_unset` forms are the ones
+/// written without `:`, which test only whether the parameter is set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ParamOp {
+    /// `${x:-w}`
+    Default,
+    /// `${x-w}`
+    DefaultUnset,
+    /// `${x:=w}`
+    Assign,
+    /// `${x=w}`
+    AssignUnset,
+    /// `${x:?w}`
+    Error,
+    /// `${x?w}`
+    ErrorUnset,
+    /// `${x:+w}`
+    Alt,
+    /// `${x+w}`
+    AltUnset,
+    /// `${#x}`
+    Length,
+    /// `${x%p}`
+    TrimSuffix,
+    /// `${x%%p}`
+    TrimSuffixLong,
+    /// `${x#p}`
+    TrimPrefix,
+    /// `${x##p}`
+    TrimPrefixLong,
+}
+
+impl ParamOp {
+    /// The operator as written after the name (`:-`, `%%`, ...); `#` for
+    /// the length form, which is written before the name.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Default => ":-",
+            Self::DefaultUnset => "-",
+            Self::Assign => ":=",
+            Self::AssignUnset => "=",
+            Self::Error => ":?",
+            Self::ErrorUnset => "?",
+            Self::Alt => ":+",
+            Self::AltUnset => "+",
+            Self::Length => "#",
+            Self::TrimSuffix => "%",
+            Self::TrimSuffixLong => "%%",
+            Self::TrimPrefix => "#",
+            Self::TrimPrefixLong => "##",
+        }
+    }
+
+    /// The word is a pattern (`%`, `%%`, `#`, `##`).
+    pub fn is_trim(self) -> bool {
+        matches!(
+            self,
+            Self::TrimSuffix | Self::TrimSuffixLong | Self::TrimPrefix | Self::TrimPrefixLong
+        )
+    }
+
+    /// The operator that follows a name, by its text.
+    pub fn after_name(s: &str) -> Option<Self> {
+        Some(match s {
+            ":-" => Self::Default,
+            "-" => Self::DefaultUnset,
+            ":=" => Self::Assign,
+            "=" => Self::AssignUnset,
+            ":?" => Self::Error,
+            "?" => Self::ErrorUnset,
+            ":+" => Self::Alt,
+            "+" => Self::AltUnset,
+            "%" => Self::TrimSuffix,
+            "%%" => Self::TrimSuffixLong,
+            "#" => Self::TrimPrefix,
+            "##" => Self::TrimPrefixLong,
+            _ => return None,
+        })
+    }
+}
+
 /// `[!] c1 | c2 | ...`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pipeline {
@@ -105,11 +188,18 @@ pub enum WordPart {
     Literal { text: String },
     /// `'...'`.
     SingleQuoted { text: String },
-    /// `"..."`; contains only `Literal`, `Param` and `CommandSubst`.
+    /// `"..."`; contains only `Literal`, `Param`, `ParamOp` and `CommandSubst`.
     DoubleQuoted { parts: Vec<WordPart> },
     /// `$name`, `${name}`, and the specials `$?`, `$#`, `$0`..`$9`, `$@`, `$*`.
-    /// `${name:-x}` and other operators are refused by the parser for now.
     Param { name: String },
+    /// `${name<op>word}` and `${#name}` (POSIX 2.6.2). `word` holds only
+    /// unquoted literal text, plain parameters and, for the trim operators,
+    /// globs; the parser refuses anything else inside it.
+    ParamOp {
+        name: String,
+        op: ParamOp,
+        word: Vec<WordPart>,
+    },
     /// `$(...)`. Backquotes are refused.
     CommandSubst { script: Box<Script> },
     /// Unquoted `*`, `?` or `[...]`.

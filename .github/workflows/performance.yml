@@ -32,15 +32,21 @@ env:
 jobs:
   # Performance benchmarking
   performance-benchmark:
-    name: Performance Benchmark
+    name: Performance Benchmark (${{ matrix.os }})
     # Stays on hosted: sudo dpkg/brew + macOS matrix; smithy has none of these.
-    runs-on: ${{ matrix.os }}
+    # macos-latest runs on macos-15-intel while the hosted arm64 pool is short
+    # (owner, 2026-12-03); revert runner with ci.yml.
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       pull-requests: write
     strategy:
       matrix:
-        os: [ubuntu-24.04, macos-latest]
+        include:
+        - os: ubuntu-24.04
+          runner: ubuntu-24.04
+        - os: macos-latest
+          runner: macos-15-intel
 
     steps:
     - name: Checkout code

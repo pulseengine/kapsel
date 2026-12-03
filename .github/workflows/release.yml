@@ -56,6 +56,32 @@ jobs:
         file ./file_ops_component.wasm
         ls -lh ./file_ops_component.wasm
 
+    - name: Build kapsel-scan as a WASI component (blocks the release)
+      # The workflow scanner ships as a component run by wasmtime, not as
+      # native archives. It must give the native build's output and exit code
+      # on this repository's workflows for both rules before it is published.
+      run: |
+        cargo build --locked -p kapsel-scan --target wasm32-wasip2 --release
+        cp target/wasm32-wasip2/release/kapsel-scan.wasm ./kapsel-scan.wasm
+        cargo build --locked -p kapsel-scan --release
+        mkdir -p "$RUNNER_TEMP/scan/kapsel"
+        cp -R .github "$RUNNER_TEMP/scan/kapsel/"
+        for RULE in fork-guard run-blocks; do
+          set +e
+          target/release/kapsel-scan --root "$RUNNER_TEMP/scan/kapsel" --rule "$RULE" > "$RUNNER_TEMP/native-$RULE.txt" 2>&1
+          N=$?
+          wasmtime run --dir "$RUNNER_TEMP/scan/kapsel::/w/kapsel" ./kapsel-scan.wasm --root /w/kapsel --rule "$RULE" > "$RUNNER_TEMP/wasm-$RULE.txt" 2>&1
+          W=$?
+          set -e
+          sed "s#$RUNNER_TEMP/scan#/w#g" "$RUNNER_TEMP/native-$RULE.txt" > "$RUNNER_TEMP/native-$RULE.norm"
+          diff "$RUNNER_TEMP/native-$RULE.norm" "$RUNNER_TEMP/wasm-$RULE.txt"
+          test "$N" = "$W"
+          echo "$RULE: native and wasm agree (exit $W)"
+        done
+        # This repository's own self-hosted jobs carry the guard.
+        wasmtime run --dir ".::/w/kapsel" ./kapsel-scan.wasm --root /w/kapsel --rule fork-guard
+        ls -lh ./kapsel-scan.wasm
+
     - name: Build AOT-Embedded WASM Component
       run: |
         # wasmtime compile (opt-level=2, no debug info) for linux-x64,
@@ -277,6 +303,33 @@ jobs:
           --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
           kapsel-compile-proofs.tar.gz
 
+    - name: Sign SHA256SUMS.txt and attest kapsel-scan.wasm
+      # One checksums file for every release asset, signed keyless, plus a
+      # SLSA provenance attestation for the scanner component; both are
+      # verified against this workflow's identity before anything is uploaded.
+      run: |
+        sha256sum file_ops_component.wasm file_ops_component_aot.wasm \
+          kapsel-compile-proofs.tar.gz kapsel-scan.wasm > SHA256SUMS.txt
+        cat SHA256SUMS.txt
+        cosign sign-blob --yes --bundle SHA256SUMS.txt.sigstore.json SHA256SUMS.txt
+        cosign attest-blob --yes \
+          --predicate provenance.json \
+          --type slsaprovenance \
+          --bundle kapsel-scan.wasm.intoto.sigstore.json \
+          kapsel-scan.wasm
+        IDENTITY="^https://github\\.com/${GITHUB_REPOSITORY}/\\.github/workflows/release\\.yml@"
+        cosign verify-blob \
+          --bundle SHA256SUMS.txt.sigstore.json \
+          --certificate-identity-regexp="${IDENTITY}" \
+          --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+          SHA256SUMS.txt
+        cosign verify-blob-attestation \
+          --bundle kapsel-scan.wasm.intoto.sigstore.json \
+          --type slsaprovenance \
+          --certificate-identity-regexp="${IDENTITY}" \
+          --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+          kapsel-scan.wasm
+
     - name: Upload Release Assets
       uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
       with:
@@ -288,6 +341,10 @@ jobs:
           kapsel-compile-proofs.tar.gz
           kapsel-compile-proofs.tar.gz.sha256
           kapsel-compile-proofs.tar.gz.sigstore.json
+          kapsel-scan.wasm
+          kapsel-scan.wasm.intoto.sigstore.json
+          SHA256SUMS.txt
+          SHA256SUMS.txt.sigstore.json
         tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
 
     - name: Create Release Summary

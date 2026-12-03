@@ -292,7 +292,15 @@ fn rust_agrees_with_or_is_stricter_than_the_oracle() {
     for (case, kind) in table() {
         let py = run_python(case, &oracle);
         let rs = run_rust(case);
-        let same = py.code == rs.code && py.stdout == rs.stdout && py.stderr == rs.stderr;
+        // The help line after the FAIL summary is new in Rust; it is
+        // compared on its own in `help_follows_exactly_the_fail_summary`.
+        let rs_stderr: String = rs
+            .stderr
+            .lines()
+            .filter(|l| !l.starts_with("help: "))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let same = py.code == rs.code && py.stdout == rs.stdout && py.stderr == rs_stderr;
         let py_fail = fail_sites(&py.stdout);
         let rs_fail = fail_sites(&rs.stdout);
         match &kind {
@@ -427,4 +435,29 @@ fn cli_matches_library_and_json_is_valid() {
         .output()
         .unwrap();
     assert_eq!(o.status.code(), Some(1));
+}
+
+/// The help line follows the FAIL summary, and appears nowhere else.
+#[test]
+fn help_follows_exactly_the_fail_summary() {
+    let mut with_help = 0;
+    for (case, _) in table() {
+        let rs = run_rust(case);
+        let l: Vec<&str> = rs.stderr.lines().collect();
+        let summary = l
+            .iter()
+            .position(|x| x.contains("without the fail-closed fork guard"));
+        let help: Vec<usize> = (0..l.len())
+            .filter(|&i| l[i].starts_with("help: "))
+            .collect();
+        match summary {
+            Some(i) => {
+                assert_eq!(help, vec![i + 1], "{case}: {:?}", rs.stderr);
+                assert_eq!(l[i + 1], kapsel_scan::GUARD_HELP.trim_end());
+                with_help += 1;
+            }
+            None => assert!(help.is_empty(), "{case}: {:?}", rs.stderr),
+        }
+    }
+    assert!(with_help > 0, "no fixture fails with the summary line");
 }

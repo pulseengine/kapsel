@@ -30,6 +30,13 @@ pub const RULES: &[&str] = &["fork-guard", "run-blocks"];
 /// Rules run when none is named: `run-blocks` is advisory (Phase 0) and opt-in.
 pub const DEFAULT_RULES: &[&str] = &["fork-guard"];
 
+/// Printed after the fork-guard FAIL summary: only the `runs-on` value is
+/// evaluated, so a job-level `if:` does not count as the guard.
+pub const GUARD_HELP: &str = "help: the guard must be in the runs-on value; a job-level `if:` is not \
+evaluated. Use runs-on: ${{ (github.event_name != 'pull_request' || \
+github.event.pull_request.head.repo.full_name == github.repository) && \
+fromJSON('[\"self-hosted\", ...]') || 'ubuntu-latest' }}\n";
+
 /// One self-hosted `runs-on` found in a workflow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Site {
@@ -78,6 +85,7 @@ impl Report {
                  or in a pull_request_target workflow\n",
                 self.bad()
             ));
+            err.push_str(GUARD_HELP);
             return (out, err, 1);
         }
         if !self.errors.is_empty() {

@@ -459,3 +459,39 @@ artifacts:
         target: REQ-KS-063
       - type: refines
         target: FEAT-KS-022
+
+  - id: DD-KS-021
+    type: design-decision
+    title: "Experiment card: a first-order Lisp front-end lowering to the existing plan"
+    status: draft
+    description: >
+      Kept as an idea, not scheduled (owner, 2026-12-03). A second surface next to the shell
+      that feeds the same check, plan, compile, seal and run chain. No code and no copy of
+      rivet-core's sexpr.rs until the card passes.
+    fields:
+      decision: >
+        Not now. If pursued, the scope is fixed here so a later yes cannot widen it: first-order
+        only; lowers to the existing plan IR (new plan shapes need new KC fixtures and
+        obligations); its own obligation that the Lisp source semantics equal the plan it lowers
+        to; no eval, runtime code construction or call/cc; no first-class functions or closures
+        (they lower to call_indirect, which synth's WCET analysis refuses); recursion only where
+        a static bound makes it a loop; values limited to strings, exit status and bit-vectors
+        (no floats or bignums, which QF_BV obligations cannot express); macros only if expanded
+        before lowering. A parser, if any, is a copy of rivet-core's sexpr.rs with kapsel's own
+        tests, never a crate split. Kill criterion: drop the card unless one named consumer
+        shows a script the shell front-end cannot serve, and ordeal gives a proof-cost estimate
+        for the Lisp-to-plan obligation.
+      rationale: >
+        A grep across varve, kiln, zwinger, smithy and temper found no consumer for a Lisp
+        surface, and v0.4 (if, case, default expansion) and v0.5 (native tools) close gaps
+        shell users hit today. rivet's sexpr_eval is a closed predicate language over its
+        artifact graph with no effects or ordering, so it is not reusable as the evaluator, and
+        rivet takes no refactors before 2027-02-01.
+      alternatives: >
+        Drop the idea (not chosen by the owner); a shared s-expression interchange format with
+        rivet (rivet declined: it takes outside evidence as files pinned by sha256 in any
+        format); reuse rivet's sexpr_eval as the evaluator (wrong layer).
+      source-ref: "owner 2026-12-03; replies from pulseengine.eu, rivet and ordeal; plan digest split out as kapsel#154"
+    links:
+      - type: satisfies
+        target: REQ-KS-020

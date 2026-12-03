@@ -195,9 +195,9 @@ fn every_rule_catches_its_planted_case_and_passes_its_control() {
 
 /// REQ-KS-027: a rule keeps firing when its planted case sits in any part of
 /// an `if` (condition, `then` body, `elif` condition, `else` body), and the
-/// control stays clean there. Warn rules about an untested status
-/// (KS-R002, KS-R011, KS-R016) are judged in the bodies only: in a condition
-/// the status is tested, which is what they ask for.
+/// control stays clean there. KS-R002 (a discarded status) is judged in the
+/// bodies only: in a condition the status is tested, which is what it asks for.
+/// KS-R011 and KS-R016 fire in a condition too.
 #[test]
 fn every_rule_fires_inside_every_part_of_an_if() {
     const WRAPS: &[(&str, &str, bool)] = &[
@@ -210,7 +210,7 @@ fn every_rule_fires_inside_every_part_of_an_if() {
         ),
         ("else", "if test -f a; then echo t; else {}; fi", false),
     ];
-    let status_rules = ["KS-R002", "KS-R011", "KS-R016"];
+    let status_rules = ["KS-R002"];
     for (rule, sev, planted, control) in CASES {
         if *rule == "KS-R000" {
             continue;
@@ -962,10 +962,22 @@ fn negation_and_and_or_shape() {
 /// (source, read, write, dynamic)
 const GRANTS: &[(&str, &[&str], &[&str], bool)] = &[
     ("echo hi", &[], &[], false),
-    // `test` looks up the operand of a file primary and both sides of -nt.
+    // `test` looks up the literal operand of a file primary it supports, in
+    // operator position; a dynamic operand makes the grants dynamic.
     ("test -f a.txt && echo y", &["a.txt"], &[], false),
     ("[ -d out ] || echo no", &["out"], &[], false),
-    ("test a -nt b && echo n", &["a", "b"], &[], false),
+    ("test a -nt b && echo n", &[], &[], false),
+    ("test -d = x && echo s", &[], &[], false),
+    (
+        "[ \"$m\" = -d -o \"$m\" = --debug ] && echo d",
+        &[],
+        &[],
+        false,
+    ),
+    ("[ -b dev ] && echo b", &[], &[], false),
+    ("test ! -f x && echo n", &["x"], &[], false),
+    ("test -f ] && echo r", &["]"], &[], false),
+    ("[ -f a -a -d b ] && echo ab", &["a", "b"], &[], false),
     ("test -n x && test x = y", &[], &[], false),
     ("test -f \"$F\" && echo y", &[], &[], true),
     ("if test -e a; then cat b; fi", &["a", "b"], &[], false),

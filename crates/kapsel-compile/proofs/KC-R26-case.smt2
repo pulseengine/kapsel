@@ -1,8 +1,8 @@
 ; kapsel-compile status-logic obligation KC-R26 case (`case w in p|p) b ;; ... esac`: `case-match` per clause, in order; the first match runs its body; status 0 with no match or an empty body)
 ; fixture: testdata/kapsel/compile/case.plan.json
 ; implementation: 30 paths through the wasm `run` that compile_core emits; specification: 30 paths of the POSIX semantics
-; inputs: cK_I = result of the I-th run of host call site K, nK_I = expand-list count; each site runs at most 3 times
-; unsat: no host results make the two traces (call, expand-list, set-status, scope-push, scope-pop, return) differ
+; inputs: cK_I = result of the I-th run of host call site K, nK_I = expand-list count, mK_I = case-match result (0 is no match); each site runs at most 3 times
+; unsat: no host results make the two traces (call, expand-list, case-match, set-status, scope-push, scope-pop, return) differ
 (set-logic QF_BV)
 (declare-const c0_0 (_ BitVec 32))
 (declare-const c2_0 (_ BitVec 32))

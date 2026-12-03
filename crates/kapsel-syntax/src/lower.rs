@@ -15,6 +15,7 @@ pub(crate) fn lower(root: &SyntaxNode) -> Result<Script, Vec<ParseError>> {
     let mut l = Lower {
         bodies: HashMap::new(),
         errors: Vec::new(),
+        escapes_quoted: false,
     };
     l.pair_heredocs(root);
     let script = l.script(root);
@@ -29,6 +30,9 @@ struct Lower {
     /// Redirect start offset -> its heredoc body node.
     bodies: HashMap<u32, SyntaxNode>,
     errors: Vec<ParseError>,
+    /// Lowering a `case` pattern: an escaped character is quoted text
+    /// (POSIX 2.2.1), so `[\!x]` keeps `!` a literal member.
+    escapes_quoted: bool,
 }
 
 /// Span of a node without leading and trailing trivia.
@@ -256,7 +260,12 @@ impl Lower {
                 patterns: cl
                     .children()
                     .filter(|c| c.kind() == WORD)
-                    .map(|c| self.word(&c))
+                    .map(|c| {
+                        self.escapes_quoted = true;
+                        let w = self.word(&c);
+                        self.escapes_quoted = false;
+                        w
+                    })
                     .collect(),
                 body: match cl.children().find(|c| c.kind() == LIST) {
                     Some(l) => self.and_ors(&l),
@@ -435,6 +444,12 @@ impl Lower {
         match e {
             NodeOrToken::Token(t) => match t.kind() {
                 LIT => push_lit(parts, t.text()),
+                ESCAPE if self.escapes_quoted => {
+                    let text = t.text().get(1..).unwrap_or("").to_string();
+                    if !text.is_empty() {
+                        parts.push(WordPart::SingleQuoted { text });
+                    }
+                }
                 ESCAPE => push_lit(parts, t.text().get(1..).unwrap_or("")),
                 SQUOTE => {
                     let s = t.text();
@@ -467,7 +482,10 @@ impl Lower {
             },
             NodeOrToken::Node(n) => match n.kind() {
                 DQUOTED => {
+                    // Inside double quotes an escape is quoted text already.
+                    let outer = std::mem::replace(&mut self.escapes_quoted, false);
                     let inner = self.parts(&n);
+                    self.escapes_quoted = outer;
                     parts.push(WordPart::DoubleQuoted { parts: inner });
                 }
                 PARAM => {

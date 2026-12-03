@@ -1347,6 +1347,7 @@ fn status_obligations() -> Vec<Obligation> {
             let plan = fixture(fx);
             let ops = decode_run(&compile_core(&plan).unwrap());
             let (p, ni, ns) = status_obligation(&plan, &ops);
+            let has_case = ops.contains(&Op::Host("case-match"));
             let claim = format!(
                 "{id} {}: the status logic of the wasm emitted for fixture `{fx}` equals the \
                  shell semantics",
@@ -1362,13 +1363,27 @@ fn status_obligations() -> Vec<Obligation> {
                     "implementation: {ni} paths through the wasm `run` that compile_core emits; \
                      specification: {ns} paths of the POSIX semantics"
                 ),
-                format!(
-                    "inputs: cK_I = result of the I-th run of host call site K, nK_I = expand-list \
-                     count; each site runs at most {BOUND} times"
-                ),
-                "unsat: no host results make the two traces (call, expand-list, set-status, \
-                 scope-push, scope-pop, return) differ"
-                    .into(),
+                if has_case {
+                    format!(
+                        "inputs: cK_I = result of the I-th run of host call site K, nK_I = \
+                         expand-list count, mK_I = case-match result (0 is no match); each site \
+                         runs at most {BOUND} times"
+                    )
+                } else {
+                    format!(
+                        "inputs: cK_I = result of the I-th run of host call site K, nK_I = \
+                         expand-list count; each site runs at most {BOUND} times"
+                    )
+                },
+                if has_case {
+                    "unsat: no host results make the two traces (call, expand-list, case-match, \
+                     set-status, scope-push, scope-pop, return) differ"
+                        .into()
+                } else {
+                    "unsat: no host results make the two traces (call, expand-list, set-status, \
+                     scope-push, scope-pop, return) differ"
+                        .into()
+                },
             ];
             Obligation {
                 name: format!("{id}-{}", rule.name),

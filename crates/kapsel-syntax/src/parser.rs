@@ -562,6 +562,10 @@ impl<'a> Parser<'a> {
                 }
                 break;
             }
+            // `;&` ends a `case` branch (refused there), even an empty one.
+            if !top && self.at(";&") {
+                break;
+            }
             if !self.can_start_command() {
                 self.unexpected(&["command"]);
                 continue;
@@ -1326,6 +1330,7 @@ impl<'a> Parser<'a> {
                     self.token(LPAREN, 1);
                 }
                 let mut patterns = 0;
+                let mut pipe_at = None;
                 loop {
                     self.skip_blanks();
                     if !self.at_word_start() {
@@ -1333,12 +1338,23 @@ impl<'a> Parser<'a> {
                     }
                     self.word();
                     patterns += 1;
+                    pipe_at = None;
                     self.skip_blanks();
                     if self.at("|") && !self.at("||") {
+                        pipe_at = Some(self.pos);
                         self.token(PIPE, 1);
                     } else {
                         break;
                     }
+                }
+                if let Some(p) = pipe_at {
+                    self.syntax(
+                        "expected a pattern after `|` in `case`",
+                        p,
+                        p + 1,
+                        &["pattern"],
+                        Some("a `|` separates two patterns: `a|b) cmd ;;`"),
+                    );
                 }
                 self.skip_blanks();
                 if patterns == 0 && !self.eof() {

@@ -1,0 +1,4 @@
+error[syntax] 11..12 "|"
+  message: syntax: expected a pattern after `|` in `case`
+  expected: pattern
+  help: a `|` separates two patterns: `a|b) cmd ;;`

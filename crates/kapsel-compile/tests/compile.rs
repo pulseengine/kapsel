@@ -2571,3 +2571,74 @@ fn kc900_validator_rejects_wrong_arith_checks() {
     let e = kapsel_compile::validate(&p, &bad).unwrap_err();
     assert_eq!(e.code, code::VALIDATOR, "{e}");
 }
+
+/// The byte offset of the first `i32.const 2` after each call to host
+/// import `import` in the core module of `component`.
+fn const_two_after(component: &[u8], import: &str) -> Vec<usize> {
+    use wasmparser::{Operator, Parser, Payload, TypeRef};
+    let mut names = Vec::new();
+    let mut out = Vec::new();
+    for p in Parser::new(0).parse_all(component) {
+        match p.unwrap() {
+            Payload::ImportSection(r) => {
+                for i in r.into_imports() {
+                    let i = i.unwrap();
+                    if let TypeRef::Func(_) = i.ty {
+                        names.push(i.name.to_string());
+                    }
+                }
+            }
+            Payload::CodeSectionEntry(body) => {
+                let mut ops = body.get_operators_reader().unwrap();
+                let mut after = false;
+                while !ops.eof() {
+                    let (op, at) = ops.read_with_offset().unwrap();
+                    match op {
+                        Operator::Call { function_index } => {
+                            after = names.get(function_index as usize).map(String::as_str)
+                                == Some(import);
+                        }
+                        Operator::I32Const { value: 2 } if after => {
+                            out.push(at as usize);
+                            after = false;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A component whose `${a:?}` error path (KC-R27) or `$(( ))` error path
+/// (KC-R28) exits with 1 instead of 2 no longer matches its plan: the
+/// validator records the status of every exit (#166). The `exit` call's own
+/// status (KC-R21) stays traced.
+#[test]
+fn kc900_validator_rejects_wrong_error_exit_status() {
+    use kapsel_plan::ParamOp;
+    let p = plan(seq(vec![
+        PStage::Call(callw(vec![
+            lit("echo"),
+            param("a", ParamOp::Error, lit("m")),
+            ar(bin(AO::Div, num(1), av("b"))),
+        ])),
+        PStage::Call(callw(vec![lit("exit"), lit("3")])),
+    ]));
+    let good = compile(&p).unwrap();
+    kapsel_compile::validate(&p, &good).unwrap();
+    for import in ["param", "arith-fail"] {
+        let at = const_two_after(&good, import);
+        assert!(!at.is_empty(), "no i32.const 2 after {import}");
+        for at in at {
+            assert_eq!(good[at..at + 2], [0x41, 0x02], "{import} at {at}");
+            let mut bad = good.clone();
+            bad[at + 1] = 0x01;
+            let e = kapsel_compile::validate(&p, &bad).unwrap_err();
+            assert_eq!(e.code, code::VALIDATOR, "{import} at {at}: {e}");
+            assert!(e.to_string().contains("Some(1)"), "{import} at {at}: {e}");
+        }
+    }
+}

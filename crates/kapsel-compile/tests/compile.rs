@@ -2571,3 +2571,244 @@ fn kc900_validator_rejects_wrong_arith_checks() {
     let e = kapsel_compile::validate(&p, &bad).unwrap_err();
     assert_eq!(e.code, code::VALIDATOR, "{e}");
 }
+
+/// The byte offset of the first `i32.const 2` after each call to host
+/// import `import` in the core module of `component`.
+fn const_two_after(component: &[u8], import: &str) -> Vec<usize> {
+    use wasmparser::{Operator, Parser, Payload, TypeRef};
+    let mut names = Vec::new();
+    let mut out = Vec::new();
+    for p in Parser::new(0).parse_all(component) {
+        match p.unwrap() {
+            Payload::ImportSection(r) => {
+                for i in r.into_imports() {
+                    let i = i.unwrap();
+                    if let TypeRef::Func(_) = i.ty {
+                        names.push(i.name.to_string());
+                    }
+                }
+            }
+            Payload::CodeSectionEntry(body) => {
+                let mut ops = body.get_operators_reader().unwrap();
+                let mut after = false;
+                while !ops.eof() {
+                    let (op, at) = ops.read_with_offset().unwrap();
+                    match op {
+                        Operator::Call { function_index } => {
+                            after = names.get(function_index as usize).map(String::as_str)
+                                == Some(import);
+                        }
+                        Operator::I32Const { value: 2 } if after => {
+                            out.push(at as usize);
+                            after = false;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// A component whose `${a:?}` error path (KC-R27) or `$(( ))` error path
+/// (KC-R28) exits with 1 instead of 2 no longer matches its plan: the
+/// validator records the status of every exit (#166). The `exit` call's own
+/// status (KC-R21) stays traced.
+#[test]
+fn kc900_validator_rejects_wrong_error_exit_status() {
+    use kapsel_plan::ParamOp;
+    let p = plan(seq(vec![
+        PStage::Call(callw(vec![
+            lit("echo"),
+            param("a", ParamOp::Error, lit("m")),
+            ar(bin(AO::Div, num(1), av("b"))),
+        ])),
+        PStage::Call(callw(vec![lit("exit"), lit("3")])),
+    ]));
+    let good = compile(&p).unwrap();
+    kapsel_compile::validate(&p, &good).unwrap();
+    for import in ["param", "arith-fail"] {
+        let at = const_two_after(&good, import);
+        assert!(!at.is_empty(), "no i32.const 2 after {import}");
+        for at in at {
+            assert_eq!(good[at..at + 2], [0x41, 0x02], "{import} at {at}");
+            let mut bad = good.clone();
+            bad[at + 1] = 0x01;
+            let e = kapsel_compile::validate(&p, &bad).unwrap_err();
+            assert_eq!(e.code, code::VALIDATOR, "{import} at {at}: {e}");
+            assert!(e.to_string().contains("Some(1)"), "{import} at {at}: {e}");
+        }
+    }
+}
+
+fn read_leb(b: &[u8], at: &mut usize) -> u32 {
+    let (mut v, mut shift) = (0u32, 0);
+    loop {
+        let byte = b[*at];
+        *at += 1;
+        v |= u32::from(byte & 0x7f) << shift;
+        if byte & 0x80 == 0 {
+            return v;
+        }
+        shift += 7;
+    }
+}
+
+fn write_leb(mut v: u32, out: &mut Vec<u8>) {
+    loop {
+        let byte = (v & 0x7f) as u8;
+        v >>= 7;
+        if v == 0 {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+/// `core` with `remove` bytes at module offset `at` (inside the one
+/// function body) replaced by `insert`; the body and code section sizes are
+/// re-encoded.
+fn splice_code(core: &[u8], at: usize, remove: usize, insert: &[u8]) -> Vec<u8> {
+    let mut pos = 8;
+    while pos < core.len() {
+        let id = core[pos];
+        let mut c = pos + 1;
+        let size = read_leb(core, &mut c) as usize;
+        let end = c + size;
+        if id == 10 {
+            assert_eq!(read_leb(core, &mut c), 1, "one function body");
+            let body_size = read_leb(core, &mut c) as usize;
+            let body = c..c + body_size;
+            assert_eq!(body.end, end);
+            assert!(body.contains(&at) && at + remove <= body.end);
+            let mut new_body = core[body.start..at].to_vec();
+            new_body.extend_from_slice(insert);
+            new_body.extend_from_slice(&core[at + remove..body.end]);
+            let mut contents = Vec::new();
+            write_leb(1, &mut contents);
+            write_leb(new_body.len() as u32, &mut contents);
+            contents.extend(new_body);
+            let mut out = core[..pos].to_vec();
+            out.push(10);
+            write_leb(contents.len() as u32, &mut out);
+            out.extend(contents);
+            out.extend_from_slice(&core[end..]);
+            return out;
+        }
+        pos = end;
+    }
+    panic!("no code section")
+}
+
+/// A core module wrapped into a component as `compile` does it, without
+/// the validator.
+fn wrap_core(core: &[u8]) -> Vec<u8> {
+    let mut module = core.to_vec();
+    let mut resolve = wit_parser::Resolve::new();
+    let pkg = resolve
+        .push_str("kapsel-shell.wit", kapsel_compile::SHELL_WIT)
+        .unwrap();
+    let world = resolve.select_world(&[pkg], Some("plan")).unwrap();
+    wit_component::embed_component_metadata(
+        &mut module,
+        &resolve,
+        world,
+        wit_component::StringEncoding::UTF8,
+        false,
+    )
+    .unwrap();
+    wit_component::ComponentEncoder::default()
+        .validate(true)
+        .module(&module)
+        .unwrap()
+        .encode()
+        .unwrap()
+}
+
+/// Scope exits (KC-R20 path) inside `$(...)`: a `${a:?m}` or `$(( ))` error
+/// path that leaves status 1 instead of 2, or that stores 1 into the status
+/// local and then 2 into another local right before the branch, no longer
+/// matches its plan (#166). The branch's status is what the status local
+/// holds, not what the last `local.set` of any local stored.
+#[test]
+fn kc900_validator_rejects_wrong_scope_exit_status() {
+    use kapsel_plan::ParamOp;
+    let p = plan(seq(vec![set(
+        "X",
+        cap(seq(vec![PStage::Call(callw(vec![
+            lit("echo"),
+            param("a", ParamOp::Error, lit("m")),
+            ar(bin(AO::Div, num(1), av("b"))),
+        ]))])),
+    )]));
+    let good = compile(&p).unwrap();
+    kapsel_compile::validate(&p, &good).unwrap();
+    let core = kapsel_compile::compile_core(&p).unwrap();
+    // Control: the unchanged core module, wrapped here, validates.
+    kapsel_compile::validate(&p, &wrap_core(&core)).unwrap();
+    for import in ["param", "arith-fail"] {
+        // i32.const 2 -> i32.const 1
+        let at = const_two_after(&good, import);
+        assert!(!at.is_empty(), "no i32.const 2 after {import}");
+        for at in at {
+            let mut bad = good.clone();
+            bad[at + 1] = 0x01;
+            let e = kapsel_compile::validate(&p, &bad).unwrap_err();
+            assert_eq!(e.code, code::VALIDATOR, "{import} at {at}: {e}");
+            assert!(
+                e.to_string().contains("ExitScope(Some(1))"),
+                "{import} at {at}: {e}"
+            );
+        }
+    }
+    // On the arith-fail path: [i32.const 2, local.set 0, br d] ->
+    // [i32.const 1, local.set 0, i32.const 2, local.set h, br d], h being
+    // the param handle's local, which nothing reads after this point.
+    let h = param_handle_local(&core);
+    // The zero-divisor check's path, the first of `/`'s two.
+    let at = const_two_after(&core, "arith-fail")[0];
+    assert_eq!(core[at..at + 5], [0x41, 0x02, 0x21, 0x00, 0x0c]);
+    let decoy = splice_code(&core, at, 4, &[0x41, 0x01, 0x21, 0x00, 0x41, 0x02, 0x21, h]);
+    let e = kapsel_compile::validate(&p, &wrap_core(&decoy)).unwrap_err();
+    assert_eq!(e.code, code::VALIDATOR, "{e}");
+    assert!(e.to_string().contains("ExitScope(None)"), "{e}");
+}
+
+/// The local the first `param` call's handle is stored into.
+fn param_handle_local(core: &[u8]) -> u8 {
+    use wasmparser::{Operator, Parser, Payload, TypeRef};
+    let mut names = Vec::new();
+    for p in Parser::new(0).parse_all(core) {
+        match p.unwrap() {
+            Payload::ImportSection(r) => {
+                for i in r.into_imports() {
+                    let i = i.unwrap();
+                    if let TypeRef::Func(_) = i.ty {
+                        names.push(i.name.to_string());
+                    }
+                }
+            }
+            Payload::CodeSectionEntry(body) => {
+                let mut ops = body.get_operators_reader().unwrap();
+                let mut after = false;
+                while !ops.eof() {
+                    match ops.read().unwrap() {
+                        Operator::Call { function_index } => {
+                            after = names[function_index as usize] == "param";
+                        }
+                        Operator::LocalSet { local_index } if after => {
+                            assert!(local_index < 0x80 && local_index != 0);
+                            return local_index as u8;
+                        }
+                        _ => after = false,
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("no param call")
+}

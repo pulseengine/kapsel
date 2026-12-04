@@ -19,8 +19,8 @@ rules_wasm_component, are in [kapsel#140](https://github.com/pulseengine/kapsel/
 |---|---|---|
 | v0.2.1, v0.2.2 | Path confinement of the JSON-config mode (shipped) | REQ-KS-001 to 005 |
 | v0.3.0 | **first shell**: check a command, compile it to a WASM component and run it | REQ-KS-010 to 019, 020, 022, 025 |
-| v0.4.0 | **sealed and composed**: cache, grants from zwinger, the `command` WIT, kiln | REQ-KS-021, 023, 024, 026 |
-| v0.5.0 | **native**: allowlisted native tools, git through the broker, kapsel in CI | REQ-KS-030 to 035 |
+| v0.4.0 | **wider and granted**: the wider shell subset, grants from zwinger, the `||` status model in ordeal | REQ-KS-023, 027, 029 |
+| v0.5.0 | **composed and native**: the `command` WIT, wasmtime and kiln differential, the playground, allowlisted native tools, git through the broker, kapsel in CI | REQ-KS-024, 026, 028, 030 to 035 |
 | v1.0.0 | **protected**: every kapsel step earns the word | REQ-KS-040, 041 |
 | backlog | gale and synth, Bazel under kapsel, the second batch of built-ins | REQ-KS-050 to 052 |
 
@@ -45,17 +45,18 @@ Owner decision 2026-11-27: every line, script and `-c` command is compiled and r
 
 **Stretch target:** kapsel check classifies every `run:` block in every pulseengine workflow with no parser crash, and every refusal rule has a planted script and control. The measure is the scanner report's crash count and the plant pack's rule coverage.
 
-### v0.4.0: sealed and composed
-- **Browser playground** (REQ-KS-028, owner 2026-11-28): stage 1 check-only, stage 2 runs against OPFS or a directory the user picks, which becomes the only grant. Published from each release tag; hosting agreed with pulseengine.eu.
+### v0.4.0: wider and granted
+Owner decision 2026-12-04: v0.4.0 ships the wider subset, the grants from zwinger and the `||` status model. The `command` WIT, the wasmtime and kiln differential, the browser playground and Bazel on kapsel (FEAT-KS-012) move to v0.5.0.
 - **Wider subset** (REQ-KS-027, owner 2026-11-28): `if`, `${x:-y}` operators, `{ }`, `$(( ))` proven with ordeal, and `case`, the five most-refused constructs in the v0.3.0 fleet scan (2,977 run: blocks, 56 accepted).
-- **Cache** (REQ-KS-021): keyed and signed; grants never compiled in.
-- **Executor and host** (REQ-KS-022, REQ-KS-023, DD-KS-007): ZWINGER_GRANTS, identity preopens, exit 78.
-- **The `command` WIT** (REQ-KS-024, DD-KS-006): built-ins move out of the host into composed components.
-- **Differential wasmtime and kiln** over a pinned corpus (REQ-KS-026, DD-KS-015).
+- **Grants from zwinger** (REQ-KS-023, DD-KS-007): ZWINGER_GRANTS, identity preopens, exit 78. When ZWINGER_PROFILE or ZWINGER_GRANTS is set, grants come only from ZWINGER_GRANTS; with neither set, the v0.3.0 standalone grants stay (owner, 2026-12-04).
+- **`||` status model** (REQ-KS-029): ordeal decides whether a right-hand side of `||` can fail, over a per-built-in status model.
 
-**Stretch target:** the workflow scanner accepts at least half of the fleet's run: blocks that use no native tool, up from 56 of 2,977 in v0.3.0, with zero wasmtime/kiln disagreements on the corpus. The measure is the scanner report on the v0.3.0 snapshot and the differential job's mismatch count.
+**Stretch target:** the workflow scanner accepts at least half of the fleet's run: blocks that use no native tool, up from 56 of 2,977 in v0.3.0. The measure is the scanner report on the v0.3.0 snapshot.
 
-### v0.5.0: native
+### v0.5.0: composed and native
+- **Browser playground** (REQ-KS-028, owner 2026-11-28; moved from v0.4.0 on 2026-12-04): stage 1 check-only, stage 2 runs against OPFS or a directory the user picks, which becomes the only grant. Published from each release tag; hosting agreed with pulseengine.eu.
+- **The `command` WIT** (REQ-KS-024, DD-KS-006; moved from v0.4.0): built-ins move out of the host into composed components.
+- **Differential wasmtime and kiln** over a pinned corpus (REQ-KS-026, DD-KS-015; moved from v0.4.0), with zero disagreements on the corpus.
 - **native-exec on wasmtime** (REQ-KS-030), matching kiln's SR-130, plus the per-tool host profile schema (REQ-KS-031, DD-KS-008, DD-KS-009).
 - **Per-child Landlock** on Linux (REQ-KS-032).
 - **The git broker** (REQ-KS-033, DD-KS-010).

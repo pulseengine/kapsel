@@ -131,7 +131,7 @@ artifacts:
     type: design-decision
     title: "One `command` WIT, tools composed with wac"
     status: approved
-    release: v0.4.0
+    release: v0.5.0
     description: "The interface every tool implements and how tools are combined."
     fields:
       decision: >
@@ -234,7 +234,7 @@ artifacts:
     type: design-decision
     title: "Bazel uses kapsel's JSON-config mode"
     status: implemented
-    release: v0.4.0
+    release: v0.5.0
     description: "The contract Bazel builds bind to."
     fields:
       decision: >
@@ -314,7 +314,7 @@ artifacts:
     type: design-decision
     title: "Differential execution on wasmtime and kiln over a pinned corpus"
     status: approved
-    release: v0.4.0
+    release: v0.5.0
     description: "How two runtimes check each other."
     fields:
       decision: >

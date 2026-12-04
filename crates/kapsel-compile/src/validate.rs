@@ -79,11 +79,14 @@ enum Ev {
     ArithDeclined,
     Else,
     End,
-    Return,
+    /// `return` with the plan's exit status: `Some(n)` for `i32.const n`,
+    /// `None` for a status computed at run time (the `exit` call's own).
+    Return(Option<u32>),
     ScopePush,
     ScopePop,
-    /// A branch to the end of the innermost open scope's block.
-    ExitScope,
+    /// A branch to the end of the innermost open scope's block, with the
+    /// status stored into the status local just before it, as for `Return`.
+    ExitScope(Option<u32>),
 }
 
 fn mismatch(msg: impl Into<String>) -> CompileError {
@@ -212,11 +215,8 @@ impl Expected {
                         let w = word(w, &mut none);
                         self.evs
                             .push(Ev::Param(name.clone(), param_op_index(*op), w, k));
-                        let exit = if self.scopes > 0 {
-                            Ev::ExitScope
-                        } else {
-                            Ev::Return
-                        };
+                        // POSIX 2.6.2: `:?` / `?` exits with status 2.
+                        let exit = self.exit(Some(2));
                         self.evs
                             .extend([Ev::If, exit, Ev::End, Ev::StoreCapture(k)]);
                         ids.push(k);
@@ -288,11 +288,9 @@ impl Expected {
                     stdin,
                     stdout,
                 });
-                let exit = if self.scopes > 0 {
-                    Ev::ExitScope
-                } else {
-                    Ev::Return
-                };
+                // KC-R20 / KC-R21: `exit n` ends the scope or the plan
+                // with the command's own status n.
+                let exit = self.exit(None);
                 self.evs.extend([Ev::If, exit, Ev::End]);
                 // KC-R23: with no command name, a call that succeeded takes
                 // the last capture's status.
@@ -348,13 +346,19 @@ impl Expected {
         }
     }
 
-    /// The exit path with status 2: the innermost scope, or the plan.
-    fn exit2(&mut self) {
-        let exit = if self.scopes > 0 {
-            Ev::ExitScope
+    /// The exit path: the innermost scope, or the plan, with `status`
+    /// (`None`: the status computed at run time).
+    fn exit(&self, status: Option<u32>) -> Ev {
+        if self.scopes > 0 {
+            Ev::ExitScope(status)
         } else {
-            Ev::Return
-        };
+            Ev::Return(status)
+        }
+    }
+
+    /// The exit path with status 2 (POSIX 2.8.1: an expansion error).
+    fn exit2(&mut self) {
+        let exit = self.exit(Some(2));
         self.evs.push(exit);
     }
 
@@ -783,9 +787,21 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
     };
     let mem = &m.memory;
 
+    // An exit's status: `Some(n)` for a compile-time constant n.
+    let status = |v: Option<Val>| match v {
+        Some(Val::Const(n)) => Some(n),
+        _ => None,
+    };
+    // The value the previous operator stored, when it was a `local.set` of
+    // the status local: the status a branch out of a scope leaves. Any
+    // other operator, a `local.set` of another local included, clears it.
+    let status_local = status_local(&m.run_body)?;
+    let mut stored: Option<Val> = None;
+
     let mut ops = m.run_body.get_operators_reader().map_err(err)?;
     while !ops.eof() {
         let op = ops.read().map_err(err)?;
+        let before = stored.take();
         match op {
             Operator::I32Const { value } => stack.push(Val::Const(value as u32)),
             Operator::LocalGet { local_index } => {
@@ -793,6 +809,9 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
             }
             Operator::LocalSet { local_index } => {
                 let v = pop(&mut stack)?;
+                if local_index == status_local {
+                    stored = Some(v);
+                }
                 // A local set more than once (the status) is not traced.
                 let v = if locals.contains_key(&local_index) {
                     Val::Unknown
@@ -988,12 +1007,19 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
                     if crossed {
                         return Err(mismatch("a branch leaves more than one scope"));
                     }
-                    evs.push(Ev::ExitScope);
+                    // A `br_if` takes its condition from the stack, so no
+                    // `local.set` comes right before it.
+                    let s = if matches!(op, Operator::BrIf { .. }) {
+                        None
+                    } else {
+                        status(before)
+                    };
+                    evs.push(Ev::ExitScope(s));
                 }
             }
             Operator::Return => {
-                pop(&mut stack)?;
-                evs.push(Ev::Return);
+                let v = pop(&mut stack)?;
+                evs.push(Ev::Return(status(Some(v))));
             }
             Operator::Call { function_index } => {
                 let name = m.import_names.get(function_index as usize).ok_or_else(|| {
@@ -1128,6 +1154,23 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
         }
     }
     Ok(evs)
+}
+
+/// The status local: the local `run` returns, read by its last two
+/// operators (`local.get s; end`).
+fn status_local(body: &wasmparser::FunctionBody<'_>) -> Result<u32, CompileError> {
+    let err = |e: wasmparser::BinaryReaderError| mismatch(e.to_string());
+    let mut ops = body.get_operators_reader().map_err(err)?;
+    let (mut prev, mut last) = (None, None);
+    while !ops.eof() {
+        prev = last.replace(ops.read().map_err(err)?);
+    }
+    match (prev, last) {
+        (Some(Operator::LocalGet { local_index }), Some(Operator::End)) => Ok(local_index),
+        _ => Err(mismatch(
+            "`run` does not end with `local.get <status>; end`",
+        )),
+    }
 }
 
 /// Records an arithmetic term and returns its value.

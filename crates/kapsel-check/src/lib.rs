@@ -319,6 +319,8 @@ pub fn check(source: &str, script: &ast::Script) -> CheckOutcome {
         findings: Vec::new(),
         grants: Grants::default(),
         cd_seen: false,
+        guarded: Vec::new(),
+        unguarded: Vec::new(),
     };
     let body = cx.lower_list(&script.items, false);
     let mut findings = cx.findings;
@@ -388,6 +390,11 @@ struct Cx<'a> {
     grants: Grants,
     /// A `cd` to something other than `.` has run: relative paths are unknown.
     cd_seen: bool,
+    /// Variables known to be non-empty where the command being lowered runs:
+    /// an earlier `test -n "$F" &&` of the same `&&` chain (KS-R017).
+    guarded: Vec<String>,
+    /// Variables set or unset since they were last guarded.
+    unguarded: Vec<String>,
 }
 
 impl Cx<'_> {
@@ -408,8 +415,10 @@ impl Cx<'_> {
         self.findings.push(f);
     }
 
-    /// `in_condition`: the list is a loop condition, whose status is tested.
-    fn lower_list(&mut self, items: &[ast::AndOrList], in_condition: bool) -> Vec<PAndOr> {
+    /// `tested`: the list's status is tested (a condition, or the body of a
+    /// compound whose own status is tested). A list's status is its last
+    /// item's, so only the last item counts as tested.
+    fn lower_list(&mut self, items: &[ast::AndOrList], tested: bool) -> Vec<PAndOr> {
         let mut out = Vec::with_capacity(items.len());
         for (n, i) in items.iter().enumerate() {
             if n + 1 < items.len()
@@ -423,24 +432,36 @@ impl Cx<'_> {
                     );
                 self.help(help_for(R014, ""));
             }
-            out.push(self.lower_and_or(i, in_condition));
+            out.push(self.lower_and_or(i, tested && n + 1 == items.len()));
         }
         out
     }
 
-    fn lower_and_or(&mut self, item: &ast::AndOrList, in_condition: bool) -> PAndOr {
+    fn lower_and_or(&mut self, item: &ast::AndOrList, tested: bool) -> PAndOr {
         let n = item.rest.len();
+        let outer = self.guarded.clone();
         // A pipeline followed by `&&`/`||` has its status tested.
-        let first = self.lower_pipeline(&item.first, in_condition || n > 0);
+        let first = self.lower_pipeline(&item.first, tested || n > 0);
         let mut rest = Vec::with_capacity(n);
         let mut prev_end = item.first.span.end;
+        // KS-R017: while the chain is all `&&` from its start, a pipeline
+        // runs only if every earlier one succeeded, so their `test -n "$F"`
+        // guards hold. From the first `||` on, only the outer guards hold.
+        let mut chain = true;
+        let mut prev = &item.first;
         for (i, (op, p)) in item.rest.iter().enumerate() {
             if *op == ast::AndOrOp::Or {
                 self.check_or_true(p, prev_end);
+                chain = false;
+                self.restore_guards(&outer);
+            } else if chain && let Some(name) = nonempty_guard(prev) {
+                self.guard(name);
             }
-            rest.push((*op, self.lower_pipeline(p, in_condition || i + 1 < n)));
+            rest.push((*op, self.lower_pipeline(p, tested || i + 1 < n)));
             prev_end = p.span.end;
+            prev = p;
         }
+        self.restore_guards(&outer);
         self.check_or_echo(item);
         PAndOr { first, rest }
     }
@@ -556,6 +577,7 @@ impl Cx<'_> {
                 let words: Vec<&ast::Word> = f.items.iter().collect();
                 self.check_assigning_operators(&words, &[]);
                 let items = f.items.iter().map(|w| self.lower_word(w)).collect();
+                self.unguard(std::slice::from_ref(&f.var));
                 let body = self.lower_list(&f.body, false);
                 PStage::For {
                     var: f.var.clone(),
@@ -568,6 +590,9 @@ impl Cx<'_> {
                     self.cd_seen = true;
                 }
                 let condition = self.lower_list(&w.condition, true);
+                // Only the last pass's body status becomes the loop's status;
+                // every earlier pass's is discarded, so a loop body is never
+                // tested, even when the loop's own status is.
                 let body = self.lower_list(&w.body, false);
                 PStage::While {
                     until: w.until,
@@ -579,15 +604,17 @@ impl Cx<'_> {
                 if i.lists().into_iter().any(contains_cd) {
                     self.cd_seen = true;
                 }
+                // The if's status is the last status of the body that ran
+                // (KS-R002 is quiet there when the if's status is tested).
                 let branches = i
                     .branches
                     .iter()
                     .map(|b| PIfBranch {
                         condition: self.lower_list(&b.condition, true),
-                        body: self.lower_list(&b.body, false),
+                        body: self.lower_list(&b.body, handled),
                     })
                     .collect();
-                let else_body = i.else_body.as_ref().map(|e| self.lower_list(e, false));
+                let else_body = i.else_body.as_ref().map(|e| self.lower_list(e, handled));
                 PStage::If {
                     branches,
                     else_body,
@@ -598,7 +625,7 @@ impl Cx<'_> {
                     self.cd_seen = true;
                 }
                 PStage::Brace {
-                    body: self.lower_list(&g.body, false),
+                    body: self.lower_list(&g.body, handled),
                 }
             }
             ast::Command::Case(k) => {
@@ -653,7 +680,7 @@ impl Cx<'_> {
                     .iter()
                     .map(|c| PCaseClause {
                         patterns: c.patterns.iter().map(|p| self.lower_word(p)).collect(),
-                        body: self.lower_list(&c.body, false),
+                        body: self.lower_list(&c.body, handled),
                     })
                     .collect();
                 PStage::Case { word, clauses }
@@ -718,7 +745,31 @@ impl Cx<'_> {
         };
         self.check_option_globs(s);
         self.collect_grants(&call, s, last);
+        self.unguard(&changed_vars(s));
         call
+    }
+
+    /// KS-R017: `name` is non-empty from here to the end of the `&&` chain.
+    fn guard(&mut self, name: String) {
+        self.unguarded.retain(|g| *g != name);
+        self.guarded.push(name);
+    }
+
+    /// A guard no longer holds once its variable may have changed, also
+    /// after the list that changed it ends.
+    fn unguard(&mut self, changed: &[String]) {
+        self.guarded.retain(|g| !changed.contains(g));
+        self.unguarded.extend(changed.iter().cloned());
+    }
+
+    /// Back to the guards that held before an and-or list, less any whose
+    /// variable it may have changed.
+    fn restore_guards(&mut self, outer: &[String]) {
+        self.guarded = outer
+            .iter()
+            .filter(|g| !self.unguarded.contains(g))
+            .cloned()
+            .collect();
     }
 
     /// Resolves `argv[0]` to a tool, reporting the most specific rule.
@@ -1671,9 +1722,15 @@ impl Cx<'_> {
                 .parts
                 .iter()
                 .any(|p| matches!(p, PPart::Lit { text, .. } if !text.is_empty()));
+            // A set, non-empty x (`test -n "$x" &&` before) is the value of
+            // each of these operators.
+            let guarded = self.guarded.contains(name);
             let never_empty = match op {
                 ast::ParamOp::Error | ast::ParamOp::Length => true,
-                ast::ParamOp::Default | ast::ParamOp::Assign => literal_default,
+                ast::ParamOp::Default | ast::ParamOp::Assign => literal_default || guarded,
+                ast::ParamOp::DefaultUnset
+                | ast::ParamOp::AssignUnset
+                | ast::ParamOp::ErrorUnset => guarded,
                 _ => false,
             };
             if !never_empty && name != "?" && name != "#" {
@@ -1690,7 +1747,7 @@ impl Cx<'_> {
             return;
         }
         if let Some(PPart::Var { name, .. }) = w.parts.first() {
-            if name == "?" || name == "#" {
+            if name == "?" || name == "#" || self.guarded.contains(name) {
                 return;
             }
             self.warn(
@@ -1740,6 +1797,55 @@ fn ends_with_cd(item: &ast::AndOrList) -> Option<ast::Span> {
             Some(s.span)
         }
         _ => None,
+    }
+}
+
+/// The variable a pipeline proves non-empty when it succeeds:
+/// `test -n "$F"`, `[ -n "$F" ]`, `test "$F"` or `[ "$F" ]`, with the
+/// operand exactly one quoted `$F`.
+fn nonempty_guard(p: &ast::Pipeline) -> Option<String> {
+    let [ast::Command::Simple(s)] = p.commands.as_slice() else {
+        return None;
+    };
+    if p.negated || !s.assignments.is_empty() {
+        return None;
+    }
+    let words: Vec<&ast::Word> = s.words.iter().collect();
+    let name = words.first().and_then(|w| literal_of(w))?;
+    let args: &[&ast::Word] = match (name.as_str(), &words[1..]) {
+        ("test", rest) => rest,
+        ("[", [rest @ .., close]) if literal_of(close).as_deref() == Some("]") => rest,
+        _ => return None,
+    };
+    let operand = match args {
+        [op, w] if literal_of(op).as_deref() == Some("-n") => w,
+        [w] => w,
+        _ => return None,
+    };
+    match operand.parts.as_slice() {
+        [ast::WordPart::DoubleQuoted { parts }] => match parts.as_slice() {
+            [ast::WordPart::Param { name }] => Some(name.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Variables a simple command may set or unset for the commands after it:
+/// a bare assignment, and the literal operands of `read` and `unset`.
+fn changed_vars(s: &ast::SimpleCommand) -> Vec<String> {
+    if s.words.is_empty() {
+        return s.assignments.iter().map(|a| a.name.clone()).collect();
+    }
+    match s.words.first().and_then(literal_of).as_deref() {
+        Some("read" | "unset") => s
+            .words
+            .iter()
+            .skip(1)
+            .filter_map(literal_of)
+            .filter(|w| !w.starts_with('-'))
+            .collect(),
+        _ => Vec::new(),
     }
 }
 

@@ -1609,3 +1609,83 @@ fn rm_danger_names_every_kind_of_word_part() {
         }
     }
 }
+
+/// #160 (REQ-KS-016): only the last item of a condition list is tested, and
+/// a compound's tested status is the last status of the body that ran. Each
+/// planted case fails on the code before the fix; each control passes on
+/// both.
+#[test]
+fn r002_is_judged_where_the_status_is_tested() {
+    // (source, KS-R002 warnings expected)
+    let cases: &[(&str, usize)] = &[
+        // Planted: an earlier item of a condition list is discarded.
+        ("if cat a 2>/dev/null; test -f b; then echo y; fi", 1),
+        ("while cat a 2>/dev/null; test -f b; do echo y; done", 1),
+        // Control: the last item of a condition is tested.
+        ("if test -f b; cat a 2>/dev/null; then echo y; fi", 0),
+        // Planted: the compound's status is tested and is the last status of
+        // the body that ran.
+        ("if test -f a; then cat a 2>/dev/null; fi || exit 1", 0),
+        (
+            "if test -f a; then echo y; else cat a 2>/dev/null; fi || exit 1",
+            0,
+        ),
+        ("{ echo x; cat a 2>/dev/null; } || exit 1", 0),
+        ("case $1 in a) cat a 2>/dev/null ;; esac || exit 1", 0),
+        ("! { cat a 2>/dev/null; }", 0),
+        ("if { cat a 2>/dev/null; }; then echo y; fi", 0),
+        // Controls: the compound's status is not tested, the command is not
+        // the body's last, or the body is a loop's (only the last pass's
+        // status reaches the loop; earlier passes' are discarded).
+        ("if test -f a; then cat a 2>/dev/null; fi", 1),
+        (
+            "if test -f a; then cat a 2>/dev/null; echo y; fi || exit 1",
+            1,
+        ),
+        ("{ cat a 2>/dev/null; echo x; } || exit 1", 1),
+        ("while test -f a; do cat a 2>/dev/null; done || exit 1", 1),
+        ("for f in a b; do cat \"$f\" 2>/dev/null; done || exit 1", 1),
+    ];
+    let wrong: Vec<_> = cases
+        .iter()
+        .map(|&(src, want)| (src, want, rules(src).iter().filter(|r| *r == R002).count()))
+        .filter(|&(_, want, got)| want != got)
+        .collect();
+    assert!(wrong.is_empty(), "(source, want, got): {wrong:#?}");
+}
+
+/// #160 (REQ-KS-016): KS-R017 is quiet after a `test -n "$F" &&` guard of
+/// the same `&&` chain, and only while the guard holds.
+#[test]
+fn r017_is_quiet_after_a_nonempty_guard() {
+    // (source, KS-R017 warnings expected)
+    let cases: &[(&str, usize)] = &[
+        // Planted: the guard is present.
+        ("test -n \"$F\" && test -f \"$F\"", 0),
+        ("[ -n \"$F\" ] && cat \"$F/x\"", 0),
+        ("test \"$F\" && echo go && cat \"$F/x\"", 0),
+        ("test -n \"$F\" && { cat \"$F/x\"; }", 0),
+        ("test -n \"$F\" && cat \"${F:-$G}/x\"", 0),
+        // Controls: no guard, a guard for another variable, an `||` in the
+        // chain, a guard in another list, a negated guard, the variable
+        // changed after it, or an operator that can empty a non-empty value.
+        ("test -f \"$F\"", 1),
+        ("test -n \"$G\" && test -f \"$F\"", 1),
+        ("test -n \"$F\" || test -f \"$F\"", 1),
+        ("test -n \"$F\" || echo no && cat \"$F/x\"", 1),
+        ("test -n \"$F\"; cat \"$F/x\"", 1),
+        ("! test -n \"$F\" && cat \"$F/x\"", 1),
+        ("test -n \"$F\" && F= && cat \"$F/x\"", 1),
+        ("test -n \"$F\" && { F=; cat \"$F/x\"; }", 1),
+        ("test -n \"$F\" && { F= || echo no; cat \"$F/x\"; }", 1),
+        ("test -n \"$F\" && for F in a; do cat \"$F/x\"; done", 1),
+        ("test -n \"$F\" && read F && cat \"$F/x\"", 1),
+        ("test -n \"$F\" && cat \"${F%/*}/x\"", 1),
+    ];
+    let wrong: Vec<_> = cases
+        .iter()
+        .map(|&(src, want)| (src, want, rules(src).iter().filter(|r| *r == R017).count()))
+        .filter(|&(_, want, got)| want != got)
+        .collect();
+    assert!(wrong.is_empty(), "(source, want, got): {wrong:#?}");
+}

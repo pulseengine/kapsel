@@ -21,6 +21,9 @@ mod runerr;
 mod shell;
 
 pub use builtins::xflags_for;
+/// The resolved grants, for the CLI's file name completion
+/// ([`Grants::visible`]): names are offered as listings show them.
+pub use grants::Grants;
 pub use runerr::{ErrorClass, RunError, help_for, regex_position};
 pub use shell::SharedBuf;
 use shell::{ROp, Shell, Sink, WPart, WRedirect, WWord};
@@ -34,15 +37,29 @@ mod bindings {
 }
 use bindings::kapsel::shell::host as wit;
 
+/// Where a session's grants come from: it decides what the help line of a
+/// refused path tells the user to change.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GrantSource {
+    /// The current directory and `--rw` / `--ro` (v0.3).
+    #[default]
+    Standalone,
+    /// ZWINGER_GRANTS: the zwinger profile decides (REQ-KS-023).
+    Zwinger,
+}
+
 /// Directories the session may touch. Fail closed: a path outside every grant
 /// is refused with an error, and the CLI exits 78 if a grant is invalid.
 #[derive(Debug, Clone, Default)]
 pub struct GrantSet {
+    /// Where the grants below come from.
+    pub source: GrantSource,
     pub read_write: Vec<PathBuf>,
     pub read_only: Vec<PathBuf>,
     /// Exact absolute paths (and everything under them) that may be read,
-    /// whether or not they exist yet: a plan's read grants, for
-    /// `kapsel --grants-from-plan` (testing REQ-KS-013).
+    /// whether or not they exist yet: the `read` entries of ZWINGER_GRANTS
+    /// (REQ-KS-023), or a plan's read grants for `kapsel --grants-from-plan`
+    /// (testing REQ-KS-013).
     pub paths_read: Vec<PathBuf>,
     /// Exact absolute paths (and everything under them) that may be written.
     pub paths_write: Vec<PathBuf>,
@@ -51,6 +68,14 @@ pub struct GrantSet {
     /// key directory, an explicit `--key` file and the module cache here.
     /// A grant that is one of them or lies inside one is refused.
     pub deny: Vec<PathBuf>,
+    /// Absolute paths no built-in may read (nor write): `deny_read` of
+    /// ZWINGER_GRANTS. A read grant inside one of them is a stated
+    /// exception for reads, as in zwinger; writes are refused whatever the
+    /// grants say. Matched by path and by file identity; a usability
+    /// pre-check, the kernel sandbox zwinger sets up enforces.
+    pub deny_read: Vec<PathBuf>,
+    /// Absolute paths no built-in may write: `deny_write` of ZWINGER_GRANTS.
+    pub deny_write: Vec<PathBuf>,
 }
 
 #[derive(Debug)]

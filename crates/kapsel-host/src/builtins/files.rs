@@ -119,9 +119,10 @@ pub fn rm(ctx: &mut Ctx, a: &[String]) -> i32 {
             }
         };
         // A path on the way to a denied path (kapsel's key or cache) is
-        // never removed, whether it is a directory or a symlink.
-        if ctx.sh.grants.holds_denied(&path) {
-            ctx.deny_msg(f, grants::GrantErr::Contains);
+        // never removed, whether it is a directory or a symlink; nor one on
+        // the way to a deny_read or deny_write path of ZWINGER_GRANTS.
+        if let Some(why) = ctx.sh.grants.holds(&path) {
+            ctx.deny_msg(f, why);
             status = 1;
             continue;
         }
@@ -370,8 +371,8 @@ fn transfer(ctx: &mut Ctx, ops: &[String], moving: bool, rec: bool, verbose: boo
         };
         // Moving a tree that holds a denied path (kapsel's key or cache)
         // would take the denied path along.
-        if moving && ctx.sh.grants.holds_denied(&sres) {
-            ctx.deny_msg(s, grants::GrantErr::Contains);
+        if let Some(why) = moving.then(|| ctx.sh.grants.holds(&sres)).flatten() {
+            ctx.deny_msg(s, why);
             status = 1;
             continue;
         }
@@ -420,8 +421,8 @@ fn transfer(ctx: &mut Ctx, ops: &[String], moving: bool, rec: bool, verbose: boo
         }
         // Nothing is put in place of a path on the way to kapsel's key or
         // cache (it would decide what the next run finds there).
-        if ctx.sh.grants.holds_denied(&target) {
-            ctx.deny_msg(&tshown, grants::GrantErr::Contains);
+        if let Some(why) = ctx.sh.grants.holds(&target) {
+            ctx.deny_msg(&tshown, why);
             status = 1;
             continue;
         }

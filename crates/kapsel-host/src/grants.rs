@@ -64,7 +64,7 @@ use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat};
 use rustix::io::Errno;
 
 use crate::runerr::ErrorClass;
-use crate::{GrantSet, HostError};
+use crate::{GrantSet, GrantSource, HostError};
 
 /// Why a path was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +80,14 @@ pub enum GrantErr {
     /// A directory reached again through `..` is not the one recorded on
     /// the way down (it was moved meanwhile): resolution fails closed.
     Moved,
+    /// The path is under a `deny_read` path of ZWINGER_GRANTS (and not
+    /// inside a read grant made inside it).
+    DenyRead,
+    /// The path is under a `deny_write` path of ZWINGER_GRANTS.
+    DenyWrite,
+    /// The path is on the way to a `deny_read` or `deny_write` path, so it
+    /// cannot be removed, moved or replaced as a whole.
+    HoldsDenied,
     /// The resolution itself failed with an operating system error.
     Io(Errno),
 }
@@ -94,6 +102,9 @@ impl GrantErr {
             GrantErr::Reserved => "reserved for kapsel's signing key or module cache".into(),
             GrantErr::Contains => "on the path to kapsel's signing key or module cache".into(),
             GrantErr::Moved => "a directory on the path moved while it was resolved".into(),
+            GrantErr::DenyRead => "denied by ZWINGER_GRANTS (deny_read)".into(),
+            GrantErr::DenyWrite => "denied by ZWINGER_GRANTS (deny_write)".into(),
+            GrantErr::HoldsDenied => "holds a path ZWINGER_GRANTS denies".into(),
             GrantErr::Io(e) => crate::shell::errstr(&io::Error::from(e)).into(),
         }
     }
@@ -101,7 +112,12 @@ impl GrantErr {
     /// The class a refusal is recorded under.
     pub fn class(self) -> ErrorClass {
         match self {
-            GrantErr::Outside | GrantErr::Reserved | GrantErr::Contains => ErrorClass::Grants,
+            GrantErr::Outside
+            | GrantErr::Reserved
+            | GrantErr::Contains
+            | GrantErr::DenyRead
+            | GrantErr::DenyWrite
+            | GrantErr::HoldsDenied => ErrorClass::Grants,
             GrantErr::Symlink | GrantErr::Loop => ErrorClass::Symlink,
             GrantErr::Moved => ErrorClass::Io,
             GrantErr::Io(e) => ErrorClass::of_io(&io::Error::from(e)),
@@ -112,6 +128,20 @@ impl GrantErr {
 /// The help line for a refusal of a denied path, recognized by the reason at
 /// the end of its stderr line; None for any other line.
 pub fn reserved_help(line: &str) -> Option<String> {
+    if [
+        GrantErr::DenyRead,
+        GrantErr::DenyWrite,
+        GrantErr::HoldsDenied,
+    ]
+    .iter()
+    .any(|e| line.ends_with(&*e.reason()))
+    {
+        return Some(
+            "the zwinger profile denies this path (deny_read or deny_write); kapsel cannot \
+             lift that: use another path, or change the profile"
+                .to_string(),
+        );
+    }
     [GrantErr::Reserved, GrantErr::Contains]
         .iter()
         .any(|e| line.ends_with(&*e.reason()))
@@ -120,6 +150,24 @@ pub fn reserved_help(line: &str) -> Option<String> {
              whatever the grants: use another path"
                 .to_string()
         })
+}
+
+/// The help line for a grants refusal under ZWINGER_GRANTS: the zwinger
+/// profile decides the grants, so it does not suggest `--rw` / `--ro`
+/// (refused there). None for another class or a standalone session, whose
+/// help comes from [`crate::help_for`].
+pub fn zwinger_help(
+    source: GrantSource,
+    class: ErrorClass,
+    operand: Option<&str>,
+) -> Option<String> {
+    (source == GrantSource::Zwinger && class == ErrorClass::Grants).then(|| {
+        format!(
+            "{} is outside ZWINGER_GRANTS: the zwinger profile decides the grants, so change \
+             the profile to reach it",
+            operand.map_or_else(|| "the path".to_string(), |o| format!("`{o}`"))
+        )
+    })
 }
 
 /// A failed file operation on a [`Target`]: a grant refusal (a denied
@@ -422,7 +470,7 @@ fn walk_from(
     let judge = |q: &Path| gate.map_or(Ok(()), |g| g.may_look_up(q));
     // Judges an object a lookup the gate allowed found: a denied identity
     // (another spelling of a denied path) stops the walk at once.
-    let judge_id = |id: FileId| gate.map_or(Ok(()), |g| g.may_use(id));
+    let judge_id = |q: &Path, id: FileId| gate.map_or(Ok(()), |g| g.may_use(q, id));
     if let Some(d) = start {
         here = d.path.clone();
         let names: Vec<&OsStr> = normal_names(&d.path);
@@ -501,7 +549,7 @@ fn walk_from(
         }
         match open_subdir(&*cur, &n) {
             Ok((fd, id)) => {
-                judge_id(id)?;
+                judge_id(&here.join(&n), id)?;
                 parent = Some(std::mem::replace(&mut cur, Arc::new(fd)));
                 here.push(&n);
                 stack.push(Frame { name: n, id });
@@ -543,7 +591,7 @@ fn walk_from(
                 other => {
                     let e = match other {
                         Ok(st) => {
-                            judge_id(stat_id(&st))?;
+                            judge_id(&here.join(&n), stat_id(&st))?;
                             if Meta(st).is_dir() {
                                 open_err
                             } else {
@@ -631,6 +679,8 @@ fn walk_from(
 struct Gate<'a> {
     g: &'a Grants,
     deny_ids: Vec<FileId>,
+    /// The identities of the deny_read paths ([`Grants::zw_read_ids`]).
+    zw_read_ids: Vec<FileId>,
 }
 
 impl Gate<'_> {
@@ -643,15 +693,23 @@ impl Gate<'_> {
             Err(GrantErr::Outside)
         } else if self.g.under_deny(q) {
             Err(GrantErr::Reserved)
+        } else if self.g.read_denied(q) && !self.g.on_the_way(q) {
+            // Nothing under a deny_read path is looked up, except on the
+            // way to a read grant made inside it.
+            Err(GrantErr::DenyRead)
         } else {
             Ok(())
         }
     }
 
-    /// Whether an object found by an allowed lookup may be used further.
-    fn may_use(&self, id: FileId) -> Result<(), GrantErr> {
+    /// Whether an object found by an allowed lookup, at physical path `q`,
+    /// may be used further: not a denied identity. A deny_read directory is
+    /// passed through only on the way to a read grant made inside it.
+    fn may_use(&self, q: &Path, id: FileId) -> Result<(), GrantErr> {
         if self.deny_ids.contains(&id) {
             Err(GrantErr::Reserved)
+        } else if self.zw_read_ids.contains(&id) && !self.g.on_the_way(q) {
+            Err(GrantErr::DenyRead)
         } else {
             Ok(())
         }
@@ -678,10 +736,17 @@ fn fold(p: &Path) -> Vec<String> {
 /// characters whose canonical decomposition is a single ASCII character
 /// (Kelvin sign, through lower-casing; Greek question mark; Greek varia).
 /// So every spelling APFS treats as equal to an ASCII name (`keys`,
-/// `cache`, `kapsel.key`) folds to the same string. Normalization variants
-/// of names that are not ASCII are not folded; those are refused by
-/// identity (the denied directories exist before a run starts).
+/// `cache`, `kapsel.key`) folds to the same string. The result is then put
+/// in Unicode normalization form D, so the NFC and NFD spellings of a name
+/// (one name on APFS) fold to one string too; a denied path that exists is
+/// also refused by identity.
 fn fold_name(n: &OsStr) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    fold_case(n).nfd().collect()
+}
+
+/// The case folding of [`fold_name`], before normalization.
+fn fold_case(n: &OsStr) -> String {
     let mut s = String::with_capacity(n.len());
     for ch in n.to_string_lossy().chars() {
         match ch {
@@ -734,6 +799,8 @@ pub enum WMode {
 /// A grant set with every directory canonicalized.
 #[derive(Debug, Clone, Default)]
 pub struct Grants {
+    /// Where the grants come from (`GrantSet::source`).
+    pub source: GrantSource,
     pub read_write: Vec<PathBuf>,
     pub read_only: Vec<PathBuf>,
     /// Exact paths, resolved but not required to exist (`GrantSet::paths_*`).
@@ -760,6 +827,24 @@ pub struct Grants {
     /// it lies outside the grants: absolute paths and symlinks reach the
     /// grants through it.
     roots: Vec<PathBuf>,
+    /// `GrantSet::deny_read` and `deny_write`, as given and resolved,
+    /// case-folded like `deny_folded`. Compared by path and, for the paths
+    /// that exist, by file identity like `deny`; the kernel sandbox zwinger
+    /// sets up enforces them, this is a usability pre-check.
+    deny_read_folded: Vec<Vec<String>>,
+    deny_write_folded: Vec<Vec<String>>,
+    /// The same paths, as given and resolved, for their identities.
+    zw_read_paths: Vec<PathBuf>,
+    zw_write_paths: Vec<PathBuf>,
+    /// The identities those paths, and every directory and symlink on the
+    /// way to them, had when the session started (as `start_ids` and
+    /// `start_protected`).
+    zw_start_read_ids: Vec<FileId>,
+    zw_start_write_ids: Vec<FileId>,
+    zw_start_protected: Vec<FileId>,
+    /// The read-only grant roots (resolved and as given), case-folded: a
+    /// read grant inside a deny_read path is a stated exception.
+    read_roots_folded: Vec<Vec<String>>,
 }
 
 impl Grants {
@@ -784,6 +869,18 @@ impl Grants {
             deny.push(exact(d)?);
             deny.push(d.clone());
         }
+        let both = |v: &[PathBuf]| -> Result<Vec<PathBuf>, HostError> {
+            let mut out = Vec::new();
+            for d in v {
+                out.push(exact(d)?);
+                out.push(d.clone());
+            }
+            Ok(out)
+        };
+        let zw_read_paths = both(&set.deny_read)?;
+        let zw_write_paths = both(&set.deny_write)?;
+        let deny_read_folded = zw_read_paths.iter().map(|d| fold(d)).collect();
+        let deny_write_folded = zw_write_paths.iter().map(|d| fold(d)).collect();
         let mut g = Self {
             read_write: set.read_write.iter().map(canon).collect::<Result<_, _>>()?,
             read_only: set.read_only.iter().map(canon).collect::<Result<_, _>>()?,
@@ -798,9 +895,21 @@ impl Grants {
             start_ids: Vec::new(),
             start_protected: Vec::new(),
             roots: Vec::new(),
+            deny_read_folded,
+            deny_write_folded,
+            read_roots_folded: Vec::new(),
+            source: set.source,
+            zw_read_paths,
+            zw_write_paths,
+            zw_start_read_ids: Vec::new(),
+            zw_start_write_ids: Vec::new(),
+            zw_start_protected: Vec::new(),
         };
         g.start_ids = g.deny_ids();
         g.start_protected = g.protected_ids();
+        g.zw_start_read_ids = g.zw_read_ids();
+        g.zw_start_write_ids = g.zw_write_ids();
+        g.zw_start_protected = g.zw_protected_ids();
         let given = set
             .read_write
             .iter()
@@ -824,6 +933,13 @@ impl Grants {
             .cloned()
             .chain(given)
             .collect();
+        g.read_roots_folded = g
+            .read_only
+            .iter()
+            .chain(&g.paths_read)
+            .chain(set.read_only.iter().chain(&set.paths_read))
+            .map(|p| fold(p))
+            .collect();
         // No grant may be a denied path or lie inside one.
         for p in g
             .read_write
@@ -841,6 +957,120 @@ impl Grants {
             }
         }
         Ok(g)
+    }
+
+    /// True when the physical path `p` may not be read under `deny_read`:
+    /// it lies under a deny_read path, and not inside a read grant made
+    /// strictly inside that path (zwinger's stated exception: one public key
+    /// in a secrets directory). Compared on case-folded names like
+    /// [`Grants::under_deny`], so it over-refuses on a case-sensitive file
+    /// system rather than under-refuse on a case-insensitive one.
+    fn read_denied(&self, p: &Path) -> bool {
+        if self.deny_read_folded.is_empty() {
+            return false;
+        }
+        let p = fold(p);
+        self.deny_read_folded.iter().any(|d| {
+            p.starts_with(d)
+                && !self
+                    .read_roots_folded
+                    .iter()
+                    .any(|r| r.len() > d.len() && r.starts_with(d) && p.starts_with(r))
+        })
+    }
+
+    /// True when the physical path `p` lies inside a read grant made
+    /// strictly inside a deny_read path (the stated exception, for reads).
+    fn read_exception(&self, p: &Path) -> bool {
+        let p = fold(p);
+        self.read_roots_folded.iter().any(|r| {
+            p.starts_with(r)
+                && self
+                    .deny_read_folded
+                    .iter()
+                    .any(|d| r.len() > d.len() && r.starts_with(d))
+        })
+    }
+
+    /// The identities of `paths` now (symlinks followed), with `start`.
+    fn ids_of(paths: &[PathBuf], start: &[FileId]) -> Vec<FileId> {
+        let mut v = start.to_vec();
+        for id in paths.iter().filter_map(|d| target_id(d)) {
+            if !v.contains(&id) {
+                v.push(id);
+            }
+        }
+        v
+    }
+
+    /// The identities of the deny_read paths that exist, now and at start.
+    fn zw_read_ids(&self) -> Vec<FileId> {
+        Self::ids_of(&self.zw_read_paths, &self.zw_start_read_ids)
+    }
+
+    /// The identities of the deny_write paths that exist, now and at start.
+    fn zw_write_ids(&self) -> Vec<FileId> {
+        Self::ids_of(&self.zw_write_paths, &self.zw_start_write_ids)
+    }
+
+    /// The identities of every deny_read and deny_write path and of each
+    /// directory and symlink on the way to one, now and at start.
+    fn zw_protected_ids(&self) -> Vec<FileId> {
+        let mut v = self.zw_start_protected.clone();
+        for d in self.zw_read_paths.iter().chain(&self.zw_write_paths) {
+            for a in d.ancestors() {
+                v.extend(own_id(a));
+                v.extend(target_id(a));
+            }
+        }
+        v
+    }
+
+    /// Why the target may not be read (`write` false) or written under
+    /// ZWINGER_GRANTS' deny lists, if it may not. A deny path matches by its
+    /// case-folded, normalized path and by the file identity of the path and
+    /// of the directories held on the way to the target. A write is refused
+    /// under deny_read whatever the grants say; the read grant exception
+    /// inside deny_read applies to reads only.
+    fn zw_denied(&self, t: &Target, write: bool) -> Option<GrantErr> {
+        if self.zw_read_paths.is_empty() && self.zw_write_paths.is_empty() {
+            return None;
+        }
+        let own = t.own_id();
+        let hit = |paths: &[Vec<String>], ids: &[FileId]| {
+            let f = fold(&t.path);
+            paths.iter().any(|d| f.starts_with(d))
+                || t.chain.iter().any(|c| ids.contains(c))
+                || own.is_some_and(|id| ids.contains(&id))
+        };
+        if !self.zw_read_paths.is_empty() {
+            let ids = self.zw_read_ids();
+            // The deny_read path itself is never read or written.
+            let itself = own.is_some_and(|id| ids.contains(&id));
+            if itself
+                || (hit(&self.deny_read_folded, &ids) && (write || !self.read_exception(&t.path)))
+            {
+                return Some(GrantErr::DenyRead);
+            }
+        }
+        if write
+            && !self.zw_write_paths.is_empty()
+            && hit(&self.deny_write_folded, &self.zw_write_ids())
+        {
+            return Some(GrantErr::DenyWrite);
+        }
+        None
+    }
+
+    /// True when the physical path `p` is a deny_read or deny_write path or
+    /// one of its ancestors: removing, moving or replacing it as a whole
+    /// would take the denied path along.
+    fn on_the_way_to_zw_deny(&self, p: &Path) -> bool {
+        let p = fold(p);
+        self.deny_read_folded
+            .iter()
+            .chain(&self.deny_write_folded)
+            .any(|d| d.starts_with(&p))
     }
 
     /// True when the configured grant `p` is a denied path or lies inside
@@ -940,6 +1170,7 @@ impl Grants {
         Gate {
             g: self,
             deny_ids: self.deny_ids(),
+            zw_read_ids: self.zw_read_ids(),
         }
     }
 
@@ -956,6 +1187,8 @@ impl Grants {
             Err(GrantErr::Outside)
         } else if self.denied(t) {
             Err(GrantErr::Reserved)
+        } else if let Some(e) = self.zw_denied(t, write) {
+            Err(e)
         } else {
             Ok(())
         }
@@ -966,6 +1199,11 @@ impl Grants {
         let id = fstat_id(fd)?;
         if self.deny_ids().contains(&id) {
             return Err(FsErr::Grant(GrantErr::Reserved));
+        }
+        // A deny_read path itself is never opened (a read grant inside it
+        // names other objects).
+        if !self.zw_read_paths.is_empty() && self.zw_read_ids().contains(&id) {
+            return Err(FsErr::Grant(GrantErr::DenyRead));
         }
         Ok(())
     }
@@ -987,7 +1225,40 @@ impl Grants {
     /// True when the physical path `p` lies inside a grant that allows
     /// reading (no denial considered, nothing probed).
     pub fn readable_path(&self, p: &Path) -> bool {
-        self.in_grants(p, false) && !self.under_deny(p)
+        self.in_grants(p, false) && !self.under_deny(p) && !self.read_denied(p)
+    }
+
+    /// True when the existing path `p` may be shown to the user by name
+    /// (the prompt's file name completion): it resolves inside a grant that
+    /// allows reading, and neither it nor a directory on its way is denied,
+    /// by path or by identity, as listings judge their entries. Outside the
+    /// run, so it may resolve `p` with the process's own lookups.
+    pub fn visible(&self, p: &Path) -> bool {
+        let Ok(c) = p.canonicalize() else {
+            return false;
+        };
+        if !self.readable_path(&c) {
+            return false;
+        }
+        let deny = self.deny_ids();
+        let zw = if self.zw_read_paths.is_empty() {
+            Vec::new()
+        } else {
+            self.zw_read_ids()
+        };
+        let exception = self.read_exception(&c);
+        let own = [own_id(p), own_id(&c)];
+        if own
+            .iter()
+            .flatten()
+            .any(|id| deny.contains(id) || zw.contains(id))
+        {
+            return false;
+        }
+        !c.ancestors()
+            .skip(1)
+            .filter_map(own_id)
+            .any(|id| deny.contains(&id) || (zw.contains(&id) && !exception))
     }
 
     /// Resolves an operand without following a final symlink and checks it
@@ -1057,6 +1328,25 @@ impl Grants {
             return false;
         };
         self.protected_ids().contains(&id)
+    }
+
+    /// Why removing, moving or replacing the target as a whole is refused,
+    /// if it is: it holds kapsel's key or cache ([`Grants::holds_denied`]),
+    /// or it is a deny_read or deny_write path of ZWINGER_GRANTS or on the
+    /// way to one: by path, or by identity against every deny path and every
+    /// directory and symlink on the way to one.
+    pub fn holds(&self, t: &Target) -> Option<GrantErr> {
+        if self.holds_denied(t) {
+            Some(GrantErr::Contains)
+        } else if self.on_the_way_to_zw_deny(&t.path)
+            || (!(self.zw_read_paths.is_empty() && self.zw_write_paths.is_empty())
+                && t.own_id()
+                    .is_some_and(|id| self.zw_protected_ids().contains(&id)))
+        {
+            Some(GrantErr::HoldsDenied)
+        } else {
+            None
+        }
     }
 }
 
@@ -1441,15 +1731,21 @@ impl DirH {
     /// The directory's entries, denied ones (by path or identity) left out.
     pub fn list(&self, g: &Grants) -> Result<Vec<OsString>, FsErr> {
         let names = read_names(&self.fd)?;
-        if g.deny.is_empty() {
+        if g.deny.is_empty() && g.deny_read_folded.is_empty() {
             return Ok(names);
         }
-        let ids = g.deny_ids();
+        let mut ids = g.deny_ids();
+        // A deny_read entry is left out too, by path or identity, so
+        // listings and recursive walks (grep -r, cp -r) pass it by.
+        if !g.zw_read_paths.is_empty() {
+            ids.extend(g.zw_read_ids());
+        }
         Ok(names
             .into_iter()
             .filter(|n| {
                 let p = self.path.join(n);
                 !(g.under_deny(&p)
+                    || g.read_denied(&p)
                     || lstat_at(&*self.fd, n).is_ok_and(|s| ids.contains(&stat_id(&s))))
             })
             .collect())

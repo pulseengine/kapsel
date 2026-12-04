@@ -43,6 +43,7 @@ pub struct Editor {
     prompt: KapselPrompt,
     cwd: std::sync::Arc<std::sync::Mutex<PathBuf>>,
     grants: std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>,
+    check: std::sync::Arc<std::sync::Mutex<Option<kapsel_host::Grants>>>,
 }
 
 impl Editor {
@@ -75,6 +76,7 @@ impl Editor {
         ));
         // Until the session says otherwise, nothing is granted to complete.
         let grants = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let check = std::sync::Arc::new(std::sync::Mutex::new(None));
         let rl = Reedline::create()
             .with_history(history)
             .with_validator(Box::new(KapselValidator))
@@ -83,6 +85,7 @@ impl Editor {
             .with_completer(Box::new(KapselCompleter {
                 cwd: cwd.clone(),
                 grants: grants.clone(),
+                check: check.clone(),
             }))
             .with_menu(ReedlineMenu::EngineCompleter(Box::new(
                 ColumnarMenu::default().with_name("completion_menu"),
@@ -94,6 +97,7 @@ impl Editor {
             prompt: KapselPrompt,
             cwd,
             grants,
+            check,
         })
     }
 
@@ -106,9 +110,14 @@ impl Editor {
 
     /// Tells the completer the session's grants (the directories it may
     /// read): file names outside them are never offered.
-    pub fn set_grants(&mut self, dirs: Vec<PathBuf>) {
+    /// `check` is the host's view of them: a name it would not list (a
+    /// denied path, by path or identity) is not offered either.
+    pub fn set_grants(&mut self, dirs: Vec<PathBuf>, check: Option<kapsel_host::Grants>) {
         if let Ok(mut g) = self.grants.lock() {
             *g = dirs;
+        }
+        if let Ok(mut c) = self.check.lock() {
+            *c = check;
         }
     }
 
@@ -366,6 +375,7 @@ pub fn slot(prefix: &str) -> Slot<'_> {
 pub struct KapselCompleter {
     cwd: std::sync::Arc<std::sync::Mutex<PathBuf>>,
     grants: std::sync::Arc<std::sync::Mutex<Vec<PathBuf>>>,
+    check: std::sync::Arc<std::sync::Mutex<Option<kapsel_host::Grants>>>,
 }
 
 /// `p` made absolute against `dir` with `.` and `..` applied lexically.
@@ -426,11 +436,26 @@ fn reach(base: &std::path::Path, grants: &[PathBuf]) -> Reach {
 /// Suggestions for the word ending at byte `pos` of `line`; `dir` is where
 /// file names come from, and only names under `grants` (the session's
 /// read-write and read-only directories) are offered.
+#[cfg(test)]
 pub fn complete_in(
     line: &str,
     pos: usize,
     dir: &std::path::Path,
     grants: &[PathBuf],
+) -> Vec<Suggestion> {
+    complete_with(line, pos, dir, grants, &|_| true)
+}
+
+/// Suggestions as `complete_in` gives them, offering a file name only when `visible` says the host
+/// would list that path ([`kapsel_host::Grants::visible`]): a denied path
+/// (kapsel's key or cache, a deny_read path of ZWINGER_GRANTS) is not
+/// offered, and a denied directory is not read.
+pub fn complete_with(
+    line: &str,
+    pos: usize,
+    dir: &std::path::Path,
+    grants: &[PathBuf],
+    visible: &dyn Fn(&std::path::Path) -> bool,
 ) -> Vec<Suggestion> {
     let pos = pos.min(line.len());
     if !line.is_char_boundary(pos) {
@@ -475,9 +500,11 @@ pub fn complete_in(
             let entries: Vec<(String, bool)> = match reach(&base, grants) {
                 Reach::Nothing => return Vec::new(),
                 Reach::Toward(names) => names.into_iter().map(|n| (n, true)).collect(),
+                Reach::Inside if !visible(&base) => return Vec::new(),
                 Reach::Inside => match std::fs::read_dir(&base) {
                     Ok(rd) => rd
                         .flatten()
+                        .filter(|e| visible(&e.path()))
                         .filter_map(|e| {
                             let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
                             Some((e.file_name().into_string().ok()?, is_dir))
@@ -536,7 +563,15 @@ impl Completer for KapselCompleter {
             .map(|d| d.clone())
             .unwrap_or_else(|_| PathBuf::from("."));
         let grants = self.grants.lock().map(|g| g.clone()).unwrap_or_default();
-        CompletionResult::fresh(complete_in(line, pos, &dir, &grants))
+        let check = self.check.lock().ok();
+        // Without the host's view of the grants, nothing is offered.
+        let visible = |p: &std::path::Path| {
+            check
+                .as_ref()
+                .and_then(|c| c.as_ref())
+                .is_some_and(|g| g.visible(p))
+        };
+        CompletionResult::fresh(complete_with(line, pos, &dir, &grants, &visible))
     }
 }
 
@@ -724,6 +759,56 @@ mod tests {
         assert!(!v("cat ../").iter().any(|s| s.contains("secret")));
         // No grants, no names.
         assert!(complete_in("cat m", 5, &cwd, &[]).is_empty());
+    }
+
+    /// Completion offers a name only when the host would list it: a
+    /// deny_read entry (by path, and a hard link to one by identity), the
+    /// inside of a deny_read directory and kapsel's key directory are not
+    /// offered. Control: without the host's check the same names appear,
+    /// and the other names are offered with it.
+    #[test]
+    fn completion_leaves_out_what_the_host_denies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().canonicalize().unwrap().join("repo");
+        for d in ["sec", "keys", "src"] {
+            std::fs::create_dir_all(repo.join(d)).unwrap();
+        }
+        for f in [".env", "ok.txt", "sec/priv.txt", "keys/k"] {
+            std::fs::write(repo.join(f), "").unwrap();
+        }
+        std::fs::hard_link(repo.join(".env"), repo.join("envlink")).unwrap();
+        let set = kapsel_host::GrantSet {
+            source: kapsel_host::GrantSource::Zwinger,
+            paths_write: vec![repo.clone()],
+            deny_read: vec![repo.join(".env"), repo.join("sec")],
+            deny: vec![repo.join("keys")],
+            ..Default::default()
+        };
+        let g = kapsel_host::Grants::new(&set).unwrap();
+        let grants = vec![repo.clone()];
+        let with = |line: &str| -> Vec<String> {
+            complete_with(line, line.len(), &repo, &grants, &|p| g.visible(p))
+                .into_iter()
+                .map(|s| s.value)
+                .collect()
+        };
+        let without = |line: &str| -> Vec<String> {
+            complete_in(line, line.len(), &repo, &grants)
+                .into_iter()
+                .map(|s| s.value)
+                .collect()
+        };
+        assert_eq!(with("cat "), vec!["ok.txt", "src/"]);
+        assert!(with("cat .").is_empty(), "{:?}", with("cat ."));
+        assert!(with("cat sec/").is_empty());
+        assert!(with("cat keys/").is_empty());
+        // Control.
+        assert_eq!(
+            without("cat "),
+            vec!["envlink", "keys/", "ok.txt", "sec/", "src/"]
+        );
+        assert_eq!(without("cat ."), vec![".env"]);
+        assert_eq!(without("cat sec/"), vec!["sec/priv.txt"]);
     }
 
     #[test]

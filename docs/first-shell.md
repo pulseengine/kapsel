@@ -65,7 +65,8 @@ in the PR. A workstream that needs a breaking change stops and reports it instea
 - **A dynamic command name** (`$CMD args`) is refused.
 - **Grants:** the session may read and write the current directory and nothing else unless
   `--rw DIR` / `--ro DIR` add more. A path outside every grant fails the built-in with exit 1 and a
-  message; it never touches the file. `ZWINGER_GRANTS` (REQ-KS-023) replaces the flags in v0.4.
+  message; it never touches the file. Under zwinger, `ZWINGER_GRANTS` (REQ-KS-023) replaces the
+  current directory and the flags: see [grants.md](grants.md).
   For testing REQ-KS-013 only, `--grants-from-plan` grants exactly the plan's read and write
   paths and not the current directory (refused when the plan's grants are dynamic), and
   `--drop-grant PATH` leaves one of them out. Both refuse to start (exit 64) unless
@@ -94,9 +95,9 @@ in the PR. A workstream that needs a breaking change stops and reports it instea
   operation, whether or not anything exists there yet; on APFS (case-insensitive by default)
   those spellings name the same object. Before a run starts, kapsel creates the key directory
   (mode 0700) and the cache directory when they are missing, also when `--key` is given, so
-  they always exist and are also denied by identity from the start of the session; that covers
-  Unicode normalization variants of a non-ASCII `KAPSEL_HOME`, which the comparison does not
-  fold. On a case-sensitive file system the comparison over-refuses: a file of your own named
+  they always exist and are also denied by identity from the start of the session. The
+  comparison also puts each name in Unicode normalization form D, so the NFC and NFD
+  spellings of a non-ASCII name (one name on APFS) compare equal. On a case-sensitive file system the comparison over-refuses: a file of your own named
   `KEYS` or `Cache` next to `keys` and `cache` in `$KAPSEL_HOME` (or `K.PEM` beside a `--key
   k.pem`) is unreachable from a run, and listings leave it out.
 - **The object checked is the object used** (grants and the carve-out alike): the host resolves

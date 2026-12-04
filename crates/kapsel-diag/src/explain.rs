@@ -547,6 +547,20 @@ What to do instead:
 - Run kapsel from a directory that contains the files, or
 - grant the directory on kapsel's command line: `kapsel --ro /etc -c ...`
   to read, `--rw DIR` to write.
+
+Under zwinger (ZWINGER_PROFILE or ZWINGER_GRANTS is set), the grants are
+the plan zwinger enforces, read from ZWINGER_GRANTS (schema
+zwinger.grants.v1): each `read` path read only, each `write` path read and
+write, and nothing else, not even the current directory. `--rw` and `--ro`
+are refused (exit 64). A path under `deny_read` cannot be read (except
+inside a read grant made inside it) and cannot be written at all; one under
+`deny_write` cannot be written; kapsel refuses them before the kernel
+sandbox would. kapsel exits 78 before it runs anything when ZWINGER_GRANTS
+is missing, empty, not JSON, of another schema, has an unknown, missing or
+repeated key, an entry that is not a string or not an absolute path, or has
+a `.`, `..` or empty component or a trailing `/`, or a non-empty `exec`
+(kapsel runs no native tools before v0.5). To reach another path there, change the zwinger
+profile; kapsel cannot widen it.
 ";
 
 const E_SYMLINK: &str = "\

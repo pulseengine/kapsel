@@ -17,15 +17,20 @@
 use std::collections::BTreeMap;
 
 use kapsel_plan::{
-    PAndOr, PIfBranch, PPart, PPipeline, PRedirect, PRedirectTarget, PStage, PWord, Plan,
+    Arith, ArithOp, PAndOr, PIfBranch, PPart, PPipeline, PRedirect, PRedirectTarget, PStage, PWord,
+    Plan,
 };
 use wasmparser::{
     ComponentExternalKind, DataKind, ExternalKind, Operator, Parser, Payload, TypeRef, Validator,
     WasmFeatures,
 };
 
+use crate::layout::{
+    ARITH_FAULT_DIV_OVERFLOW, ARITH_FAULT_DIV_ZERO, ARITH_FAULT_SHIFT, ARITH_RET_DISC,
+    ARITH_RET_VALUE,
+};
 use crate::layout::{ASSIGN_SIZE, PART_SIZE, REDIRECT_SIZE, WORD_SIZE};
-use crate::lower::{IMPORTS, param_op_index, redirect_op_index};
+use crate::lower::{IMPORTS, arith_shape, param_op_index, redirect_op_index};
 use crate::{CompileError, HOST_INTERFACE, code};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +65,18 @@ enum Ev {
     Block,
     Loop,
     If,
+    /// An `if` whose condition is an arithmetic value, with that value.
+    IfOn(String),
+    /// `arith-get(name)`.
+    ArithGet(String),
+    /// `arith-set(name, value)`.
+    ArithSet(String, String),
+    /// `arith-fail(fault)`.
+    ArithFail(u32),
+    /// `arith-text(value)`; its handle is numbered with the pipes.
+    ArithText(String, u32),
+    /// A `$(( ))` the compiler declines (KD-12); never derived.
+    ArithDeclined,
     Else,
     End,
     Return,
@@ -204,6 +221,19 @@ impl Expected {
                             .extend([Ev::If, exit, Ev::End, Ev::StoreCapture(k)]);
                         ids.push(k);
                     }
+                    PPart::Arith { expr, .. } => {
+                        // KC-R28: the expression's events, then its text
+                        // into a pipe stored in the slot.
+                        if arith_shape(expr).is_err() {
+                            self.evs.push(Ev::ArithDeclined);
+                            continue;
+                        }
+                        let v = self.arith(expr);
+                        let k = self.pipes;
+                        self.pipes += 1;
+                        self.evs.extend([Ev::ArithText(v, k), Ev::StoreCapture(k)]);
+                        ids.push(k);
+                    }
                     _ => {}
                 }
             }
@@ -318,6 +348,131 @@ impl Expected {
         }
     }
 
+    /// The exit path with status 2: the innermost scope, or the plan.
+    fn exit2(&mut self) {
+        let exit = if self.scopes > 0 {
+            Ev::ExitScope
+        } else {
+            Ev::Return
+        };
+        self.evs.push(exit);
+    }
+
+    /// An error check: when `cond` holds, `arith-fail(fault)` and exit 2.
+    fn arith_check(&mut self, cond: String, fault: u32) {
+        self.evs.extend([Ev::IfOn(cond), Ev::ArithFail(fault)]);
+        self.exit2();
+        self.evs.push(Ev::End);
+    }
+
+    /// The events of evaluating `e` (POSIX 2.6.4, signed 64-bit, with the
+    /// errors as KC-R28 states them) and its value as a term. Operands are
+    /// evaluated left to right; `&&`, `||` and `?:` evaluate only the operand
+    /// that decides; a variable that is not a number exits 2. Depth is
+    /// bounded by `arith_shape`, checked before this runs.
+    fn arith(&mut self, e: &Arith) -> String {
+        match e {
+            Arith::Num { value } => value.to_string(),
+            Arith::Var { name } => self.arith_var(name),
+            Arith::Unary { op, arg } => {
+                let a = self.arith(arg);
+                match op {
+                    ArithOp::Neg => format!("(sub 0 {a})"),
+                    ArithOp::Not => format!("(ext (eqz {a}))"),
+                    ArithOp::BitNot => format!("(xor {a} -1)"),
+                    _ => a,
+                }
+            }
+            Arith::Binary {
+                op: op @ (ArithOp::And | ArithOp::Or),
+                lhs,
+                rhs,
+            } => {
+                let a = self.arith(lhs);
+                let (cond, short) = if *op == ArithOp::And {
+                    (format!("(eqz {a})"), "0")
+                } else {
+                    (format!("(not (eqz {a}))"), "1")
+                };
+                self.evs.extend([Ev::IfOn(cond.clone()), Ev::Else]);
+                let b = self.arith(rhs);
+                self.evs.push(Ev::End);
+                format!("(if {cond} {short} (ext (ne {b} 0)))")
+            }
+            Arith::Binary { op, lhs, rhs } => {
+                let a = self.arith(lhs);
+                let b = self.arith(rhs);
+                self.arith_op(*op, a, b)
+            }
+            Arith::Cond { cond, then, other } => {
+                let c = self.arith(cond);
+                let c = format!("(ne {c} 0)");
+                self.evs.push(Ev::IfOn(c.clone()));
+                let t = self.arith(then);
+                self.evs.push(Ev::Else);
+                let o = self.arith(other);
+                self.evs.push(Ev::End);
+                format!("(if {c} {t} {o})")
+            }
+            Arith::Assign { name, op, value } => {
+                let v = match op {
+                    Some(op) => {
+                        // sh evaluates the value, then reads the name.
+                        let v = self.arith(value);
+                        let old = self.arith_var(name);
+                        self.arith_op(*op, old, v)
+                    }
+                    None => self.arith(value),
+                };
+                self.evs.push(Ev::ArithSet(name.clone(), v.clone()));
+                v
+            }
+        }
+    }
+
+    fn arith_var(&mut self, name: &str) -> String {
+        self.evs.extend([
+            Ev::ArithGet(name.to_owned()),
+            Ev::IfOn("(not (some))".into()),
+        ]);
+        self.exit2();
+        self.evs.push(Ev::End);
+        format!("${name}")
+    }
+
+    fn arith_op(&mut self, op: ArithOp, a: String, b: String) -> String {
+        let f = |name: &str| format!("({name} {a} {b})");
+        let cmp = |name: &str| format!("(ext ({name} {a} {b}))");
+        match op {
+            ArithOp::Add => f("add"),
+            ArithOp::Sub => f("sub"),
+            ArithOp::Mul => f("mul"),
+            ArithOp::Div | ArithOp::Rem => {
+                self.arith_check(format!("(eqz {b})"), ARITH_FAULT_DIV_ZERO);
+                self.arith_check(
+                    format!("(and32 (eq {a} {}) (eq {b} -1))", i64::MIN),
+                    ARITH_FAULT_DIV_OVERFLOW,
+                );
+                f(if op == ArithOp::Div { "div_s" } else { "rem_s" })
+            }
+            ArithOp::Shl | ArithOp::Shr => {
+                self.arith_check(format!("(ge_u {b} 64)"), ARITH_FAULT_SHIFT);
+                f(if op == ArithOp::Shl { "shl" } else { "shr_s" })
+            }
+            ArithOp::Lt => cmp("lt_s"),
+            ArithOp::Le => cmp("le_s"),
+            ArithOp::Gt => cmp("gt_s"),
+            ArithOp::Ge => cmp("ge_s"),
+            ArithOp::Eq => cmp("eq"),
+            ArithOp::Ne => cmp("ne"),
+            ArithOp::BitAnd => f("and"),
+            ArithOp::BitXor => f("xor"),
+            ArithOp::BitOr => f("or"),
+            // `arith_shape` declines these as binary operators.
+            _ => "(declined)".into(),
+        }
+    }
+
     /// Each branch: its condition, then `if` (status 0) its body, `else` the
     /// rest of the chain or the `else` body.
     fn if_chain(
@@ -357,9 +512,9 @@ fn word(w: &PWord, ids: &mut impl Iterator<Item = u32>) -> String {
             PPart::Lit { text, quoted } => render_part(0, text, *quoted, None),
             PPart::Var { name, quoted } => render_part(1, name, *quoted, None),
             PPart::Glob { pattern } => render_part(2, pattern, false, None),
-            PPart::Capture { quoted, .. } | PPart::Param { quoted, .. } => {
-                render_part(3, "", *quoted, ids.next())
-            }
+            PPart::Capture { quoted, .. }
+            | PPart::Param { quoted, .. }
+            | PPart::Arith { quoted, .. } => render_part(3, "", *quoted, ids.next()),
         })
         .collect()
 }
@@ -380,6 +535,9 @@ fn redirect(r: &PRedirect, ids: &mut impl Iterator<Item = u32>) -> String {
 enum Val {
     Const(u32),
     Pipe(u32),
+    /// An arithmetic value (i64, or an i32 condition), as a term in
+    /// `syms`.
+    Sym(u32),
     Unknown,
 }
 
@@ -598,6 +756,12 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
     let mut slots: BTreeMap<u32, u32> = BTreeMap::new();
     // Open control structures; true for a scope's block.
     let mut control: Vec<bool> = Vec::new();
+    // Arithmetic terms, and per open control structure the value-typed
+    // `if` it is: (condition, operand-stack height, the then value).
+    let mut syms: Vec<String> = Vec::new();
+    let mut vifs: Vec<Option<(String, usize, Option<Val>)>> = Vec::new();
+    // The last `arith-get`: its return area and the name it read.
+    let mut last_get: Option<(u32, String)> = None;
     let mut pipes = 0u32;
     let pop = |stack: &mut Vec<Val>| {
         stack
@@ -637,9 +801,105 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
                 };
                 locals.insert(local_index, v);
             }
-            Operator::I32Eqz | Operator::I32Load { .. } => {
+            Operator::I32Eqz => {
+                let v = pop(&mut stack)?;
+                stack.push(match v {
+                    Val::Sym(a) => {
+                        let t = format!("(not {})", syms[a as usize]);
+                        sym(&mut syms, t)
+                    }
+                    _ => Val::Unknown,
+                });
+            }
+            Operator::I32Load { .. } => {
                 pop(&mut stack)?;
                 stack.push(Val::Unknown);
+            }
+            Operator::I64Const { value } => stack.push(sym(&mut syms, value.to_string())),
+            Operator::I32Load8U { memarg } => {
+                // The discriminant of the last `arith-get`'s `option<s64>`.
+                let addr = konst(pop(&mut stack)?)?;
+                match &last_get {
+                    Some((ret, _))
+                        if addr == *ret && memarg.offset == u64::from(ARITH_RET_DISC) =>
+                    {
+                        stack.push(sym(&mut syms, "(some)".into()))
+                    }
+                    _ => {
+                        return Err(mismatch(format!(
+                            "i32.load8_u at {addr}+{} is not an arith-get result",
+                            memarg.offset
+                        )));
+                    }
+                }
+            }
+            Operator::I64Load { memarg } => {
+                let addr = konst(pop(&mut stack)?)?;
+                match &last_get {
+                    Some((ret, name))
+                        if addr == *ret && memarg.offset == u64::from(ARITH_RET_VALUE) =>
+                    {
+                        let t = format!("${name}");
+                        stack.push(sym(&mut syms, t))
+                    }
+                    _ => {
+                        return Err(mismatch(format!(
+                            "i64.load at {addr}+{} is not an arith-get result",
+                            memarg.offset
+                        )));
+                    }
+                }
+            }
+            Operator::I64Eqz | Operator::I64ExtendI32U => {
+                let a = term(&syms, pop(&mut stack)?)?;
+                let f = if matches!(op, Operator::I64Eqz) {
+                    "eqz"
+                } else {
+                    "ext"
+                };
+                stack.push(sym(&mut syms, format!("({f} {a})")));
+            }
+            Operator::I64Add
+            | Operator::I64Sub
+            | Operator::I64Mul
+            | Operator::I64DivS
+            | Operator::I64RemS
+            | Operator::I64Shl
+            | Operator::I64ShrS
+            | Operator::I64And
+            | Operator::I64Or
+            | Operator::I64Xor
+            | Operator::I64Eq
+            | Operator::I64Ne
+            | Operator::I64LtS
+            | Operator::I64LeS
+            | Operator::I64GtS
+            | Operator::I64GeS
+            | Operator::I64GeU
+            | Operator::I32And => {
+                let f = match op {
+                    Operator::I64Add => "add",
+                    Operator::I64Sub => "sub",
+                    Operator::I64Mul => "mul",
+                    Operator::I64DivS => "div_s",
+                    Operator::I64RemS => "rem_s",
+                    Operator::I64Shl => "shl",
+                    Operator::I64ShrS => "shr_s",
+                    Operator::I64And => "and",
+                    Operator::I64Or => "or",
+                    Operator::I64Xor => "xor",
+                    Operator::I64Eq => "eq",
+                    Operator::I64Ne => "ne",
+                    Operator::I64LtS => "lt_s",
+                    Operator::I64LeS => "le_s",
+                    Operator::I64GtS => "gt_s",
+                    Operator::I64GeS => "ge_s",
+                    Operator::I64GeU => "ge_u",
+                    _ => "and32",
+                };
+                let b = term(&syms, pop(&mut stack)?)?;
+                let a = term(&syms, pop(&mut stack)?)?;
+                stack.push(sym(&mut syms, format!("({f} {a} {b})")));
             }
             Operator::I32GeU | Operator::I32Sub | Operator::I32Add => {
                 pop(&mut stack)?;
@@ -660,20 +920,58 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
             Operator::Block { .. } => {
                 // A block opened right after scope-push is that scope's block.
                 control.push(evs.last() == Some(&Ev::ScopePush));
+                vifs.push(None);
                 evs.push(Ev::Block);
             }
             Operator::Loop { .. } => {
                 control.push(false);
+                vifs.push(None);
                 evs.push(Ev::Loop);
             }
-            Operator::If { .. } => {
-                pop(&mut stack)?;
+            Operator::If { blockty } => {
+                let c = pop(&mut stack)?;
                 control.push(false);
-                evs.push(Ev::If);
+                let cond = match c {
+                    Val::Sym(i) => Some(syms[i as usize].clone()),
+                    _ => None,
+                };
+                match blockty {
+                    wasmparser::BlockType::Empty => vifs.push(None),
+                    wasmparser::BlockType::Type(_) => {
+                        let Some(c) = &cond else {
+                            return Err(mismatch("a value-typed if on a non-arithmetic condition"));
+                        };
+                        vifs.push(Some((c.clone(), stack.len(), None)));
+                    }
+                    wasmparser::BlockType::FuncType(_) => {
+                        return Err(mismatch("an if with a function type"));
+                    }
+                }
+                evs.push(cond.map_or(Ev::If, Ev::IfOn));
             }
-            Operator::Else => evs.push(Ev::Else),
+            Operator::Else => {
+                if let Some(Some((_, h, then))) = vifs.last_mut() {
+                    let v = pop(&mut stack)?;
+                    if stack.len() != *h {
+                        return Err(mismatch("a then arm leaves more than one value"));
+                    }
+                    *then = Some(v);
+                }
+                evs.push(Ev::Else);
+            }
             Operator::End => {
                 control.pop();
+                if let Some(Some((c, h, then))) = vifs.pop() {
+                    let o = term(&syms, pop(&mut stack)?)?;
+                    let t = term(
+                        &syms,
+                        then.ok_or_else(|| mismatch("a value-typed if with no else"))?,
+                    )?;
+                    if stack.len() != h {
+                        return Err(mismatch("an else arm leaves more than one value"));
+                    }
+                    stack.push(sym(&mut syms, format!("(if {c} {t} {o})")));
+                }
                 evs.push(Ev::End);
             }
             Operator::Br { relative_depth } | Operator::BrIf { relative_depth } => {
@@ -793,6 +1091,30 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
                         stack.push(Val::Pipe(pipes));
                         pipes += 1;
                     }
+                    "arith-get" => {
+                        let ret = konst(pop(&mut stack)?)?;
+                        let nl = konst(pop(&mut stack)?)?;
+                        let np = konst(pop(&mut stack)?)?;
+                        let name = mem.string(np, nl)?;
+                        evs.push(Ev::ArithGet(name.clone()));
+                        last_get = Some((ret, name));
+                    }
+                    "arith-set" => {
+                        let v = term(&syms, pop(&mut stack)?)?;
+                        let nl = konst(pop(&mut stack)?)?;
+                        let np = konst(pop(&mut stack)?)?;
+                        evs.push(Ev::ArithSet(mem.string(np, nl)?, v));
+                    }
+                    "arith-fail" => {
+                        let fault = konst(pop(&mut stack)?)?;
+                        evs.push(Ev::ArithFail(fault));
+                    }
+                    "arith-text" => {
+                        let v = term(&syms, pop(&mut stack)?)?;
+                        evs.push(Ev::ArithText(v, pipes));
+                        stack.push(Val::Pipe(pipes));
+                        pipes += 1;
+                    }
                     "scope-push" => evs.push(Ev::ScopePush),
                     "scope-pop" => evs.push(Ev::ScopePop),
                     "site" => {
@@ -806,4 +1128,20 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
         }
     }
     Ok(evs)
+}
+
+/// Records an arithmetic term and returns its value.
+fn sym(syms: &mut Vec<String>, t: String) -> Val {
+    syms.push(t);
+    Val::Sym(syms.len() as u32 - 1)
+}
+
+/// The term of an arithmetic value.
+fn term(syms: &[String], v: Val) -> Result<String, CompileError> {
+    match v {
+        Val::Sym(i) => Ok(syms[i as usize].clone()),
+        other => Err(mismatch(format!(
+            "arithmetic operand is {other:?}, not an arithmetic value"
+        ))),
+    }
 }

@@ -102,6 +102,29 @@ interface host {
   // parameter operator.
   param: func(name: string, op: param-op, word: word) -> u32;
 
+  // `$(( ))` (POSIX 2.6.4): the component computes in signed 64-bit
+  // arithmetic and asks the host only for what lives in the session. Each
+  // of these is imported only by a component whose plan has `$(( ))`.
+
+  // `$name` as an integer: unset or empty is 0; otherwise a decimal, octal
+  // (leading 0) or hex (0x) constant with optional sign and surrounding
+  // blanks. Anything else is reported to stderr and gives none; the
+  // component then ends the innermost scope, or the plan, with status 2.
+  arith-get: func(name: string) -> option<s64>;
+
+  // `name = value` inside `$(( ))`: sets `$name` to the decimal value.
+  arith-set: func(name: string, value: s64);
+
+  enum arith-fault { division-by-zero, division-overflow, shift-range }
+
+  // Reports an arithmetic error to stderr; the component then ends the
+  // innermost scope, or the plan, with status 2.
+  arith-fail: func(fault: arith-fault);
+
+  // A pipe holding the decimal text of `value`, passed as a `captured` part
+  // and used as is.
+  arith-text: func(value: s64) -> u32;
+
   // Subshell scope, as POSIX runs `$(...)` and each stage of a multi-stage
   // pipeline in a subshell. Changes to variables, exported names, cwd and `$?`
   // made between scope-push and the matching scope-pop are discarded at the

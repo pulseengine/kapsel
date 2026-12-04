@@ -133,6 +133,98 @@ impl ParamOp {
     }
 }
 
+/// The deepest `$(( ))` expression tree kapsel accepts. The parser refuses
+/// deeper ones and the compiler declines them (KD-12), so nothing that walks
+/// an expression recurses further than this.
+pub const ARITH_MAX_DEPTH: usize = 64;
+
+/// A `$(( ))` expression (POSIX 2.6.4), evaluated in signed 64-bit
+/// two's-complement arithmetic as dash does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case", tag = "kind")]
+pub enum Arith {
+    /// A constant (decimal, octal or hex in the source).
+    Num { value: i64 },
+    /// A variable read as an integer: unset or empty is 0.
+    Var { name: String },
+    /// `-a`, `+a`, `!a`, `~a`.
+    Unary { op: ArithOp, arg: Box<Arith> },
+    /// `a op b`; `&&` and `||` evaluate `rhs` only when it decides.
+    Binary {
+        op: ArithOp,
+        lhs: Box<Arith>,
+        rhs: Box<Arith>,
+    },
+    /// `c ? a : b`: only the chosen branch is evaluated.
+    Cond {
+        cond: Box<Arith>,
+        then: Box<Arith>,
+        other: Box<Arith>,
+    },
+    /// `name = v` or `name op= v`; the value is the result.
+    Assign {
+        name: String,
+        op: Option<ArithOp>,
+        value: Box<Arith>,
+    },
+}
+
+/// The operators of `$(( ))`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ArithOp {
+    Neg,
+    Plus,
+    Not,
+    BitNot,
+    Mul,
+    Div,
+    Rem,
+    Add,
+    Sub,
+    Shl,
+    Shr,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Eq,
+    Ne,
+    BitAnd,
+    BitXor,
+    BitOr,
+    And,
+    Or,
+}
+
+impl Arith {
+    /// The depth of the tree, computed without recursion.
+    pub fn depth(&self) -> usize {
+        let mut max = 0;
+        let mut stack = vec![(self, 1usize)];
+        while let Some((e, d)) = stack.pop() {
+            max = max.max(d);
+            match e {
+                Arith::Num { .. } | Arith::Var { .. } => {}
+                Arith::Unary { arg, .. } => stack.push((arg, d + 1)),
+                Arith::Assign { value, .. } => stack.push((value, d + 1)),
+                Arith::Binary { lhs, rhs, .. } => {
+                    stack.push((lhs, d + 1));
+                    stack.push((rhs, d + 1));
+                }
+                Arith::Cond { cond, then, other } => {
+                    stack.push((cond, d + 1));
+                    stack.push((then, d + 1));
+                    stack.push((other, d + 1));
+                }
+            }
+        }
+        max
+    }
+}
+
 /// `[!] c1 | c2 | ...`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pipeline {
@@ -188,7 +280,8 @@ pub enum WordPart {
     Literal { text: String },
     /// `'...'`.
     SingleQuoted { text: String },
-    /// `"..."`; contains only `Literal`, `Param`, `ParamOp` and `CommandSubst`.
+    /// `"..."`; contains only `Literal`, `Param`, `ParamOp`, `CommandSubst` and
+    /// `Arith`.
     DoubleQuoted { parts: Vec<WordPart> },
     /// `$name`, `${name}`, and the specials `$?`, `$#`, `$0`..`$9`, `$@`, `$*`.
     Param { name: String },
@@ -202,6 +295,8 @@ pub enum WordPart {
     },
     /// `$(...)`. Backquotes are refused.
     CommandSubst { script: Box<Script> },
+    /// `$(( ))` (POSIX 2.6.4).
+    Arith { expr: Arith },
     /// Unquoted `*`, `?` or `[...]`.
     Glob { glob: GlobPart },
 }

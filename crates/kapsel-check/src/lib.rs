@@ -623,6 +623,24 @@ impl Cx<'_> {
                             "assign the command's output to a variable first (`v=$(cmd)`), \
                              then use `\"$v\"` as the pattern",
                         );
+                    } else if let Some(what) = pattern_side_effect(&p.parts) {
+                        // sh expands a clause's patterns one at a time and
+                        // stops at the first match; kapsel expands them all
+                        // first, so one that can fail or assign would run
+                        // where sh skips it.
+                        self.refuse(
+                            R000,
+                            format!(
+                                "`{}`: {what} in a `case` pattern runs even when an earlier \
+                                 pattern of the clause matches, where sh skips it",
+                                excerpt(self.source, p.span).trim()
+                            ),
+                            p.span,
+                        );
+                        self.help(
+                            "compute the value into a variable first (`v=$((n + 1))`), \
+                             then use `\"$v\"` as the pattern",
+                        );
                     }
                 }
                 let words: Vec<&ast::Word> = std::iter::once(&k.word)
@@ -663,6 +681,7 @@ impl Cx<'_> {
                 .collect();
             let assigned: Vec<&str> = s.assignments.iter().map(|a| a.name.as_str()).collect();
             self.check_assigning_operators(&words, &assigned);
+            self.check_assignment_order(s);
         }
         let assignments: Vec<(String, PWord)> = s
             .assignments
@@ -899,27 +918,62 @@ impl Cx<'_> {
         }
     }
 
-    /// `${x:=w}` and `${x=w}` assign while the command's words expand. The
-    /// compiler runs every operator before the command, while plain `$x` is
-    /// expanded later, so a name that an assigning operator sets and that
-    /// the same command (or `for` list, or `case` word and patterns) also
-    /// reads or assigns would see the wrong value: that is refused, and so
-    /// is assigning to a positional or special parameter (dash: "bad
-    /// variable name", status 2).
+    /// `${x:=w}`, `${x=w}` and an assignment inside `$(( ))` assign while
+    /// the command's words expand. The compiler runs every operator and
+    /// every `$(( ))` before the command, in word order, while plain `$x` is
+    /// expanded later, so a name that one of them sets and that the same
+    /// command (or `for` list, or `case` word and patterns) also reads or
+    /// assigns would see the wrong value: that is refused. Reads and
+    /// assignments that are all inside `$(( ))` keep their order and are
+    /// accepted. Assigning to a positional or special parameter with an
+    /// operator is refused too (dash: "bad variable name", status 2).
     fn check_assigning_operators(&mut self, words: &[&ast::Word], assigned: &[&str]) {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Ref {
+            Read,
+            OpAssign,
+            ArithRead,
+            ArithAssign,
+        }
         fn walk<'w>(
             parts: &'w [ast::WordPart],
             span: ast::Span,
-            refs: &mut Vec<(&'w str, bool, ast::Span)>,
+            refs: &mut Vec<(&'w str, Ref, ast::Span)>,
         ) {
             for p in parts {
                 match p {
-                    ast::WordPart::Param { name } => refs.push((name, false, span)),
+                    ast::WordPart::Param { name } => refs.push((name, Ref::Read, span)),
                     ast::WordPart::ParamOp { name, op, word } => {
                         let assigns =
                             matches!(op, ast::ParamOp::Assign | ast::ParamOp::AssignUnset);
-                        refs.push((name, assigns, span));
+                        let r = if assigns { Ref::OpAssign } else { Ref::Read };
+                        refs.push((name, r, span));
                         walk(word, span, refs);
+                    }
+                    ast::WordPart::Arith { expr } => {
+                        // Depth is bounded by the parser (ARITH_MAX_DEPTH);
+                        // walked with a stack all the same.
+                        let mut stack = vec![expr];
+                        while let Some(e) = stack.pop() {
+                            match e {
+                                ast::Arith::Num { .. } => {}
+                                ast::Arith::Var { name } => refs.push((name, Ref::ArithRead, span)),
+                                ast::Arith::Unary { arg, .. } => stack.push(arg),
+                                ast::Arith::Binary { lhs, rhs, .. } => {
+                                    stack.push(rhs);
+                                    stack.push(lhs);
+                                }
+                                ast::Arith::Cond { cond, then, other } => {
+                                    stack.push(other);
+                                    stack.push(then);
+                                    stack.push(cond);
+                                }
+                                ast::Arith::Assign { name, value, .. } => {
+                                    refs.push((name, Ref::ArithAssign, span));
+                                    stack.push(value);
+                                }
+                            }
+                        }
                     }
                     ast::WordPart::DoubleQuoted { parts } => walk(parts, span, refs),
                     _ => {}
@@ -930,11 +984,14 @@ impl Cx<'_> {
         for w in words {
             walk(&w.parts, w.span, &mut refs);
         }
-        for (i, (name, assigns, span)) in refs.iter().enumerate() {
-            if !assigns {
+        let mut reported = Vec::new();
+        for (i, (name, kind, span)) in refs.iter().enumerate() {
+            if !matches!(kind, Ref::OpAssign | Ref::ArithAssign) {
                 continue;
             }
-            if !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+            if *kind == Ref::OpAssign
+                && !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            {
                 self.refuse(
                     R000,
                     format!("`${{{name}:=...}}` assigns to the positional parameter `{name}`, which is not a variable name"),
@@ -943,26 +1000,130 @@ impl Cx<'_> {
                 self.help("assign to a named variable: `${dir:=out}`");
                 continue;
             }
-            let others = refs
-                .iter()
-                .enumerate()
-                .any(|(j, (n, _, _))| j != i && n == name)
-                || assigned.contains(name);
-            if others {
+            let arith = *kind == Ref::ArithAssign;
+            let others = refs.iter().enumerate().any(|(j, (n, k, _))| {
+                j != i && n == name && !(arith && matches!(k, Ref::ArithRead | Ref::ArithAssign))
+            }) || assigned.contains(name);
+            if others && !reported.contains(&(*name, *span, arith)) {
+                reported.push((*name, *span, arith));
                 self.refuse(
                     R000,
                     format!(
-                        "`{}` assigns `{name}` while the same command also uses `{name}`; kapsel runs the operator before the command's other expansions, so the order would differ from sh",
-                        excerpt(self.source, *span).trim()
+                        "`{}` assigns `{name}` while the same command also uses `{name}`; kapsel runs {} before the command's other expansions, so the order would differ from sh",
+                        excerpt(self.source, *span).trim(),
+                        if arith { "`$(( ))`" } else { "the operator" }
                     ),
                     *span,
                 );
+                self.help(if arith {
+                    format!("assign it as its own command first: `{name}=$(({name} + 1))`, then use `${name}`")
+                } else {
+                    format!(
+                        "assign it as its own command first: `: \"${{{name}:=value}}\"`, then use `${name}`"
+                    )
+                });
+            }
+        }
+    }
+    /// sh expands a command's assignments left to right, each seeing the
+    /// ones before it (`X=1 Y=$((X+1))` gives Y=2, with or without a command
+    /// word). kapsel runs every `$(( ))`, parameter operator and `$(...)`
+    /// of the command before it sets any of the assignments, so one of them
+    /// in a later value that reads a name an earlier assignment sets would
+    /// see the old value: that is refused. A plain `$X` in a later value is
+    /// expanded in order and stays accepted. For `$(...)` the body's source
+    /// text is searched for `$X` / `${X`, which can refuse a body that only
+    /// quotes the name; that errs on the side of refusing.
+    fn check_assignment_order(&mut self, s: &ast::SimpleCommand) {
+        fn reads(
+            parts: &[ast::WordPart],
+            earlier: &[&str],
+            source: &str,
+            span: ast::Span,
+        ) -> Option<String> {
+            for p in parts {
+                let found = match p {
+                    ast::WordPart::ParamOp { name, word, .. } => {
+                        if earlier.contains(&name.as_str()) {
+                            Some(name.clone())
+                        } else {
+                            // The operator's word expands when the operator
+                            // runs, also before the assignments.
+                            word.iter().find_map(|w| match w {
+                                ast::WordPart::Param { name }
+                                    if earlier.contains(&name.as_str()) =>
+                                {
+                                    Some(name.clone())
+                                }
+                                _ => None,
+                            })
+                        }
+                    }
+                    ast::WordPart::Arith { expr } => {
+                        let mut stack = vec![expr];
+                        let mut hit = None;
+                        while let Some(e) = stack.pop() {
+                            match e {
+                                ast::Arith::Num { .. } => {}
+                                ast::Arith::Var { name } | ast::Arith::Assign { name, .. }
+                                    if earlier.contains(&name.as_str()) =>
+                                {
+                                    hit = Some(name.clone());
+                                    break;
+                                }
+                                ast::Arith::Var { .. } => {}
+                                ast::Arith::Assign { value, .. } => stack.push(value),
+                                ast::Arith::Unary { arg, .. } => stack.push(arg),
+                                ast::Arith::Binary { lhs, rhs, .. } => {
+                                    stack.push(rhs);
+                                    stack.push(lhs);
+                                }
+                                ast::Arith::Cond { cond, then, other } => {
+                                    stack.push(other);
+                                    stack.push(then);
+                                    stack.push(cond);
+                                }
+                            }
+                        }
+                        hit
+                    }
+                    ast::WordPart::CommandSubst { .. } => {
+                        let text = excerpt(source, span);
+                        earlier
+                            .iter()
+                            .find(|n| mentions_param(&text, n))
+                            .map(|n| n.to_string())
+                    }
+                    ast::WordPart::DoubleQuoted { parts } => reads(parts, earlier, source, span),
+                    _ => None,
+                };
+                if found.is_some() {
+                    return found;
+                }
+            }
+            None
+        }
+        let names: Vec<&str> = s.assignments.iter().map(|a| a.name.as_str()).collect();
+        for (i, a) in s.assignments.iter().enumerate().skip(1) {
+            let earlier = &names[..i];
+            if let Some(name) = reads(&a.value.parts, earlier, self.source, a.value.span) {
+                self.refuse(
+                    R000,
+                    format!(
+                        "`{}={}` reads `{name}`, which an earlier assignment in the same command sets; kapsel expands `$(( ))`, parameter operators and `$(...)` before it sets the assignments, so the value would differ from sh",
+                        a.name,
+                        excerpt(self.source, a.value.span).trim()
+                    ),
+                    a.value.span,
+                );
                 self.help(format!(
-                    "assign it as its own command first: `: \"${{{name}:=value}}\"`, then use `${name}`"
+                    "put the assignments on separate lines: `{name}=...; {}=...`",
+                    a.name
                 ));
             }
         }
     }
+
     fn lower_redirect(&mut self, r: &ast::Redirect, handled: bool) -> PRedirect {
         use ast::RedirectOp as Op;
         let fd = r.fd.unwrap_or(match r.op {
@@ -1018,7 +1179,8 @@ impl Cx<'_> {
                         PPart::Lit { quoted, .. }
                         | PPart::Var { quoted, .. }
                         | PPart::Capture { quoted, .. }
-                        | PPart::Param { quoted, .. } => *quoted = true,
+                        | PPart::Param { quoted, .. }
+                        | PPart::Arith { quoted, .. } => *quoted = true,
                         PPart::Glob { .. } => {}
                     }
                 }
@@ -1070,6 +1232,10 @@ impl Cx<'_> {
                 let body = self.lower_list(&script.items, false);
                 out.push(PPart::Capture { body, quoted });
             }
+            ast::WordPart::Arith { expr } => out.push(PPart::Arith {
+                expr: expr.clone(),
+                quoted,
+            }),
             ast::WordPart::ParamOp { name, op, word } => {
                 // A trim pattern's parts are pattern text (POSIX 2.6.2: the
                 // enclosing double quotes do not quote it); a value word's
@@ -1630,3 +1796,35 @@ fn glob_text(g: &ast::GlobPart) -> String {
 
 #[cfg(test)]
 mod tests;
+
+/// Whether `text` holds `$name` (not followed by more of a name) or
+/// `${name` followed by `}` or an operator character.
+fn mentions_param(text: &str, name: &str) -> bool {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let plain = format!("${name}");
+    let braced = format!("${{{name}");
+    text.match_indices(&plain)
+        .any(|(i, m)| !text[i + m.len()..].starts_with(ident))
+        || text
+            .match_indices(&braced)
+            .any(|(i, m)| !text[i + m.len()..].starts_with(ident))
+}
+
+/// A `case` pattern part that can stop the script or assign while it
+/// expands: `$(( ))` (an error or an assignment), `${x:=w}`, `${x=w}`,
+/// `${x:?w}` and `${x?w}`.
+fn pattern_side_effect(parts: &[ast::WordPart]) -> Option<&'static str> {
+    parts.iter().find_map(|p| match p {
+        ast::WordPart::Arith { .. } => Some("`$(( ))`"),
+        ast::WordPart::ParamOp {
+            op:
+                ast::ParamOp::Assign
+                | ast::ParamOp::AssignUnset
+                | ast::ParamOp::Error
+                | ast::ParamOp::ErrorUnset,
+            ..
+        } => Some("a parameter operator that assigns or stops"),
+        ast::WordPart::DoubleQuoted { parts } => pattern_side_effect(parts),
+        _ => None,
+    })
+}

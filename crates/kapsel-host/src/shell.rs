@@ -440,6 +440,44 @@ impl Shell {
         Ok(Some(self.text_pipe(&result)))
     }
 
+    /// `$name` read inside `$(( ))` (POSIX 2.6.4, as dash reads it): unset
+    /// or empty is 0; otherwise an integer constant with optional sign and
+    /// surrounding blanks. Anything else is reported and gives `None`.
+    pub fn arith_get(&mut self, name: &str) -> Option<i64> {
+        let value = self.var_value(name);
+        match parse_arith_int(&value) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                let why = match e {
+                    ArithValueError::NotANumber => "is not a number",
+                    ArithValueError::OutOfRange => "is out of the signed 64-bit range",
+                };
+                let mut err = self.stderr.clone();
+                err_line(
+                    &mut err,
+                    &format!("kapsel: arithmetic: `{name}` {why}: `{value}`"),
+                );
+                None
+            }
+        }
+    }
+
+    pub fn arith_set(&mut self, name: &str, value: i64) {
+        self.vars.insert(name.to_string(), value.to_string());
+    }
+
+    /// Reports an arithmetic error: 0 division by zero, 1 a division that
+    /// overflows, 2 a shift count outside 0..=63.
+    pub fn arith_fail(&mut self, fault: u32) {
+        let msg = match fault {
+            0 => "division by zero",
+            1 => "division overflows: the smallest value divided by -1",
+            _ => "shift count must be between 0 and 63",
+        };
+        let mut err = self.stderr.clone();
+        err_line(&mut err, &format!("kapsel: arithmetic: {msg}"));
+    }
+
     /// A pipe holding `text`, used as is when expanded.
     pub fn text_pipe(&mut self, text: &str) -> u32 {
         let h = self.new_pipe();
@@ -967,6 +1005,62 @@ fn one(t: &Tok, c: char) -> bool {
 /// The most matching work one trim may do: the sum, over the split points
 /// it tries, of (candidate length + 1) * (pattern length + 1).
 pub const TRIM_BUDGET: u64 = 20_000_000;
+
+/// Why a variable's value is not an integer for `$(( ))`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArithValueError {
+    /// Not a decimal, octal or hex constant.
+    NotANumber,
+    /// A constant outside the signed 64-bit range.
+    OutOfRange,
+}
+
+/// A variable's value as `$(( ))` reads it (dash: strtoimax with base 0,
+/// then nothing but blanks, through atomax): empty or blank is 0; otherwise
+/// an optional sign and a decimal, octal (leading 0) or hex (0x) constant,
+/// with leading and trailing white space (space, tab, newline, vertical
+/// tab, form feed, carriage return) ignored. A magnitude outside the signed
+/// 64-bit range is an error, as dash's "Illegal number"; only a constant
+/// written in the expression saturates.
+pub fn parse_arith_int(s: &str) -> Result<i64, ArithValueError> {
+    use ArithValueError::*;
+    let t = s.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r'));
+    if t.is_empty() {
+        return Ok(0);
+    }
+    let (neg, body) = match t.as_bytes()[0] {
+        b'-' => (true, &t[1..]),
+        b'+' => (false, &t[1..]),
+        _ => (false, t),
+    };
+    let (radix, digits) = if let Some(h) = body.strip_prefix("0x").or(body.strip_prefix("0X")) {
+        (16, h)
+    } else if body.len() > 1 && body.starts_with('0') {
+        (8, &body[1..])
+    } else {
+        (10, body)
+    };
+    if digits.is_empty() {
+        return Err(NotANumber);
+    }
+    let mut mag: u128 = 0;
+    for c in digits.chars() {
+        let d = c.to_digit(radix).ok_or(NotANumber)?;
+        // Capped above every in-range magnitude, so it cannot overflow.
+        mag = (mag * radix as u128 + d as u128).min(1u128 << 64);
+    }
+    if neg {
+        match mag {
+            m if m <= i64::MAX as u128 => Ok(-(m as i64)),
+            m if m == 1u128 << 63 => Ok(i64::MIN),
+            _ => Err(OutOfRange),
+        }
+    } else if mag <= i64::MAX as u128 {
+        Ok(mag as i64)
+    } else {
+        Err(OutOfRange)
+    }
+}
 
 /// `${x%p}`, `${x%%p}`, `${x#p}`, `${x##p}`: the value with the shortest or
 /// longest suffix or prefix that matches `pat` removed; the value unchanged

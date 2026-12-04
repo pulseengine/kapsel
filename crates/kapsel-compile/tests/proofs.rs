@@ -41,7 +41,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use kapsel_compile::{RULES, compile_core, layout};
-use kapsel_plan::{AndOrOp, PAndOr, PPart, PPipeline, PRedirectTarget, PStage, PWord, Plan};
+use kapsel_plan::{
+    AndOrOp, Arith, ArithOp, PAndOr, PPart, PPipeline, PRedirectTarget, PStage, PWord, Plan,
+};
 
 /// Each host call site runs at most this often on a path.
 const BOUND: u32 = 3;
@@ -70,6 +72,15 @@ enum T {
     Lshr(Box<T>, Box<T>),
     BvAnd(Box<T>, Box<T>),
     Ite(Box<P>, Box<T>, Box<T>),
+    // `$(( ))` (KC-R28), 64-bit.
+    Mul(Box<T>, Box<T>),
+    SDiv(Box<T>, Box<T>),
+    SRem(Box<T>, Box<T>),
+    AShr(Box<T>, Box<T>),
+    BvOr(Box<T>, Box<T>),
+    BvXor(Box<T>, Box<T>),
+    /// A 32-bit value zero-extended to 64 bits.
+    Zext(Box<T>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,6 +89,8 @@ enum P {
     Eq(T, T),
     Ult(T, T),
     Ule(T, T),
+    Slt(T, T),
+    Sle(T, T),
     Not(Box<P>),
     And(Vec<P>),
     Or(Vec<P>),
@@ -178,6 +191,51 @@ fn truthy(t: T) -> P {
     }
 }
 
+// ---- 64-bit terms for `$(( ))` (KC-R28) ----------------------------------------
+
+fn k64(v: i64) -> T {
+    T::C(v as u64, 64)
+}
+fn slt(a: T, b: T) -> P {
+    match (&a, &b) {
+        (T::C(x, 64), T::C(y, 64)) => P::Const((*x as i64) < (*y as i64)),
+        _ => P::Slt(a, b),
+    }
+}
+fn sle(a: T, b: T) -> P {
+    match (&a, &b) {
+        (T::C(x, 64), T::C(y, 64)) => P::Const((*x as i64) <= (*y as i64)),
+        _ => P::Sle(a, b),
+    }
+}
+/// A condition as a 64-bit 0/1 value (`$(( ))`'s truth values).
+fn bool64(p: P) -> T {
+    match p {
+        P::Const(b) => k64(b as i64),
+        p => T::Ite(p.into(), k64(1).into(), k64(0).into()),
+    }
+}
+/// The condition a 32-bit 0/1 value stands for, if it is one.
+fn as_bool32(t: &T) -> Option<P> {
+    match t {
+        T::C(0, 32) => Some(P::Const(false)),
+        T::C(1, 32) => Some(P::Const(true)),
+        T::Ite(p, a, b) if **a == c32(1) && **b == c32(0) => Some((**p).clone()),
+        _ => None,
+    }
+}
+fn t2(f: fn(Box<T>, Box<T>) -> T, a: T, b: T) -> T {
+    f(a.into(), b.into())
+}
+/// The value the `iter`-th run of the `arith-get` at site k reads, and
+/// whether it is a number (0: not a number, anything else: a number).
+fn arith_value_var(k: u32, iter: u32) -> T {
+    T::V(format!("a{k}_{iter}"), 64)
+}
+fn arith_some_var(k: u32, iter: u32) -> T {
+    v32(&format!("o{k}_{iter}"))
+}
+
 fn smt_t(t: &T, out: &mut String) {
     match t {
         T::C(v, w) => write!(out, "(_ bv{v} {w})").unwrap(),
@@ -187,6 +245,17 @@ fn smt_t(t: &T, out: &mut String) {
         T::Shl(a, b) => bin(out, "bvshl", a, b),
         T::Lshr(a, b) => bin(out, "bvlshr", a, b),
         T::BvAnd(a, b) => bin(out, "bvand", a, b),
+        T::Mul(a, b) => bin(out, "bvmul", a, b),
+        T::SDiv(a, b) => bin(out, "bvsdiv", a, b),
+        T::SRem(a, b) => bin(out, "bvsrem", a, b),
+        T::AShr(a, b) => bin(out, "bvashr", a, b),
+        T::BvOr(a, b) => bin(out, "bvor", a, b),
+        T::BvXor(a, b) => bin(out, "bvxor", a, b),
+        T::Zext(a) => {
+            out.push_str("((_ zero_extend 32) ");
+            smt_t(a, out);
+            out.push(')');
+        }
         T::Ite(p, a, b) => {
             out.push_str("(ite ");
             smt_p(p, out);
@@ -218,6 +287,8 @@ fn smt_p(p: &P, out: &mut String) {
         P::Eq(a, b) => pair(out, "=", a, b),
         P::Ult(a, b) => pair(out, "bvult", a, b),
         P::Ule(a, b) => pair(out, "bvule", a, b),
+        P::Slt(a, b) => pair(out, "bvslt", a, b),
+        P::Sle(a, b) => pair(out, "bvsle", a, b),
         P::Not(q) => {
             out.push_str("(not ");
             smt_p(q, out);
@@ -243,10 +314,21 @@ fn vars_t(t: &T, out: &mut BTreeMap<String, u32>) {
         T::V(n, w) => {
             out.insert(n.clone(), *w);
         }
-        T::Add(a, b) | T::Sub(a, b) | T::Shl(a, b) | T::Lshr(a, b) | T::BvAnd(a, b) => {
+        T::Add(a, b)
+        | T::Sub(a, b)
+        | T::Shl(a, b)
+        | T::Lshr(a, b)
+        | T::BvAnd(a, b)
+        | T::Mul(a, b)
+        | T::SDiv(a, b)
+        | T::SRem(a, b)
+        | T::AShr(a, b)
+        | T::BvOr(a, b)
+        | T::BvXor(a, b) => {
             vars_t(a, out);
             vars_t(b, out);
         }
+        T::Zext(a) => vars_t(a, out),
         T::Ite(p, a, b) => {
             vars_p(p, out);
             vars_t(a, out);
@@ -257,7 +339,7 @@ fn vars_t(t: &T, out: &mut BTreeMap<String, u32>) {
 fn vars_p(p: &P, out: &mut BTreeMap<String, u32>) {
     match p {
         P::Const(_) => {}
-        P::Eq(a, b) | P::Ult(a, b) | P::Ule(a, b) => {
+        P::Eq(a, b) | P::Ult(a, b) | P::Ule(a, b) | P::Slt(a, b) | P::Sle(a, b) => {
             vars_t(a, out);
             vars_t(b, out);
         }
@@ -282,7 +364,7 @@ fn eval(t: &T, env: &BTreeMap<&str, u64>) -> u64 {
         T::Lshr(a, b) => eval(a, env) >> eval(b, env),
         T::Sub(a, b) => eval(a, env).wrapping_sub(eval(b, env)) & m,
         T::BvAnd(a, b) => eval(a, env) & eval(b, env),
-        T::Ite(..) => unreachable!("not used by the layout formulas"),
+        _ => unreachable!("not used by the layout formulas"),
     }
 }
 
@@ -316,6 +398,16 @@ enum Ev {
     Match(u32),
     /// `param` at static site k.
     Param(u32),
+    /// `arith-get` at static site k.
+    ArithGet(u32),
+    /// `arith-set` with the value assigned.
+    ArithSet(T),
+    /// `arith-fail(fault)`.
+    ArithFail(u32),
+    /// `arith-text` with the value substituted.
+    ArithText(T),
+    /// A wasm trap (an i64 division the checks let through).
+    Trap,
     SetStatus(T),
     ScopePush,
     ScopePop,
@@ -370,6 +462,11 @@ enum Op {
     BrIf(u32),
     Return,
     Host(&'static str),
+    I64Const(i64),
+    /// An i64 binary operator, or `i32.and`, by its wasm name.
+    Bin(&'static str),
+    I64Eqz,
+    I64ExtendI32U,
 }
 
 /// Decodes `run`'s body from a core module emitted by `compile_core`.
@@ -395,6 +492,10 @@ fn decode_run(module: &[u8]) -> Vec<Op> {
                         "site" => "site",
                         "case-match" => "case-match",
                         "param" => "param",
+                        "arith-get" => "arith-get",
+                        "arith-set" => "arith-set",
+                        "arith-fail" => "arith-fail",
+                        "arith-text" => "arith-text",
                         other => panic!("unknown import {other}"),
                     };
                     imports.push(name);
@@ -411,7 +512,30 @@ fn decode_run(module: &[u8]) -> Vec<Op> {
                         Operator::I32GeU => Op::GeU,
                         Operator::I32Sub => Op::Sub,
                         Operator::I32Add => Op::Add,
-                        Operator::I32Load { memarg } => Op::Load(memarg.offset as u32),
+                        Operator::I32Load { memarg }
+                        | Operator::I32Load8U { memarg }
+                        | Operator::I64Load { memarg } => Op::Load(memarg.offset as u32),
+                        Operator::I64Const { value } => Op::I64Const(value),
+                        Operator::I64Eqz => Op::I64Eqz,
+                        Operator::I64ExtendI32U => Op::I64ExtendI32U,
+                        Operator::I64Add => Op::Bin("add"),
+                        Operator::I64Sub => Op::Bin("sub"),
+                        Operator::I64Mul => Op::Bin("mul"),
+                        Operator::I64DivS => Op::Bin("div_s"),
+                        Operator::I64RemS => Op::Bin("rem_s"),
+                        Operator::I64Shl => Op::Bin("shl"),
+                        Operator::I64ShrS => Op::Bin("shr_s"),
+                        Operator::I64And => Op::Bin("and"),
+                        Operator::I64Or => Op::Bin("or"),
+                        Operator::I64Xor => Op::Bin("xor"),
+                        Operator::I64Eq => Op::Bin("eq"),
+                        Operator::I64Ne => Op::Bin("ne"),
+                        Operator::I64LtS => Op::Bin("lt_s"),
+                        Operator::I64LeS => Op::Bin("le_s"),
+                        Operator::I64GtS => Op::Bin("gt_s"),
+                        Operator::I64GeS => Op::Bin("ge_s"),
+                        Operator::I64GeU => Op::Bin("ge_u"),
+                        Operator::I32And => Op::Bin("i32.and"),
                         Operator::I32Store { .. } => Op::Store,
                         Operator::Block { .. } => Op::Block,
                         Operator::Loop { .. } => Op::Loop,
@@ -471,7 +595,7 @@ fn exec_wasm(ops: &[Op]) -> Vec<Run> {
                     end_of[o] = i;
                 }
             }
-            Op::Host("call" | "expand-list" | "case-match" | "param") => {
+            Op::Host("call" | "expand-list" | "case-match" | "param" | "arith-get") => {
                 site_of[i] = sites;
                 sites += 1;
             }
@@ -544,6 +668,89 @@ fn exec_wasm(ops: &[Op]) -> Vec<Run> {
                     };
                     s.mem.insert(addr as u32, v);
                 }
+                Op::I64Const(v) => s.stack.push(k64(v)),
+                Op::I64Eqz => {
+                    let a = pop(&mut s);
+                    s.stack.push(b2t(eq(a, k64(0))));
+                }
+                Op::I64ExtendI32U => {
+                    let a = pop(&mut s);
+                    s.stack.push(match as_bool32(&a) {
+                        Some(p) => bool64(p),
+                        None => T::Zext(a.into()),
+                    });
+                }
+                Op::Bin(name) => {
+                    let b = pop(&mut s);
+                    let a = pop(&mut s);
+                    // wasm semantics: shifts take the count mod 64; a signed
+                    // division traps on a zero divisor and on INT64_MIN / -1,
+                    // a signed remainder on a zero divisor only.
+                    let count = |b: T| match b {
+                        T::C(v, 64) => k64((v & 63) as i64),
+                        b => t2(T::BvAnd, b, k64(63)),
+                    };
+                    let v = match name {
+                        "add" => t2(T::Add, a, b),
+                        "sub" => sub(a, b),
+                        "mul" => t2(T::Mul, a, b),
+                        "div_s" | "rem_s" => {
+                            let mut trap = vec![eq(b.clone(), k64(0))];
+                            if name == "div_s" {
+                                trap.push(and(vec![
+                                    eq(a.clone(), k64(i64::MIN)),
+                                    eq(b.clone(), k64(-1)),
+                                ]));
+                            }
+                            // A disjunct whose negation the path already assumes (the
+                            // lowering's own check, not taken) cannot hold.
+                            trap.retain(|t| !s.cond.contains(&not(t.clone())));
+                            let trap = or(trap);
+                            if trap != P::Const(false) {
+                                let mut t = s.clone();
+                                t.trace.push(Ev::Trap);
+                                t.cond.push(trap.clone());
+                                if trap != P::Const(true) {
+                                    done.push(Run {
+                                        cond: t.cond,
+                                        trace: t.trace,
+                                    });
+                                    s.cond.push(not(trap));
+                                } else {
+                                    t.cond.pop();
+                                    done.push(Run {
+                                        cond: t.cond,
+                                        trace: t.trace,
+                                    });
+                                    continue 'paths;
+                                }
+                            }
+                            if name == "div_s" {
+                                t2(T::SDiv, a, b)
+                            } else {
+                                t2(T::SRem, a, b)
+                            }
+                        }
+                        "shl" => t2(T::Shl, a, count(b)),
+                        "shr_s" => t2(T::AShr, a, count(b)),
+                        "and" => t2(T::BvAnd, a, b),
+                        "or" => t2(T::BvOr, a, b),
+                        "xor" => t2(T::BvXor, a, b),
+                        "eq" => b2t(eq(a, b)),
+                        "ne" => b2t(not(eq(a, b))),
+                        "lt_s" => b2t(slt(a, b)),
+                        "le_s" => b2t(sle(a, b)),
+                        "gt_s" => b2t(slt(b, a)),
+                        "ge_s" => b2t(sle(b, a)),
+                        "ge_u" => b2t(not(ult(a, b))),
+                        "i32.and" => match (as_bool32(&a), as_bool32(&b)) {
+                            (Some(p), Some(q)) => b2t(and(vec![p, q])),
+                            _ => t2(T::BvAnd, a, b),
+                        },
+                        other => panic!("{other}"),
+                    };
+                    s.stack.push(v);
+                }
                 Op::Block | Op::Loop => s.ctl.push(Frame {
                     is_loop: op == Op::Loop,
                     start: s.ip,
@@ -610,7 +817,7 @@ fn exec_wasm(ops: &[Op]) -> Vec<Run> {
                 }
                 Op::Host(name) => match name {
                     "pipe" => s.stack.push(v32("pipe_handle")),
-                    "call" | "expand-list" | "case-match" | "param" => {
+                    "call" | "expand-list" | "case-match" | "param" | "arith-get" => {
                         let k = site_of[s.ip];
                         let it = s.iters.entry(k).or_insert(0);
                         if *it >= BOUND {
@@ -635,6 +842,14 @@ fn exec_wasm(ops: &[Op]) -> Vec<Run> {
                             s.stack.truncate(s.stack.len() - 5);
                             s.trace.push(Ev::Param(k));
                             s.stack.push(param_var(k, i));
+                        } else if name == "arith-get" {
+                            let T::C(ret, _) = pop(&mut s) else {
+                                panic!("symbolic retptr")
+                            };
+                            s.stack.truncate(s.stack.len() - 2);
+                            s.mem.insert(ret as u32, arith_some_var(k, i));
+                            s.mem.insert(ret as u32 + 8, arith_value_var(k, i));
+                            s.trace.push(Ev::ArithGet(k));
                         } else {
                             let T::C(ret, _) = pop(&mut s) else {
                                 panic!("symbolic retptr")
@@ -651,6 +866,22 @@ fn exec_wasm(ops: &[Op]) -> Vec<Run> {
                     }
                     "set-var" | "bind-item" => {
                         s.stack.truncate(s.stack.len() - 4);
+                    }
+                    "arith-set" => {
+                        let v = pop(&mut s);
+                        s.stack.truncate(s.stack.len() - 2);
+                        s.trace.push(Ev::ArithSet(v));
+                    }
+                    "arith-fail" => {
+                        let T::C(f, _) = pop(&mut s) else {
+                            panic!("symbolic fault")
+                        };
+                        s.trace.push(Ev::ArithFail(f as u32));
+                    }
+                    "arith-text" => {
+                        let v = pop(&mut s);
+                        s.trace.push(Ev::ArithText(v));
+                        s.stack.push(v32("text_handle"));
                     }
                     "scope-push" => s.trace.push(Ev::ScopePush),
                     "scope-pop" => s.trace.push(Ev::ScopePop),
@@ -756,6 +987,35 @@ fn number_sites(plan: &Plan) -> BTreeMap<usize, u32> {
             }
         }
     }
+    /// `$(( ))`: one site per variable read, in evaluation order (left
+    /// operand first; a compound assignment evaluates its value, then reads its
+    /// name, as dash does).
+    fn arith_sites(e: &Arith, m: &mut BTreeMap<usize, u32>) {
+        match e {
+            Arith::Num { .. } => {}
+            Arith::Var { .. } => {
+                let k = m.len() as u32;
+                m.insert(e as *const _ as usize, k);
+            }
+            Arith::Unary { arg, .. } => arith_sites(arg, m),
+            Arith::Binary { lhs, rhs, .. } => {
+                arith_sites(lhs, m);
+                arith_sites(rhs, m);
+            }
+            Arith::Cond { cond, then, other } => {
+                arith_sites(cond, m);
+                arith_sites(then, m);
+                arith_sites(other, m);
+            }
+            Arith::Assign { op, value, .. } => {
+                arith_sites(value, m);
+                if op.is_some() {
+                    let k = m.len() as u32;
+                    m.insert(e as *const _ as usize, k);
+                }
+            }
+        }
+    }
     fn captures_of(w: &PWord, m: &mut BTreeMap<usize, u32>) {
         for p in &w.parts {
             match p {
@@ -764,6 +1024,7 @@ fn number_sites(plan: &Plan) -> BTreeMap<usize, u32> {
                     let k = m.len() as u32;
                     m.insert(p as *const _ as usize, k);
                 }
+                PPart::Arith { expr, .. } => arith_sites(expr, m),
                 _ => {}
             }
         }
@@ -829,6 +1090,9 @@ impl SState {
 
 struct Spec<'p> {
     sites: BTreeMap<usize, u32>,
+    /// Negative control only: a compound assignment reads its name before
+    /// its value, the order dash does not use.
+    read_first: bool,
     _plan: &'p Plan,
 }
 
@@ -982,11 +1246,204 @@ impl Spec<'_> {
                             })
                             .collect();
                     }
+                    PPart::Arith { expr, .. } => {
+                        states = states
+                            .into_iter()
+                            .flat_map(|s| self.arith(s, expr))
+                            .map(|(mut s, v)| {
+                                if s.live() {
+                                    s.trace.push(Ev::ArithText(v));
+                                }
+                                s
+                            })
+                            .collect();
+                    }
                     _ => {}
                 }
             }
         }
         states
+    }
+
+    /// `$(( ))` stops the shell with status 2 (a subshell: ends it). With a
+    /// fault, the error is reported through `arith-fail` first; a variable
+    /// that is not a number was reported by the host's `arith-get`.
+    fn arith_stop(mut s: SState, fault: Option<u32>) -> SState {
+        if let Some(f) = fault {
+            s.trace.push(Ev::ArithFail(f));
+        }
+        if s.depth == 0 {
+            s.trace.push(Ev::Return(c32(2)));
+            s.finished = true;
+        } else {
+            s.exiting = Some(c32(2));
+        }
+        s
+    }
+
+    /// Reads `$name` at site k: a number gives its value; anything else
+    /// stops with status 2.
+    fn arith_read(&self, mut s: SState, k: u32) -> Vec<(SState, T)> {
+        let Some(i) = Self::next_iter(&mut s, k) else {
+            return vec![(s, k64(0))];
+        };
+        s.trace.push(Ev::ArithGet(k));
+        let (none, some) = Self::split(s, eq(arith_some_var(k, i), c32(0)));
+        let mut out = Vec::new();
+        out.extend(none.map(|n| (Self::arith_stop(n, None), k64(0))));
+        out.extend(some.map(|s| (s, arith_value_var(k, i))));
+        out
+    }
+
+    /// POSIX 2.6.4 as dash computes it, in signed 64-bit two's complement
+    /// (+, -, * wrap), with KC-R28's errors (owner decision 2026-12-04): a
+    /// zero divisor, INT64_MIN divided by -1 (`/` and `%`), and a shift
+    /// count below 0 or above 63 stop with status 2. Operands are evaluated
+    /// left to right; `&&`, `||` and `?:` evaluate only what decides.
+    fn arith(&self, s: SState, e: &Arith) -> Vec<(SState, T)> {
+        if !s.live() {
+            return vec![(s, k64(0))];
+        }
+        let then = |states: Vec<(SState, T)>, f: &dyn Fn(SState, T) -> Vec<(SState, T)>| {
+            states
+                .into_iter()
+                .flat_map(|(s, v)| if s.live() { f(s, v) } else { vec![(s, v)] })
+                .collect::<Vec<_>>()
+        };
+        match e {
+            Arith::Num { value } => vec![(s, k64(*value))],
+            Arith::Var { .. } => self.arith_read(s, self.sites[&(e as *const _ as usize)]),
+            Arith::Unary { op, arg } => then(self.arith(s, arg), &|s, a| {
+                let v = match op {
+                    ArithOp::Neg => sub(k64(0), a),
+                    ArithOp::Not => bool64(eq(a, k64(0))),
+                    ArithOp::BitNot => t2(T::BvXor, a, k64(-1)),
+                    _ => a,
+                };
+                vec![(s, v)]
+            }),
+            Arith::Binary {
+                op: op @ (ArithOp::And | ArithOp::Or),
+                lhs,
+                rhs,
+            } => then(self.arith(s, lhs), &|s, a| {
+                let decided = if *op == ArithOp::And {
+                    eq(a, k64(0))
+                } else {
+                    not(eq(a, k64(0)))
+                };
+                let (short, full) = Self::split(s, decided);
+                let mut out = Vec::new();
+                out.extend(short.map(|s| (s, k64((*op == ArithOp::Or) as i64))));
+                if let Some(f) = full {
+                    out.extend(then(self.arith(f, rhs), &|s, b| {
+                        vec![(s, bool64(not(eq(b, k64(0)))))]
+                    }));
+                }
+                out
+            }),
+            Arith::Binary { op, lhs, rhs } => then(self.arith(s, lhs), &|s, a| {
+                then(self.arith(s, rhs), &|s, b| {
+                    Self::arith_op(s, *op, a.clone(), b)
+                })
+            }),
+            Arith::Cond {
+                cond,
+                then: t,
+                other,
+            } => then(self.arith(s, cond), &|s, c| {
+                let (yes, no) = Self::split(s, not(eq(c, k64(0))));
+                let mut out = Vec::new();
+                if let Some(y) = yes {
+                    out.extend(self.arith(y, t));
+                }
+                if let Some(n) = no {
+                    out.extend(self.arith(n, other));
+                }
+                out
+            }),
+            // dash (arith_yacc.c, assignment()): the value is evaluated
+            // first; a compound assignment then reads the name.
+            // `read_first` is the negative control's wrong order.
+            Arith::Assign { op, value, .. } => {
+                let site = self.sites.get(&(e as *const _ as usize)).copied();
+                let read = |s: SState| match (op, site) {
+                    (Some(_), Some(k)) => self.arith_read(s, k),
+                    _ => vec![(s, k64(0))],
+                };
+                let combine = |s: SState, old: T, v: T| {
+                    let assigned = match op {
+                        Some(op) => Self::arith_op(s, *op, old, v),
+                        None => vec![(s, v)],
+                    };
+                    then(assigned, &|mut s, v| {
+                        s.trace.push(Ev::ArithSet(v.clone()));
+                        vec![(s, v)]
+                    })
+                };
+                if self.read_first {
+                    then(read(s), &|s, old| {
+                        then(self.arith(s, value), &|s, v| combine(s, old.clone(), v))
+                    })
+                } else {
+                    then(self.arith(s, value), &|s, v| {
+                        then(read(s), &|s, old| combine(s, old, v.clone()))
+                    })
+                }
+            }
+        }
+    }
+
+    fn arith_op(s: SState, op: ArithOp, a: T, b: T) -> Vec<(SState, T)> {
+        let value = |v: T| vec![(s.clone(), v)];
+        match op {
+            ArithOp::Add => value(t2(T::Add, a, b)),
+            ArithOp::Sub => value(sub(a, b)),
+            ArithOp::Mul => value(t2(T::Mul, a, b)),
+            ArithOp::Div | ArithOp::Rem => {
+                let mut out = Vec::new();
+                let (zero, s) = Self::split(s.clone(), eq(b.clone(), k64(0)));
+                out.extend(zero.map(|z| (Self::arith_stop(z, Some(0)), k64(0))));
+                let Some(s) = s else { return out };
+                let overflow = and(vec![eq(a.clone(), k64(i64::MIN)), eq(b.clone(), k64(-1))]);
+                let (ov, s) = Self::split(s, overflow);
+                out.extend(ov.map(|o| (Self::arith_stop(o, Some(1)), k64(0))));
+                if let Some(s) = s {
+                    let v = if op == ArithOp::Div {
+                        t2(T::SDiv, a, b)
+                    } else {
+                        t2(T::SRem, a, b)
+                    };
+                    out.push((s, v));
+                }
+                out
+            }
+            ArithOp::Shl | ArithOp::Shr => {
+                let mut out = Vec::new();
+                let range = or(vec![slt(b.clone(), k64(0)), slt(k64(63), b.clone())]);
+                let (bad, s) = Self::split(s.clone(), range);
+                out.extend(bad.map(|o| (Self::arith_stop(o, Some(2)), k64(0))));
+                if let Some(s) = s {
+                    let v = if op == ArithOp::Shl {
+                        t2(T::Shl, a, b)
+                    } else {
+                        t2(T::AShr, a, b)
+                    };
+                    out.push((s, v));
+                }
+                out
+            }
+            ArithOp::Lt => value(bool64(slt(a, b))),
+            ArithOp::Le => value(bool64(sle(a, b))),
+            ArithOp::Gt => value(bool64(slt(b, a))),
+            ArithOp::Ge => value(bool64(sle(b, a))),
+            ArithOp::Eq => value(bool64(eq(a, b))),
+            ArithOp::Ne => value(bool64(not(eq(a, b)))),
+            ArithOp::BitAnd => value(t2(T::BvAnd, a, b)),
+            ArithOp::BitOr => value(t2(T::BvOr, a, b)),
+            ArithOp::BitXor => value(t2(T::BvXor, a, b)),
+            other => panic!("{other:?} is not a binary operator"),
+        }
     }
 
     fn next_iter(s: &mut SState, k: u32) -> Option<u32> {
@@ -1235,9 +1692,10 @@ impl Spec<'_> {
     }
 }
 
-fn exec_spec(plan: &Plan) -> Vec<(Run, bool)> {
+fn exec_spec_with(plan: &Plan, read_first: bool) -> Vec<(Run, bool)> {
     let spec = Spec {
         sites: number_sites(plan),
+        read_first,
         _plan: plan,
     };
     let start = SState {
@@ -1277,7 +1735,10 @@ fn differ(a: &[Ev], b: &[Ev]) -> P {
     let mut diffs = Vec::new();
     for (x, y) in a.iter().zip(b) {
         match (x, y) {
-            (Ev::SetStatus(u), Ev::SetStatus(v)) | (Ev::Return(u), Ev::Return(v)) => {
+            (Ev::SetStatus(u), Ev::SetStatus(v))
+            | (Ev::Return(u), Ev::Return(v))
+            | (Ev::ArithSet(u), Ev::ArithSet(v))
+            | (Ev::ArithText(u), Ev::ArithText(v)) => {
                 // Kept even when the terms are identical: the solver, not the
                 // generator, decides every value comparison.
                 diffs.push(P::Not(P::Eq(u.clone(), v.clone()).into()));
@@ -1292,8 +1753,12 @@ fn differ(a: &[Ev], b: &[Ev]) -> P {
 /// The status-logic obligation for one plan: some implementation path and
 /// some in-bound specification path, both possible, with different traces.
 fn status_obligation(plan: &Plan, ops: &[Op]) -> (P, usize, usize) {
+    status_obligation_with(plan, ops, false)
+}
+
+fn status_obligation_with(plan: &Plan, ops: &[Op], read_first: bool) -> (P, usize, usize) {
     let imp = exec_wasm(ops);
-    let spec = exec_spec(plan);
+    let spec = exec_spec_with(plan, read_first);
     let mut disj = Vec::new();
     for i in &imp {
         for (s, bounded) in &spec {
@@ -1337,6 +1802,7 @@ const PROVEN: &[(&str, &str)] = &[
     ("KC-R25", "brace"),
     ("KC-R26", "case"),
     ("KC-R27", "param"),
+    ("KC-R28", "arith"),
 ];
 
 /// Rules with no status arithmetic: they lay out argument data only.
@@ -1402,6 +1868,7 @@ fn status_obligations() -> Vec<Obligation> {
             let (p, ni, ns) = status_obligation(&plan, &ops);
             let has_case = ops.contains(&Op::Host("case-match"));
             let has_param = ops.contains(&Op::Host("param"));
+            let has_arith = ops.contains(&Op::Host("arith-text"));
             let claim = format!(
                 "{id} {}: the status logic of the wasm emitted for fixture `{fx}` equals the \
                  shell semantics",
@@ -1417,7 +1884,13 @@ fn status_obligations() -> Vec<Obligation> {
                     "implementation: {ni} paths through the wasm `run` that compile_core emits; \
                      specification: {ns} paths of the POSIX semantics"
                 ),
-                if has_param {
+                if has_arith {
+                    format!(
+                        "inputs: cK_I = result of the I-th run of host call site K, aK_I = the \
+                         value the I-th run of the arith-get at site K reads, oK_I = whether it \
+                         is a number (0: not a number); each site runs at most {BOUND} times"
+                    )
+                } else if has_param {
                     format!(
                         "inputs: cK_I = result of the I-th run of host call site K, nK_I = \
                          expand-list count, pK_I = param result (0 is the `:?` error); each site \
@@ -1435,7 +1908,12 @@ fn status_obligations() -> Vec<Obligation> {
                          expand-list count; each site runs at most {BOUND} times"
                     )
                 },
-                if has_param {
+                if has_arith {
+                    "unsat: no host results make the two traces (call, arith-get, arith-set, \
+                     arith-fail, arith-text with their values, set-status, scope-push, \
+                     scope-pop, return, wasm trap) differ"
+                        .into()
+                } else if has_param {
                     "unsat: no host results make the two traces (call, expand-list, param, \
                      set-status, scope-push, scope-pop, return) differ"
                         .into()
@@ -1994,6 +2472,41 @@ fn layout_records_match_the_canonical_abi() {
     let payload = sa.payload_offset(part.tag(), part.cases.iter().map(|c| c.ty.as_ref()));
     assert_eq!(payload.size_wasm32() as u32, layout::PART_STR_PTR);
     assert_eq!(layout::PART_CAP_PIPE, layout::PART_STR_PTR);
+    // `arith-get`'s `option<s64>` return area, and `arith-fault`'s order.
+    let get = &iface.functions["arith-get"];
+    let ret = get.result.expect("arith-get returns a value");
+    assert!(matches!(
+        &resolve.types[match ret {
+            wit_parser::Type::Id(id) => id,
+            _ => panic!("arith-get result is not option<s64>"),
+        }]
+        .kind,
+        wit_parser::TypeDefKind::Option(wit_parser::Type::S64)
+    ));
+    assert_eq!(
+        size_align(&ret),
+        (layout::ARITH_RET_SIZE, layout::ARITH_RET_ALIGN)
+    );
+    let payload = sa.payload_offset(wit_parser::Int::U8, [None, Some(&wit_parser::Type::S64)]);
+    assert_eq!(payload.size_wasm32() as u32, layout::ARITH_RET_VALUE);
+    assert_eq!(layout::ARITH_RET_DISC, 0);
+    let fault = match &resolve.types[iface.types["arith-fault"]].kind {
+        wit_parser::TypeDefKind::Enum(e) => e,
+        _ => panic!(),
+    };
+    let names: Vec<&str> = fault.cases.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["division-by-zero", "division-overflow", "shift-range"]
+    );
+    assert_eq!(
+        [
+            layout::ARITH_FAULT_DIV_ZERO,
+            layout::ARITH_FAULT_DIV_OVERFLOW,
+            layout::ARITH_FAULT_SHIFT
+        ],
+        [0, 1, 2]
+    );
 }
 
 /// Negative control: negation lowered as `0 -> 0` (the `i32.eqz` replaced by
@@ -2052,5 +2565,77 @@ fn negative_control_param_error_status_is_refuted() {
             Verdict::Unsat { .. } => panic!("a wrong `:?` lowering ({name}) was proven"),
             Verdict::Other(e) => panic!("no verdict: {e}"),
         }
+    }
+}
+
+/// KC-R28's negative controls, on the emitted code for `arith.plan.json`: a
+/// shift check against 65 instead of 64 (a count of 64 reaches the wasm
+/// shift, which takes it mod 64), an overflow check against INT64_MIN + 1
+/// (INT64_MIN / -1 reaches the wasm division, which traps), and an error that
+/// exits with 1 instead of 2 must each be refuted.
+#[test]
+fn negative_control_arith_checks_are_refuted() {
+    let plan = fixture("arith");
+    let base = decode_run(&compile_core(&plan).unwrap());
+    // The checks on variables: the constant expression before the first
+    // `arith-get` has checks too, but they fold.
+    let vars = base
+        .iter()
+        .position(|o| *o == Op::Host("arith-get"))
+        .expect("a variable read");
+    let mut shift = base.clone();
+    let at = vars
+        + shift[vars..]
+            .windows(2)
+            .position(|w| w == [Op::I64Const(64), Op::Bin("ge_u")])
+            .expect("a shift check");
+    shift[at] = Op::I64Const(65);
+    let mut overflow = base.clone();
+    let at = vars
+        + overflow[vars..]
+            .iter()
+            .position(|o| *o == Op::I64Const(i64::MIN))
+            .expect("an overflow check");
+    overflow[at] = Op::I64Const(i64::MIN + 1);
+    let mut exit_one = base.clone();
+    let at = vars
+        + exit_one[vars..]
+            .iter()
+            .position(|o| *o == Op::Host("arith-fail"))
+            .expect("an arith-fail call");
+    assert_eq!(
+        exit_one[at + 1],
+        Op::Const(2),
+        "{:?}",
+        &exit_one[at..at + 3]
+    );
+    exit_one[at + 1] = Op::Const(1);
+    for (name, ops) in [
+        ("shift check 65", shift),
+        ("overflow check INT64_MIN + 1", overflow),
+        ("exit 1", exit_one),
+    ] {
+        let (p, _, _) = status_obligation(&plan, &ops);
+        let text = script(&[format!("negative control: {name}")], &p);
+        match solve(&text, "negative control") {
+            Verdict::Sat(model) => {
+                eprintln!("negative control {name}: SAT, counterexample {model:?}");
+                assert!(!model.is_empty(), "{name}");
+            }
+            Verdict::Unsat { .. } => panic!("a wrong `$(( ))` lowering ({name}) was proven"),
+            Verdict::Other(e) => panic!("no verdict: {e}"),
+        }
+    }
+    // The order of a compound assignment: against the emitted code, a
+    // specification that reads `q` before evaluating `q += (q = r)`'s value
+    // must be refuted, so the proof tells the two orders apart.
+    let (p, _, _) = status_obligation_with(&plan, &base, true);
+    let text = script(&["negative control: compound read first".to_string()], &p);
+    match solve(&text, "negative control") {
+        Verdict::Sat(model) => {
+            eprintln!("negative control compound read first: SAT, counterexample {model:?}");
+        }
+        Verdict::Unsat { .. } => panic!("the read-first compound order was proven equal"),
+        Verdict::Other(e) => panic!("no verdict: {e}"),
     }
 }

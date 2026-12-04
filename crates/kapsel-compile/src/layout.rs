@@ -140,3 +140,16 @@ pub const fn pages_for(total: u64) -> u64 {
     let p = (total + PAGE - 1) >> PAGE_SHIFT;
     if p == 0 { 1 } else { p }
 }
+
+// `option<s64>`, the result of `arith-get`, written by the host to a return
+// area: u8 discriminant at 0 (1 = some), the value at 8; 16 bytes, align 8.
+// The lowering allocates one such area in the data segment per module.
+pub const ARITH_RET_SIZE: u32 = 16;
+pub const ARITH_RET_ALIGN: u32 = 8;
+pub const ARITH_RET_DISC: u32 = 0;
+pub const ARITH_RET_VALUE: u32 = 8;
+
+// `arith-fault` discriminants: the enum's declaration order.
+pub const ARITH_FAULT_DIV_ZERO: u32 = 0;
+pub const ARITH_FAULT_DIV_OVERFLOW: u32 = 1;
+pub const ARITH_FAULT_SHIFT: u32 = 2;

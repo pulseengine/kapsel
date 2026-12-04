@@ -7,6 +7,176 @@
       ],
       "type": "string"
     },
+    "Arith": {
+      "description": "A `$(( ))` expression (POSIX 2.6.4), evaluated in signed 64-bit\ntwo's-complement arithmetic as dash does.",
+      "oneOf": [
+        {
+          "description": "A constant (decimal, octal or hex in the source).",
+          "properties": {
+            "kind": {
+              "const": "num",
+              "type": "string"
+            },
+            "value": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A variable read as an integer: unset or empty is 0.",
+          "properties": {
+            "kind": {
+              "const": "var",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`-a`, `+a`, `!a`, `~a`.",
+          "properties": {
+            "arg": {
+              "$ref": "#/$defs/Arith"
+            },
+            "kind": {
+              "const": "unary",
+              "type": "string"
+            },
+            "op": {
+              "$ref": "#/$defs/ArithOp"
+            }
+          },
+          "required": [
+            "kind",
+            "op",
+            "arg"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`a op b`; `&&` and `||` evaluate `rhs` only when it decides.",
+          "properties": {
+            "kind": {
+              "const": "binary",
+              "type": "string"
+            },
+            "lhs": {
+              "$ref": "#/$defs/Arith"
+            },
+            "op": {
+              "$ref": "#/$defs/ArithOp"
+            },
+            "rhs": {
+              "$ref": "#/$defs/Arith"
+            }
+          },
+          "required": [
+            "kind",
+            "op",
+            "lhs",
+            "rhs"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`c ? a : b`: only the chosen branch is evaluated.",
+          "properties": {
+            "cond": {
+              "$ref": "#/$defs/Arith"
+            },
+            "kind": {
+              "const": "cond",
+              "type": "string"
+            },
+            "other": {
+              "$ref": "#/$defs/Arith"
+            },
+            "then": {
+              "$ref": "#/$defs/Arith"
+            }
+          },
+          "required": [
+            "kind",
+            "cond",
+            "then",
+            "other"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`name = v` or `name op= v`; the value is the result.",
+          "properties": {
+            "kind": {
+              "const": "assign",
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "op": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ArithOp"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "value": {
+              "$ref": "#/$defs/Arith"
+            }
+          },
+          "required": [
+            "kind",
+            "name",
+            "value"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ArithOp": {
+      "description": "The operators of `$(( ))`.",
+      "enum": [
+        "neg",
+        "plus",
+        "not",
+        "bit_not",
+        "mul",
+        "div",
+        "rem",
+        "add",
+        "sub",
+        "shl",
+        "shr",
+        "lt",
+        "le",
+        "gt",
+        "ge",
+        "eq",
+        "ne",
+        "bit_and",
+        "bit_xor",
+        "bit_or",
+        "and",
+        "or"
+      ],
+      "type": "string"
+    },
     "Call": {
       "properties": {
         "argv": {
@@ -325,6 +495,27 @@
             "name",
             "op",
             "word",
+            "quoted"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`$(( ))` (POSIX 2.6.4): the compiled component evaluates `expr` in\nsigned 64-bit arithmetic and substitutes the decimal result.",
+          "properties": {
+            "expr": {
+              "$ref": "#/$defs/Arith"
+            },
+            "kind": {
+              "const": "arith",
+              "type": "string"
+            },
+            "quoted": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "expr",
             "quoted"
           ],
           "type": "object"

@@ -237,6 +237,12 @@ fn classify(word: &ast::Word) -> (ArgClass, String, BTreeSet<String>) {
                         *class = ArgClass::Var;
                     }
                 }
+                ast::WordPart::Arith { .. } => {
+                    text.push_str("$((...))");
+                    if *class == ArgClass::Literal {
+                        *class = ArgClass::Var;
+                    }
+                }
                 ast::WordPart::ParamOp { name, op, word } => {
                     vars.insert(name.clone());
                     text.push_str("${");

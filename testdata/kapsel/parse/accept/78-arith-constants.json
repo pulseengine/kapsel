@@ -1,0 +1,78 @@
+{
+  "items": [
+    {
+      "first": {
+        "negated": false,
+        "commands": [
+          {
+            "kind": "simple",
+            "assignments": [],
+            "words": [
+              {
+                "parts": [
+                  {
+                    "kind": "literal",
+                    "text": "echo"
+                  }
+                ],
+                "span": {
+                  "start": 0,
+                  "end": 4
+                }
+              },
+              {
+                "parts": [
+                  {
+                    "kind": "arith",
+                    "expr": {
+                      "kind": "binary",
+                      "op": "add",
+                      "lhs": {
+                        "kind": "binary",
+                        "op": "add",
+                        "lhs": {
+                          "kind": "num",
+                          "value": 8
+                        },
+                        "rhs": {
+                          "kind": "num",
+                          "value": 31
+                        }
+                      },
+                      "rhs": {
+                        "kind": "var",
+                        "name": "n"
+                      }
+                    }
+                  }
+                ],
+                "span": {
+                  "start": 5,
+                  "end": 25
+                }
+              }
+            ],
+            "redirects": [],
+            "span": {
+              "start": 0,
+              "end": 25
+            }
+          }
+        ],
+        "span": {
+          "start": 0,
+          "end": 25
+        }
+      },
+      "rest": [],
+      "span": {
+        "start": 0,
+        "end": 25
+      }
+    }
+  ],
+  "span": {
+    "start": 0,
+    "end": 25
+  }
+}

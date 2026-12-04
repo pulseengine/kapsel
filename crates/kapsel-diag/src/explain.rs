@@ -68,13 +68,14 @@ KS-R000: construct outside kapsel's subset (refuse)
 kapsel parses a POSIX subset: pipes, redirection, `&&` and `||`, `;` and
 newlines, quoting, parameters, globs, heredocs, `$(...)`, `for`/`while`/`until`
 loops, `if`/`elif`/`else`, `{ }` groups, `case` and the POSIX parameter
-operators (`${X:-default}`, `${f%.txt}`, `${#X}`, ...). Anything else is
-refused before it can run, and the error names the construct, for example:
+operators (`${X:-default}`, `${f%.txt}`, `${#X}`, ...) and `$(( ))`
+arithmetic. Anything else is refused before it can run, and the error names
+the construct, for example:
 
     echo `date`          # backquote
     (cd sub && make)     # subshell
     f() { echo hi; }     # function-definition
-    echo $((1 + 2))      # arithmetic
+    (( n = 1 + 2 ))      # arithmetic (the command; `$(( ))` is accepted)
     echo ${X/a/b}        # param-operator (not POSIX)
     echo ${X:-'a b'}     # param-word (quotes inside the word)
 

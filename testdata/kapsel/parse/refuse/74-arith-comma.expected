@@ -1,0 +1,3 @@
+error[arithmetic-word] 13..14 ","
+  message: arithmetic-word: quotes, `$(...)`, parameter operators, special parameters, `++`, `--` and `,` are not accepted inside `$(( ))`
+  help: the comma operator is not accepted inside `$(( ))`

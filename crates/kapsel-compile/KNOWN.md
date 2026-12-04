@@ -5,7 +5,7 @@ moves, in either direction, until this file, the `KNOWN_WRONG` / `DECLINED` tabl
 `src/lib.rs` and the pinned numbers in the test change together.
 
 Known-wrong count: 0
-Declined count: 10
+Declined count: 11
 
 ## Known wrong (compiled, differs from POSIX `sh`)
 
@@ -54,6 +54,11 @@ Construct `brace-group`. Test `kd10_brace_empty_body`.
 
 ### KD-11: `case` clause with no pattern, or a pattern with a `$(...)`
 Construct `case`. Test `kd11_case_without_pattern_or_with_capture_pattern`.
+
+### KD-12: `$(( ))` expression deeper than 64 levels, or with an operator in a position it cannot take
+Construct `arithmetic`. The parser produces neither; a hand-written plan can. Checked before
+anything walks the tree, so no expression makes the compiler recurse deeper than 64 levels.
+Test `kd12_arith_too_deep_or_misplaced_operator`.
 
 ## Other failure codes
 

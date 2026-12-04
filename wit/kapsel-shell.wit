@@ -84,6 +84,24 @@ interface host {
   // has a `case`.
   case-match: func(subject: word, patterns: list<word>) -> bool;
 
+  // POSIX parameter operators (2.6.2); the `-unset` forms are the ones
+  // written without `:`.
+  enum param-op {
+    default, default-unset, assign, assign-unset, error, error-unset,
+    alt, alt-unset, length, trim-suffix, trim-suffix-long, trim-prefix,
+    trim-prefix-long,
+  }
+
+  // `${name<op>word}` or `${#name}`. `word` is expanded only when the
+  // operator uses it; for the trim operators it is a pattern, read as a
+  // `case` pattern is. Returns a pipe handle holding the result, which the
+  // component passes as a `captured` part (its text is used as is, without
+  // the trailing-newline removal of `$(...)`); or 0 after `:?`/`?` wrote its
+  // message to stderr, when the component ends the innermost scope, or the
+  // plan, with status 2. A component imports it only when its plan has a
+  // parameter operator.
+  param: func(name: string, op: param-op, word: word) -> u32;
+
   // Subshell scope, as POSIX runs `$(...)` and each stage of a multi-stage
   // pipeline in a subshell. Changes to variables, exported names, cwd and `$?`
   // made between scope-push and the matching scope-pop are discarded at the

@@ -197,7 +197,9 @@ fn help_for(rule: &str, name: &str) -> String {
         R014 => "chain with `&&`: `cd X && cmd`, so the next command only runs if the cd worked".to_string(),
         R015 => "quote the word so the glob reaches the program: `--include='*.rs'`, `'https://x/issues?since=1'`".to_string(),
         R016 => format!("test the path first (`[ -e {name} ] &&`) or make it the last stage"),
-        R017 => format!("check it first: `test -n \"${name}\" &&`"),
+        R017 => format!(
+            "stop when it is empty: `\"${{{name}:?}}/x\"` exits with status 2 and a message if {name} is unset or empty"
+        ),
         R010 => "write the command name literally, e.g. `cp` instead of `$CMD`; put the variable in an argument instead".to_string(),
         R018 => format!("pick a status kapsel does not use, e.g. `exit 1` instead of `{name}`; kapsel's own failures also print `kapsel:` (usage, grants, internal) or an `error[KS-…]` diagnostic (refused) on stderr, and `kapsel check --json` tells a refusal from a plan before anything runs"),
         _ => String::new(),
@@ -551,6 +553,8 @@ impl Cx<'_> {
                 if contains_cd(&f.body) {
                     self.cd_seen = true;
                 }
+                let words: Vec<&ast::Word> = f.items.iter().collect();
+                self.check_assigning_operators(&words, &[]);
                 let items = f.items.iter().map(|w| self.lower_word(w)).collect();
                 let body = self.lower_list(&f.body, false);
                 PStage::For {
@@ -621,6 +625,10 @@ impl Cx<'_> {
                         );
                     }
                 }
+                let words: Vec<&ast::Word> = std::iter::once(&k.word)
+                    .chain(k.clauses.iter().flat_map(|c| &c.patterns))
+                    .collect();
+                self.check_assigning_operators(&words, &[]);
                 let word = self.lower_word(&k.word);
                 let clauses = k
                     .clauses
@@ -642,6 +650,20 @@ impl Cx<'_> {
         claimed: bool,
         last: bool,
     ) -> Call {
+        {
+            let words: Vec<&ast::Word> = s
+                .words
+                .iter()
+                .chain(s.redirects.iter().filter_map(|r| match &r.target {
+                    ast::RedirectTarget::Word { word } => Some(word),
+                    ast::RedirectTarget::Heredoc { body, .. } => Some(body),
+                    ast::RedirectTarget::Fd { .. } => None,
+                }))
+                .chain(s.assignments.iter().map(|a| &a.value))
+                .collect();
+            let assigned: Vec<&str> = s.assignments.iter().map(|a| a.name.as_str()).collect();
+            self.check_assigning_operators(&words, &assigned);
+        }
         let assignments: Vec<(String, PWord)> = s
             .assignments
             .iter()
@@ -877,6 +899,70 @@ impl Cx<'_> {
         }
     }
 
+    /// `${x:=w}` and `${x=w}` assign while the command's words expand. The
+    /// compiler runs every operator before the command, while plain `$x` is
+    /// expanded later, so a name that an assigning operator sets and that
+    /// the same command (or `for` list, or `case` word and patterns) also
+    /// reads or assigns would see the wrong value: that is refused, and so
+    /// is assigning to a positional or special parameter (dash: "bad
+    /// variable name", status 2).
+    fn check_assigning_operators(&mut self, words: &[&ast::Word], assigned: &[&str]) {
+        fn walk<'w>(
+            parts: &'w [ast::WordPart],
+            span: ast::Span,
+            refs: &mut Vec<(&'w str, bool, ast::Span)>,
+        ) {
+            for p in parts {
+                match p {
+                    ast::WordPart::Param { name } => refs.push((name, false, span)),
+                    ast::WordPart::ParamOp { name, op, word } => {
+                        let assigns =
+                            matches!(op, ast::ParamOp::Assign | ast::ParamOp::AssignUnset);
+                        refs.push((name, assigns, span));
+                        walk(word, span, refs);
+                    }
+                    ast::WordPart::DoubleQuoted { parts } => walk(parts, span, refs),
+                    _ => {}
+                }
+            }
+        }
+        let mut refs = Vec::new();
+        for w in words {
+            walk(&w.parts, w.span, &mut refs);
+        }
+        for (i, (name, assigns, span)) in refs.iter().enumerate() {
+            if !assigns {
+                continue;
+            }
+            if !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+                self.refuse(
+                    R000,
+                    format!("`${{{name}:=...}}` assigns to the positional parameter `{name}`, which is not a variable name"),
+                    *span,
+                );
+                self.help("assign to a named variable: `${dir:=out}`");
+                continue;
+            }
+            let others = refs
+                .iter()
+                .enumerate()
+                .any(|(j, (n, _, _))| j != i && n == name)
+                || assigned.contains(name);
+            if others {
+                self.refuse(
+                    R000,
+                    format!(
+                        "`{}` assigns `{name}` while the same command also uses `{name}`; kapsel runs the operator before the command's other expansions, so the order would differ from sh",
+                        excerpt(self.source, *span).trim()
+                    ),
+                    *span,
+                );
+                self.help(format!(
+                    "assign it as its own command first: `: \"${{{name}:=value}}\"`, then use `${name}`"
+                ));
+            }
+        }
+    }
     fn lower_redirect(&mut self, r: &ast::Redirect, handled: bool) -> PRedirect {
         use ast::RedirectOp as Op;
         let fd = r.fd.unwrap_or(match r.op {
@@ -931,7 +1017,8 @@ impl Cx<'_> {
                     match p {
                         PPart::Lit { quoted, .. }
                         | PPart::Var { quoted, .. }
-                        | PPart::Capture { quoted, .. } => *quoted = true,
+                        | PPart::Capture { quoted, .. }
+                        | PPart::Param { quoted, .. } => *quoted = true,
                         PPart::Glob { .. } => {}
                     }
                 }
@@ -982,6 +1069,28 @@ impl Cx<'_> {
             ast::WordPart::CommandSubst { script } => {
                 let body = self.lower_list(&script.items, false);
                 out.push(PPart::Capture { body, quoted });
+            }
+            ast::WordPart::ParamOp { name, op, word } => {
+                // A trim pattern's parts are pattern text (POSIX 2.6.2: the
+                // enclosing double quotes do not quote it); a value word's
+                // parts are text whose result is split, or not, as a whole.
+                let mut parts = Vec::new();
+                for q in word {
+                    self.lower_part(q, false, &mut parts);
+                }
+                if !op.is_trim() {
+                    for p in &mut parts {
+                        if let PPart::Lit { quoted, .. } | PPart::Var { quoted, .. } = p {
+                            *quoted = true;
+                        }
+                    }
+                }
+                out.push(PPart::Param {
+                    name: name.clone(),
+                    op: *op,
+                    word: PWord { parts },
+                    quoted,
+                });
             }
             ast::WordPart::Glob { glob } => {
                 if quoted {
@@ -1389,6 +1498,31 @@ impl Cx<'_> {
 
     /// KS-R017: a path whose first part is a variable that may be empty.
     fn check_empty_prefix(&mut self, w: &PWord, span: ast::Span) {
+        // `${x:?}` stops the script when x is unset or empty, `${x:-d}` with
+        // a literal default is never empty, and a length is never empty.
+        if let Some(PPart::Param { name, op, word, .. }) = w.parts.first() {
+            let literal_default = word
+                .parts
+                .iter()
+                .any(|p| matches!(p, PPart::Lit { text, .. } if !text.is_empty()));
+            let never_empty = match op {
+                ast::ParamOp::Error | ast::ParamOp::Length => true,
+                ast::ParamOp::Default | ast::ParamOp::Assign => literal_default,
+                _ => false,
+            };
+            if !never_empty && name != "?" && name != "#" {
+                let shown = format!("{name}{}", op.text());
+                self.warn(
+                    R017,
+                    format!(
+                        "the path begins with `${{{shown}...}}`, which may be empty: the path then starts at `/`"
+                    ),
+                    span,
+                );
+                self.help(help_for(R017, name));
+            }
+            return;
+        }
         if let Some(PPart::Var { name, .. }) = w.parts.first() {
             if name == "?" || name == "#" {
                 return;
@@ -1459,6 +1593,7 @@ fn has_command_subst(w: &ast::Word) -> bool {
 fn unquoted_expansion(w: &ast::Word) -> bool {
     w.parts.iter().any(|p| match p {
         ast::WordPart::Param { name } => name != "?" && name != "#",
+        ast::WordPart::ParamOp { op, .. } => *op != ast::ParamOp::Length,
         ast::WordPart::CommandSubst { .. } => true,
         _ => false,
     })

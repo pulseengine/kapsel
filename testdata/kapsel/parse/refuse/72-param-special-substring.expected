@@ -1,0 +1,6 @@
+error[param-operator] 5..12 "${?:-0}"
+  message: param-operator: this parameter operator is not in kapsel's shell subset
+  help: assign the special parameter to a variable first, then use the operator on it
+error[param-operator] 13..19 "${x:2}"
+  message: param-operator: this parameter operator is not in kapsel's shell subset
+  help: use cut to take part of the value

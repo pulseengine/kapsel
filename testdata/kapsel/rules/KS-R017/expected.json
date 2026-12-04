@@ -8,7 +8,7 @@
       "end": 31
     },
     "excerpt": "\"$CONFIG_DIR/settings.json\"",
-    "help": "check it first: `test -n \"$CONFIG_DIR\" &&`",
+    "help": "stop when it is empty: `\"${CONFIG_DIR:?}/x\"` exits with status 2 and a message if CONFIG_DIR is unset or empty",
     "notes": [
       "an unset or empty variable at the start of a path silently turns `\"$DIR/x\"` into `/x` (91 measured)"
     ]

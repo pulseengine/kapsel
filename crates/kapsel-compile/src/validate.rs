@@ -25,7 +25,7 @@ use wasmparser::{
 };
 
 use crate::layout::{ASSIGN_SIZE, PART_SIZE, REDIRECT_SIZE, WORD_SIZE};
-use crate::lower::{IMPORTS, redirect_op_index};
+use crate::lower::{IMPORTS, param_op_index, redirect_op_index};
 use crate::{CompileError, HOST_INTERFACE, code};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +52,8 @@ enum Ev {
     ExpandList(Vec<String>),
     /// `case-match(subject, patterns)`.
     CaseMatch(String, Vec<String>),
+    /// `param(name, op, word)`; its handle is numbered with the pipes.
+    Param(String, u32, String, u32),
     BindItem(String),
     /// A pipe handle stored into a captured-part slot.
     StoreCapture(u32),
@@ -176,11 +178,33 @@ impl Expected {
         let mut ids = Vec::new();
         for w in words {
             for p in &w.parts {
-                if let PPart::Capture { body, .. } = p {
-                    let k = self.pipe();
-                    self.scoped(|ex| ex.list(body, stdin, Io::Pipe(k)));
-                    self.evs.push(Ev::StoreCapture(k));
-                    ids.push(k);
+                match p {
+                    PPart::Capture { body, .. } => {
+                        let k = self.pipe();
+                        self.scoped(|ex| ex.list(body, stdin, Io::Pipe(k)));
+                        self.evs.push(Ev::StoreCapture(k));
+                        ids.push(k);
+                    }
+                    PPart::Param {
+                        name, op, word: w, ..
+                    } => {
+                        // KC-R27: the handle, then the `:?` exit check.
+                        let k = self.pipes;
+                        self.pipes += 1;
+                        let mut none = Vec::new().into_iter();
+                        let w = word(w, &mut none);
+                        self.evs
+                            .push(Ev::Param(name.clone(), param_op_index(*op), w, k));
+                        let exit = if self.scopes > 0 {
+                            Ev::ExitScope
+                        } else {
+                            Ev::Return
+                        };
+                        self.evs
+                            .extend([Ev::If, exit, Ev::End, Ev::StoreCapture(k)]);
+                        ids.push(k);
+                    }
+                    _ => {}
                 }
             }
         }
@@ -205,7 +229,11 @@ impl Expected {
                     .chain(c.redirects.iter().filter_map(redirect_word))
                     .chain(c.assignments.iter().map(|(_, w)| w));
                 let ids = self.captures(words, stdin);
-                let captured = !ids.is_empty();
+                let captured = argv_words
+                    .iter()
+                    .chain(c.redirects.iter().filter_map(redirect_word))
+                    .chain(c.assignments.iter().map(|(_, w)| w))
+                    .any(|w| w.parts.iter().any(|p| matches!(p, PPart::Capture { .. })));
                 let mut ids = ids.into_iter();
                 let argv = argv_words.iter().map(|w| word(w, &mut ids)).collect();
                 let redirects = c.redirects.iter().map(|r| redirect(r, &mut ids)).collect();
@@ -278,8 +306,8 @@ impl Expected {
                 let mut ids = ids.into_iter();
                 let subject = word(w, &mut ids);
                 for c in clauses {
-                    let mut none = Vec::new().into_iter();
-                    let pats = c.patterns.iter().map(|p| word(p, &mut none)).collect();
+                    let mut ids = self.captures(c.patterns.iter(), stdin).into_iter();
+                    let pats = c.patterns.iter().map(|p| word(p, &mut ids)).collect();
                     self.evs.push(Ev::CaseMatch(subject.clone(), pats));
                     self.evs.push(Ev::If);
                     self.list(&c.body, stdin, stdout);
@@ -329,7 +357,9 @@ fn word(w: &PWord, ids: &mut impl Iterator<Item = u32>) -> String {
             PPart::Lit { text, quoted } => render_part(0, text, *quoted, None),
             PPart::Var { name, quoted } => render_part(1, name, *quoted, None),
             PPart::Glob { pattern } => render_part(2, pattern, false, None),
-            PPart::Capture { quoted, .. } => render_part(3, "", *quoted, ids.next()),
+            PPart::Capture { quoted, .. } | PPart::Param { quoted, .. } => {
+                render_part(3, "", *quoted, ids.next())
+            }
         })
         .collect()
 }
@@ -747,6 +777,21 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
                             mem.words(pp, pl, &slots)?,
                         ));
                         stack.push(Val::Unknown);
+                    }
+                    "param" => {
+                        let wl = konst(pop(&mut stack)?)?;
+                        let wp = konst(pop(&mut stack)?)?;
+                        let op = konst(pop(&mut stack)?)?;
+                        let nl = konst(pop(&mut stack)?)?;
+                        let np = konst(pop(&mut stack)?)?;
+                        evs.push(Ev::Param(
+                            mem.string(np, nl)?,
+                            op,
+                            mem.word(wp, wl, &slots)?,
+                            pipes,
+                        ));
+                        stack.push(Val::Pipe(pipes));
+                        pipes += 1;
                     }
                     "scope-push" => evs.push(Ev::ScopePush),
                     "scope-pop" => evs.push(Ev::ScopePop),

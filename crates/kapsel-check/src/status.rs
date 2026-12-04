@@ -900,6 +900,27 @@ fn update_known(known: &mut Vec<(String, String)>, item: &ast::AndOrList) {
             known.push((a.name.clone(), value));
         }
     }
+    // `${X:=v}` / `${X=v}` in a value assigns X while the line expands: X is
+    // no longer known.
+    fn assigned_by_operators(parts: &[ast::WordPart], out: &mut Vec<String>) {
+        for p in parts {
+            match p {
+                ast::WordPart::ParamOp { name, op, word } => {
+                    if matches!(op, ast::ParamOp::Assign | ast::ParamOp::AssignUnset) {
+                        out.push(name.clone());
+                    }
+                    assigned_by_operators(word, out);
+                }
+                ast::WordPart::DoubleQuoted { parts } => assigned_by_operators(parts, out),
+                _ => {}
+            }
+        }
+    }
+    let mut targets = Vec::new();
+    for a in &s.assignments {
+        assigned_by_operators(&a.value.parts, &mut targets);
+    }
+    known.retain(|(n, _)| !targets.contains(n));
 }
 
 /// A `for` list that expands to no items: empty, or only unquoted
@@ -1788,4 +1809,27 @@ pub(crate) fn rhs_zero(p: &ast::Pipeline, src: &str) -> Option<String> {
 pub(crate) fn const_test(args: &[&str]) -> Option<i32> {
     let a: Vec<TestArg> = args.iter().map(|s| TestArg::Known(s)).collect();
     sem::eval_test(&a, false, &mut |_, _| None).status()
+}
+
+#[cfg(test)]
+mod known_tests {
+    use super::update_known;
+
+    /// `${X:=v}` / `${X=v}` in an assignment's value assigns X while the
+    /// line expands, so a value of X known from before is forgotten.
+    #[test]
+    fn an_assigning_operator_forgets_the_known_value() {
+        for src in ["Y=${X:=0}", "Y=\"${X=1}\""] {
+            let script = kapsel_syntax::parse(src).unwrap();
+            let mut known = vec![("X".to_string(), String::new())];
+            update_known(&mut known, &script.items[0]);
+            assert!(known.iter().all(|(n, _)| n != "X"), "{src}: {known:?}");
+            assert!(known.iter().all(|(n, _)| n != "Y"), "{src}: {known:?}");
+        }
+        // A plain read keeps it.
+        let script = kapsel_syntax::parse("Y=${X:-0}").unwrap();
+        let mut known = vec![("X".to_string(), String::new())];
+        update_known(&mut known, &script.items[0]);
+        assert!(known.iter().any(|(n, _)| n == "X"));
+    }
 }

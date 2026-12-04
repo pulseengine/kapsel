@@ -11,7 +11,7 @@
 //!   reports every independent error instead of cascading.
 
 use crate::kinds::SyntaxKind::{self, *};
-use kapsel_ast::{ParseError, Span};
+use kapsel_ast::{ParamOp, ParseError, Span};
 use rowan::{GreenNode, GreenNodeBuilder};
 
 /// Combined nesting cap for lists and commands.
@@ -129,8 +129,12 @@ fn refusal(construct: &str) -> (&'static str, &'static str) {
             "background jobs escape the session; run it in the foreground",
         ),
         "param-operator" => (
-            "parameter operators inside `${...}` are not in kapsel's shell subset",
-            "assign the value first, then use plain ${name}",
+            "this parameter operator is not in kapsel's shell subset",
+            "use one of the POSIX operators :- - := = :? ? :+ + % %% # ##",
+        ),
+        "param-word" => (
+            "quotes, escapes, `$(...)`, nested operators, a leading `~` and unquoted globs are not accepted inside the word of `${name<op>word}`",
+            "assign the word to a variable first, then use it inside the operator",
         ),
         "arithmetic" => (
             "arithmetic `$(( ))` and `(( ))` is not in kapsel's shell subset",
@@ -1721,7 +1725,7 @@ impl<'a> Parser<'a> {
     fn dollar(&mut self, ctx: Ctx) {
         let s = self.pos;
         match self.char_at(s + 1) {
-            Some('{') => self.braced_param(),
+            Some('{') => self.braced_param(ctx),
             Some('(') => {
                 if self.char_at(s + 2) == Some('(') {
                     self.arith(s, 3);
@@ -1777,16 +1781,19 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn braced_param(&mut self) {
+    fn braced_param(&mut self, ctx: Ctx) {
         let s = self.pos;
         let p = s + 2;
         let r = &self.src[p..];
         let first = r.chars().next();
-        let name_len = match first {
+        let name_len_at = |r: &str| match r.chars().next() {
             Some(c) if is_name_start(c) => r.chars().take_while(|c| is_name_char(*c)).count(),
             Some(c) if c.is_ascii_digit() => r.bytes().take_while(u8::is_ascii_digit).count(),
-            Some('?' | '#' | '@' | '*') if r[1..].starts_with('}') => 1,
             _ => 0,
+        };
+        let name_len = match first {
+            Some('?' | '#' | '@' | '*') if r[1..].starts_with('}') => 1,
+            _ => name_len_at(r),
         };
         if name_len > 0 && self.char_at(p + name_len) == Some('}') {
             self.b.start_node(PARAM.into());
@@ -1796,9 +1803,21 @@ impl<'a> Parser<'a> {
             self.b.finish_node();
             return;
         }
-        let end = self.matching_brace(p);
-        self.error_token(ERROR_TEXT, end.unwrap_or(self.src.len()) - s);
-        let Some(e) = end else {
+        // `${#name}`: the length of the value.
+        if first == Some('#') {
+            let n = name_len_at(&r[1..]);
+            if n > 0 && self.char_at(p + 1 + n) == Some('}') {
+                self.b.start_node(PARAM_OP.into());
+                self.token(DOLLAR_LBRACE, 2);
+                self.token(PARAM_OPERATOR, 1);
+                self.token(PARAM_NAME, n);
+                self.token(PARAM_RBRACE, 1);
+                self.b.finish_node();
+                return;
+            }
+        }
+        let Some(e) = self.matching_brace(p) else {
+            self.error_token(ERROR_TEXT, self.src.len() - s);
             self.eof_syntax(
                 "unterminated `${`",
                 s,
@@ -1809,20 +1828,44 @@ impl<'a> Parser<'a> {
             return;
         };
         let inner = &self.src[p..e - 1];
-        let op = &inner[name_len.min(inner.len())..];
-        if inner.starts_with('#') && inner.len() > 1 {
-            self.refuse_help(
-                "param-operator",
-                s,
-                e,
-                "for a length use `printf %s \"$x\" | wc -c`",
-            );
-        } else if inner.starts_with('!') {
+        let after = &inner[name_len.min(inner.len())..];
+        let op = [
+            ":-", ":=", ":?", ":+", "%%", "##", "-", "=", "?", "+", "%", "#",
+        ]
+        .into_iter()
+        .find(|o| after.starts_with(o))
+        .and_then(|o| ParamOp::after_name(o).map(|k| (o, k)));
+        let special = matches!(first, Some('?' | '#' | '@' | '*'));
+        if let (Some((text, op)), true, false) = (op, name_len > 0, special) {
+            let a = p + name_len + text.len();
+            if let Err((at, len, help)) = self.param_word_ok(a, e - 1, op, ctx) {
+                self.error_token(ERROR_TEXT, e - s);
+                self.refuse_help("param-word", at, at + len, &help);
+                return;
+            }
+            self.b.start_node(PARAM_OP.into());
+            self.token(DOLLAR_LBRACE, 2);
+            self.token(PARAM_NAME, name_len);
+            self.token(PARAM_OPERATOR, text.len());
+            self.param_word(e - 1, op);
+            self.token(PARAM_RBRACE, 1);
+            self.b.finish_node();
+            return;
+        }
+        self.error_token(ERROR_TEXT, e - s);
+        if inner.starts_with('!') {
             self.refuse_help(
                 "param-operator",
                 s,
                 e,
                 "indirect expansion is not available; name the variable directly",
+            );
+        } else if special {
+            self.refuse_help(
+                "param-operator",
+                s,
+                e,
+                "assign the special parameter to a variable first, then use the operator on it",
             );
         } else if name_len == 0 {
             self.syntax(
@@ -1836,28 +1879,138 @@ impl<'a> Parser<'a> {
                 Some("write ${name} with a name of letters, digits and _"),
             );
         } else {
-            let x = &inner[..name_len.min(inner.len())];
-            let help = if op.starts_with(":-") || op.starts_with('-') {
-                format!(
-                    "assign a default first: `[ -n \"${x}\" ] || {x}=default`, then use ${{{x}}}"
-                )
-            } else if op.starts_with(":=") || op.starts_with('=') {
-                format!("assign the default as its own command: `[ -n \"${x}\" ] || {x}=default`")
-            } else if op.starts_with(":?") || op.starts_with('?') {
-                format!("test it: `[ -n \"${x}\" ] || exit 1`")
-            } else if op.starts_with(":+") || op.starts_with('+') {
-                format!("test it: `[ -n \"${x}\" ] && ...`")
-            } else if op.starts_with('%') || op.starts_with('#') {
-                "use basename, dirname or sed to cut the value".to_string()
-            } else if op.starts_with('/') {
-                "use sed to replace text in the value".to_string()
-            } else if op.starts_with(':') {
-                "use cut to take part of the value".to_string()
+            let help = if after.starts_with('/') {
+                "use sed to replace text in the value"
+            } else if after.starts_with(':') {
+                "use cut to take part of the value"
             } else {
-                format!("write plain ${{{x}}}")
+                "use one of the POSIX operators :- - := = :? ? :+ + % %% # ##"
             };
-            self.refuse_help("param-operator", s, e, &help);
+            self.refuse_help("param-operator", s, e, help);
         }
+    }
+
+    /// Checks the word of `${name<op>word}` between `a` and `z` (the closing
+    /// `}`): unquoted text, `$name`, `$1` and `${name}`, and for the trim
+    /// operators globs. Quotes, escapes, `$(...)`, backquotes and nested
+    /// operators are refused, and so are glob characters in the value word
+    /// of an unquoted expansion (kapsel never expands globs in a value).
+    /// Returns the byte range and help to report.
+    fn param_word_ok(
+        &self,
+        a: usize,
+        z: usize,
+        op: ParamOp,
+        ctx: Ctx,
+    ) -> Result<(), (usize, usize, String)> {
+        let b = self.src.as_bytes();
+        let assign_first =
+            "assign the word to a variable first (`d=...`), then use it inside: `${x:-$d}`";
+        let message = matches!(op, ParamOp::Error | ParamOp::ErrorUnset);
+        // sh expands a leading `~` in the word to the home directory, and a
+        // bare `~` is refused (KS-R000 tilde): refuse it here the same way.
+        if self.char_at(a) == Some('~') {
+            return Err((
+                a,
+                1,
+                "write `$HOME` instead of `~`: `${x:-$HOME/dir}`".to_string(),
+            ));
+        }
+        let mut i = a;
+        while i < z {
+            let c = self.char_at(i).unwrap_or(' ');
+            match c {
+                '\'' | '"' | '\\' | '`' => return Err((i, 1, assign_first.to_string())),
+                '$' => match b.get(i + 1) {
+                    Some(b'{') => {
+                        let n = self.src[i + 2..]
+                            .chars()
+                            .take_while(|c| is_name_char(*c))
+                            .count();
+                        let first_ok = self.char_at(i + 2).is_some_and(is_name_start);
+                        if n == 0 || !first_ok || b.get(i + 2 + n) != Some(&b'}') {
+                            let close = self.matching_brace(i + 2).unwrap_or(z).min(z);
+                            return Err((i, (close - i).max(2), assign_first.to_string()));
+                        }
+                        i += 3 + n;
+                    }
+                    Some(&d) if is_name_start(d as char) => {
+                        i += 1 + self.src[i + 1..]
+                            .chars()
+                            .take_while(|c| is_name_char(*c))
+                            .count();
+                    }
+                    Some(d) if d.is_ascii_digit() => i += 2,
+                    _ => return Err((i, 2.min(z - i).max(1), assign_first.to_string())),
+                },
+                '*' | '?' | '[' if !op.is_trim() && !message && ctx == Ctx::Word => {
+                    return Err((
+                        i,
+                        1,
+                        "quote the whole expansion (`\"${x:-*}\"`): kapsel does not expand globs in a parameter's value"
+                            .to_string(),
+                    ));
+                }
+                _ => i += c.len_utf8(),
+            }
+        }
+        Ok(())
+    }
+
+    /// Emits the word of `${name<op>word}` up to `z`, as checked by
+    /// `param_word_ok`: literal text, parameters and, for a trim operator,
+    /// globs.
+    fn param_word(&mut self, z: usize, op: ParamOp) {
+        let mut lit = None;
+        while self.pos < z {
+            let c = self.char_at(self.pos).unwrap_or(' ');
+            match c {
+                '$' => {
+                    self.flush(&mut lit);
+                    self.b.start_node(PARAM.into());
+                    if self.char_at(self.pos + 1) == Some('{') {
+                        let n = self.src[self.pos + 2..]
+                            .chars()
+                            .take_while(|c| is_name_char(*c))
+                            .count();
+                        self.token(DOLLAR_LBRACE, 2);
+                        self.token(PARAM_NAME, n);
+                        self.token(PARAM_RBRACE, 1);
+                    } else {
+                        let digit = self
+                            .char_at(self.pos + 1)
+                            .is_some_and(|d| d.is_ascii_digit());
+                        let n = if digit {
+                            1
+                        } else {
+                            self.src[self.pos + 1..]
+                                .chars()
+                                .take_while(|c| is_name_char(*c))
+                                .count()
+                        };
+                        self.token(PARAM_TOKEN, 1 + n);
+                    }
+                    self.b.finish_node();
+                }
+                '*' if op.is_trim() => {
+                    self.flush(&mut lit);
+                    self.token(GLOB_STAR, 1);
+                }
+                '?' if op.is_trim() => {
+                    self.flush(&mut lit);
+                    self.token(GLOB_QUESTION, 1);
+                }
+                '[' if op.is_trim() => match self.bracket_len() {
+                    Some(n) if self.pos + n <= z => {
+                        self.flush(&mut lit);
+                        self.token(GLOB_CLASS, n);
+                    }
+                    _ => self.lit_char(&mut lit, c),
+                },
+                _ => self.lit_char(&mut lit, c),
+            }
+        }
+        self.flush(&mut lit);
     }
 
     /// Index after the `}` matching an already-open `{`, skipping quotes.

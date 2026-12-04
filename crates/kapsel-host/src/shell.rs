@@ -10,6 +10,7 @@ use crate::HostError;
 use crate::builtins;
 use crate::grants::{self, GrantErr, Grants};
 use crate::runerr::{ErrorClass, RunError, help_for};
+use kapsel_plan::ParamOp;
 
 /// A failed redirect: the class, the path concerned and the stderr line.
 type RedirErr = (ErrorClass, Option<String>, String);
@@ -143,6 +144,9 @@ pub struct Shell {
     pub stdout: Sink,
     pub stderr: Sink,
     pipes: Vec<Rc<RefCell<Vec<u8>>>>,
+    /// Pipes holding a parameter operator's or arithmetic result: their
+    /// text is used as is, without the trailing-newline removal of `$(...)`.
+    raw: BTreeSet<u32>,
     lists: Vec<Vec<String>>,
     scopes: Vec<Scope>,
     pub exit_request: Option<i32>,
@@ -166,6 +170,7 @@ impl Shell {
             stdout: Sink::new(io::stdout()),
             stderr: Sink::new(io::stderr()),
             pipes: Vec::new(),
+            raw: BTreeSet::new(),
             lists: Vec::new(),
             scopes: Vec::new(),
             exit_request: None,
@@ -178,6 +183,7 @@ impl Shell {
     /// Clears the per-run state (pipes, lists, open scopes).
     pub fn begin_run(&mut self) {
         self.pipes.clear();
+        self.raw.clear();
         self.lists.clear();
         self.scopes.clear();
         self.exit_request = None;
@@ -189,6 +195,7 @@ impl Shell {
     /// Drops the per-run tables once a run is over.
     pub fn end_run(&mut self) {
         self.pipes.clear();
+        self.raw.clear();
         self.lists.clear();
         self.scopes.clear();
     }
@@ -288,6 +295,9 @@ impl Shell {
     fn captured(&self, h: u32) -> R<String> {
         let p = self.pipe(h)?;
         let s = String::from_utf8_lossy(&p.borrow()).into_owned();
+        if self.raw.contains(&h) {
+            return Ok(s);
+        }
         Ok(s.trim_end_matches('\n').to_string())
     }
 
@@ -309,35 +319,133 @@ impl Shell {
     pub fn case_match(&self, subject: &WWord, patterns: &[WWord]) -> R<bool> {
         let s: Vec<char> = self.expand_nosplit(subject)?.chars().collect();
         for p in patterns {
-            let mut pat: Vec<(char, bool)> = Vec::new();
-            for part in p {
-                match part {
-                    WPart::Lit(t, quoted) => pat.extend(t.chars().map(|c| (c, !quoted))),
-                    WPart::Glob(g) => pat.extend(g.chars().map(|c| (c, true))),
-                    other => {
-                        let (val, quoted) = self.part_value(other)?.unwrap();
-                        if quoted {
-                            pat.extend(val.chars().map(|c| (c, false)));
-                        } else {
-                            let mut it = val.chars();
-                            while let Some(c) = it.next() {
-                                match (c, it.clone().next()) {
-                                    ('\\', Some(n)) => {
-                                        it.next();
-                                        pat.push((n, false));
-                                    }
-                                    _ => pat.push((c, true)),
+            if fnmatch(&self.pattern(p)?, &s) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// A pattern word as (character, active) pairs: unquoted text (glob
+    /// parts, unquoted literals, the values of unquoted parameters and
+    /// captures) is pattern text, in which a backslash makes the next
+    /// character literal; quoted text matches itself.
+    fn pattern(&self, p: &WWord) -> R<Vec<(char, bool)>> {
+        let mut pat: Vec<(char, bool)> = Vec::new();
+        for part in p {
+            match part {
+                WPart::Lit(t, quoted) => pat.extend(t.chars().map(|c| (c, !quoted))),
+                WPart::Glob(g) => pat.extend(g.chars().map(|c| (c, true))),
+                other => {
+                    let (val, quoted) = self.part_value(other)?.unwrap();
+                    if quoted {
+                        pat.extend(val.chars().map(|c| (c, false)));
+                    } else {
+                        let mut it = val.chars();
+                        while let Some(c) = it.next() {
+                            match (c, it.clone().next()) {
+                                ('\\', Some(n)) => {
+                                    it.next();
+                                    pat.push((n, false));
                                 }
+                                _ => pat.push((c, true)),
                             }
                         }
                     }
                 }
             }
-            if fnmatch(&pat, &s) {
-                return Ok(true);
-            }
         }
-        Ok(false)
+        Ok(pat)
+    }
+
+    /// Whether `name` is set: a variable that exists, or `$?` and `$#`.
+    /// kapsel passes no positional parameters, so `$1`.. are unset.
+    fn is_set(&self, name: &str) -> bool {
+        matches!(name, "?" | "#") || self.vars.contains_key(name)
+    }
+
+    /// `${name<op>word}` and `${#name}` (POSIX 2.6.2). Returns a pipe whose
+    /// text is the result, used as is; or `None` after `:?` / `?` wrote its
+    /// message to stderr, when the plan must end with status 2.
+    pub fn param(&mut self, name: &str, op: ParamOp, word: &WWord) -> R<Option<u32>> {
+        let set = self.is_set(name);
+        let value = self.var_value(name);
+        let null = value.is_empty();
+        let result = match op {
+            ParamOp::Default | ParamOp::DefaultUnset => {
+                let use_word = !set || (op == ParamOp::Default && null);
+                if use_word {
+                    self.expand_nosplit(word)?
+                } else {
+                    value
+                }
+            }
+            ParamOp::Assign | ParamOp::AssignUnset => {
+                if !set || (op == ParamOp::Assign && null) {
+                    let w = self.expand_nosplit(word)?;
+                    self.vars.insert(name.to_string(), w.clone());
+                    w
+                } else {
+                    value
+                }
+            }
+            ParamOp::Error | ParamOp::ErrorUnset => {
+                if !set || (op == ParamOp::Error && null) {
+                    let msg = self.expand_nosplit(word)?;
+                    let msg = if !msg.is_empty() {
+                        msg
+                    } else if op == ParamOp::Error {
+                        "parameter not set or null".to_string()
+                    } else {
+                        "parameter not set".to_string()
+                    };
+                    let mut err = self.stderr.clone();
+                    err_line(&mut err, &format!("kapsel: {name}: {msg}"));
+                    return Ok(None);
+                }
+                value
+            }
+            ParamOp::Alt | ParamOp::AltUnset => {
+                if set && !(op == ParamOp::Alt && null) {
+                    self.expand_nosplit(word)?
+                } else {
+                    String::new()
+                }
+            }
+            ParamOp::Length => value.chars().count().to_string(),
+            ParamOp::TrimSuffix
+            | ParamOp::TrimSuffixLong
+            | ParamOp::TrimPrefix
+            | ParamOp::TrimPrefixLong => {
+                let pat = self.pattern(word)?;
+                let v: Vec<char> = value.chars().collect();
+                match trim(&v, &pat, op) {
+                    Some(t) => t,
+                    None => {
+                        let mut err = self.stderr.clone();
+                        err_line(
+                            &mut err,
+                            &format!(
+                                "kapsel: {name}: removing `{}` from a value of {} characters is \
+                                 more matching work than kapsel allows; cut it with sed or cut",
+                                op.text(),
+                                v.len()
+                            ),
+                        );
+                        return Ok(None);
+                    }
+                }
+            }
+        };
+        Ok(Some(self.text_pipe(&result)))
+    }
+
+    /// A pipe holding `text`, used as is when expanded.
+    pub fn text_pipe(&mut self, text: &str) -> u32 {
+        let h = self.new_pipe();
+        self.pipe_write(h, text.as_bytes());
+        self.raw.insert(h);
+        h
     }
 
     /// Concatenates the parts; no field splitting, no globbing.
@@ -854,6 +962,38 @@ fn one(t: &Tok, c: char) -> bool {
             hit != *neg
         }
     }
+}
+
+/// The most matching work one trim may do: the sum, over the split points
+/// it tries, of (candidate length + 1) * (pattern length + 1).
+pub const TRIM_BUDGET: u64 = 20_000_000;
+
+/// `${x%p}`, `${x%%p}`, `${x#p}`, `${x##p}`: the value with the shortest or
+/// longest suffix or prefix that matches `pat` removed; the value unchanged
+/// when none matches. One `fnmatch` per split point, each at most
+/// len(candidate) * len(pattern) steps; `None` once the work would exceed
+/// [`TRIM_BUDGET`], so a long value cannot hold the host for minutes.
+fn trim(v: &[char], pat: &[(char, bool)], op: ParamOp) -> Option<String> {
+    let n = v.len();
+    let m = pat.len() as u64 + 1;
+    let text = |r: std::ops::Range<usize>| v[r].iter().collect::<String>();
+    let order: Box<dyn Iterator<Item = usize>> = match op {
+        ParamOp::TrimPrefix | ParamOp::TrimSuffixLong => Box::new(0..=n),
+        _ => Box::new((0..=n).rev()),
+    };
+    let prefix = matches!(op, ParamOp::TrimPrefix | ParamOp::TrimPrefixLong);
+    let mut work = 0u64;
+    for k in order {
+        let cand = if prefix { &v[..k] } else { &v[k..] };
+        work += (cand.len() as u64 + 1) * m;
+        if work > TRIM_BUDGET {
+            return None;
+        }
+        if fnmatch(pat, cand) {
+            return Some(if prefix { text(k..n) } else { text(0..k) });
+        }
+    }
+    Some(text(0..n))
 }
 
 /// fnmatch over (char, active) pattern elements; `active` marks pattern

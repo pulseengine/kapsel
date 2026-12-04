@@ -1,3 +1,0 @@
-error[param-operator] 5..18 "${X:-default}"
-  message: param-operator: parameter operators inside `${...}` are not in kapsel's shell subset
-  help: assign a default first: `[ -n "$X" ] || X=default`, then use ${X}

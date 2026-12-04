@@ -1,3 +1,0 @@
-error[param-operator] 5..10 "${#X}"
-  message: param-operator: parameter operators inside `${...}` are not in kapsel's shell subset
-  help: for a length use `printf %s "$x" | wc -c`

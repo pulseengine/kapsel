@@ -22,7 +22,7 @@
       "end": 15
     },
     "excerpt": "$OUT",
-    "help": "check it first: `test -n \"$OUT\" &&`",
+    "help": "stop when it is empty: `\"${OUT:?}/x\"` exits with status 2 and a message if OUT is unset or empty",
     "notes": [
       "an unset or empty variable at the start of a path silently turns `\"$DIR/x\"` into `/x` (91 measured)"
     ]

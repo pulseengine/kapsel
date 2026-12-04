@@ -1,0 +1,3 @@
+error[param-word] 10..11 "~"
+  message: param-word: quotes, escapes, `$(...)`, nested operators, a leading `~` and unquoted globs are not accepted inside the word of `${name<op>word}`
+  help: write `$HOME` instead of `~`: `${x:-$HOME/dir}`

@@ -98,6 +98,8 @@ kinds! {
     PARAM_NAME,
     /// `}` closing `${`.
     PARAM_RBRACE,
+    /// The operator of `${name<op>word}`, or the `#` of `${#name}`.
+    PARAM_OPERATOR,
     /// `$(`
     DOLLAR_LPAREN,
     /// Unquoted `*`.
@@ -130,6 +132,8 @@ kinds! {
     DQUOTED,
     /// `$name` or `${name}`.
     PARAM,
+    /// `${name<op>word}` or `${#name}`.
+    PARAM_OP,
     /// `$(...)`
     CMD_SUBST,
     /// `[fd]op target`

@@ -225,6 +225,50 @@ fn p_case() -> Plan {
         ],
     }]))
 }
+fn param(name: &str, op: kapsel_plan::ParamOp, word: PWord) -> PWord {
+    PWord {
+        parts: vec![PPart::Param {
+            name: name.into(),
+            op,
+            word,
+            quoted: false,
+        }],
+    }
+}
+/// `echo ${a:-x}; y=$(echo ${b:?m}); echo $y; echo ${c:?} | cat`
+fn p_param() -> Plan {
+    use kapsel_plan::ParamOp;
+    plan(vec![
+        one(PStage::Call(callw(vec![
+            lit("echo"),
+            param("a", ParamOp::Default, lit("x")),
+        ]))),
+        one(PStage::Call(Call {
+            tool: None,
+            argv: vec![],
+            assignments: vec![(
+                "y".into(),
+                cap(seq(vec![PStage::Call(callw(vec![
+                    lit("echo"),
+                    param("b", ParamOp::Error, lit("m")),
+                ]))])),
+            )],
+            redirects: vec![],
+            span: Span::new(0, 1),
+        })),
+        one(PStage::Call(callw(vec![lit("echo"), var("y")]))),
+        PAndOr {
+            first: pl(vec![
+                PStage::Call(callw(vec![
+                    lit("echo"),
+                    param("c", ParamOp::Error, PWord { parts: vec![] }),
+                ])),
+                c("cat"),
+            ]),
+            rest: vec![],
+        },
+    ])
+}
 fn p_until() -> Plan {
     plan(seq(vec![PStage::While {
         until: true,
@@ -393,6 +437,7 @@ fn all_plans() -> Vec<(&'static str, Plan)> {
         ("if_no_else", p_if_no_else()),
         ("brace", p_brace()),
         ("case", p_case()),
+        ("param", p_param()),
         ("capture", p_capture()),
         ("redirects", p_redirects()),
         ("nested_capture", p_nested_capture()),
@@ -538,6 +583,22 @@ impl wit::Host for Mock {
             .and_then(|q| q.pop_front())
             .unwrap_or(0)
             != 0
+    }
+
+    /// Logs the call; the scripted result 0 is a `:?` error. Otherwise a new
+    /// pipe holds the variable's value, or the word when it is unset or
+    /// empty (the `:-` model; enough to see which word reached the host).
+    fn param(&mut self, name: String, op: wit::ParamOp, word: wit::Word) -> u32 {
+        self.log
+            .push(format!("param {name} {op:?} [{}]", render(&word)));
+        if self.script.get_mut("param").and_then(|q| q.pop_front()) == Some(0) {
+            return 0;
+        }
+        self.pipes += 1;
+        let v = self.state.vars.get(&name).cloned().unwrap_or_default();
+        let text = if v.is_empty() { self.expand(&word) } else { v };
+        self.bufs.insert(self.pipes, text);
+        self.pipes
     }
 
     fn set_var(&mut self, name: String, value: wit::Word) {
@@ -1687,6 +1748,7 @@ const RULE_TESTS: &[(&str, &str)] = &[
     ("KC-R24", "if"),
     ("KC-R25", "brace"),
     ("KC-R26", "case"),
+    ("KC-R27", "param"),
 ];
 
 #[test]
@@ -2004,6 +2066,67 @@ fn case_runs_the_first_matching_clause() {
         &[("case-match", &[0, 1])],
         &["case-match $x [a|b]", "case-match $x [c]", "set-status 0"],
         0,
+    );
+}
+
+#[test]
+fn param_results_reach_the_call_and_a_failed_check_exits_two() {
+    // Every operator succeeds: each result is a captured part of its word,
+    // computed right before the call that uses it.
+    check(
+        &p_param(),
+        &[],
+        &[
+            "param a ParamOp::Default [x]",
+            "call echo <cap1> <0 >0",
+            "set-status 0",
+            "pipe -> 2",
+            "scope-push",
+            "param b ParamOp::Error [m]",
+            "call echo <cap3> <0 >2",
+            "set-status 0",
+            "scope-pop",
+            "set-var y=<cap2>",
+            "set-status 0",
+            "call echo $y <0 >0",
+            "set-status 0",
+            "pipe -> 4",
+            "scope-push",
+            "param c ParamOp::Error []",
+            "call echo <cap5> <0 >4",
+            "scope-pop",
+            "scope-push",
+            "call cat <4 >0",
+            "scope-pop",
+            "set-status 0",
+        ],
+        0,
+    );
+    // `${b:?m}` fails inside `$(...)`: only that subshell ends, with status
+    // 2, which `y=$(...)` takes as its own (POSIX 2.9.1); the plan goes on.
+    let (log, status) = run(&p_param(), &[("param", &[1, 0])]);
+    assert_eq!(status, 0);
+    assert_eq!(
+        log[5..9],
+        [
+            "param b ParamOp::Error [m]",
+            "scope-pop",
+            "set-var y=<cap2>",
+            "set-status 2"
+        ]
+    );
+    // `${c:?}` fails in a pipeline stage: only the stage ends; the
+    // pipeline's status is the last stage's (`cat`, 0).
+    let (log, status) = run(&p_param(), &[("param", &[1, 1, 0])]);
+    assert_eq!(status, 0);
+    assert_eq!(log[15..17], ["param c ParamOp::Error []", "scope-pop"]);
+    assert_eq!(log.last().map(String::as_str), Some("set-status 0"));
+    // A 0 handle with no scope open ends the plan with status 2.
+    check(
+        &p_param(),
+        &[("param", &[0])],
+        &["param a ParamOp::Default [x]"],
+        2,
     );
 }
 

@@ -75,7 +75,7 @@ fn quoted_heredoc_is_one_literal() {
 #[test]
 fn every_error_is_collected() {
     assert_eq!(
-        constructs("echo `a`; sleep 1 & echo ${x:-y} |& cat"),
+        constructs("echo `a`; sleep 1 & echo ${x/y} |& cat"),
         ["backquote", "background", "param-operator", "pipe-stderr"]
     );
 }

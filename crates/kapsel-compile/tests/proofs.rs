@@ -314,6 +314,8 @@ enum Ev {
     Expand(u32),
     /// `case-match` at static site k.
     Match(u32),
+    /// `param` at static site k.
+    Param(u32),
     SetStatus(T),
     ScopePush,
     ScopePop,
@@ -339,6 +341,11 @@ fn count_var(k: u32, iter: u32) -> T {
 /// match, anything else a match.
 fn match_var(k: u32, iter: u32) -> T {
     v32(&format!("m{k}_{iter}"))
+}
+/// The handle the `iter`-th run of the `param` at site k returns: 0 is the
+/// `:?` / `?` error, anything else a result pipe.
+fn param_var(k: u32, iter: u32) -> T {
+    v32(&format!("p{k}_{iter}"))
 }
 
 // ---- implementation side: symbolic execution of the emitted wasm --------------
@@ -387,6 +394,7 @@ fn decode_run(module: &[u8]) -> Vec<Op> {
                         "scope-pop" => "scope-pop",
                         "site" => "site",
                         "case-match" => "case-match",
+                        "param" => "param",
                         other => panic!("unknown import {other}"),
                     };
                     imports.push(name);
@@ -463,7 +471,7 @@ fn exec_wasm(ops: &[Op]) -> Vec<Run> {
                     end_of[o] = i;
                 }
             }
-            Op::Host("call") | Op::Host("expand-list") | Op::Host("case-match") => {
+            Op::Host("call" | "expand-list" | "case-match" | "param") => {
                 site_of[i] = sites;
                 sites += 1;
             }
@@ -602,7 +610,7 @@ fn exec_wasm(ops: &[Op]) -> Vec<Run> {
                 }
                 Op::Host(name) => match name {
                     "pipe" => s.stack.push(v32("pipe_handle")),
-                    "call" | "expand-list" | "case-match" => {
+                    "call" | "expand-list" | "case-match" | "param" => {
                         let k = site_of[s.ip];
                         let it = s.iters.entry(k).or_insert(0);
                         if *it >= BOUND {
@@ -623,6 +631,10 @@ fn exec_wasm(ops: &[Op]) -> Vec<Run> {
                             s.stack.truncate(s.stack.len() - 4);
                             s.trace.push(Ev::Match(k));
                             s.stack.push(match_var(k, i));
+                        } else if name == "param" {
+                            s.stack.truncate(s.stack.len() - 5);
+                            s.trace.push(Ev::Param(k));
+                            s.stack.push(param_var(k, i));
                         } else {
                             let T::C(ret, _) = pop(&mut s) else {
                                 panic!("symbolic retptr")
@@ -746,8 +758,13 @@ fn number_sites(plan: &Plan) -> BTreeMap<usize, u32> {
     }
     fn captures_of(w: &PWord, m: &mut BTreeMap<usize, u32>) {
         for p in &w.parts {
-            if let PPart::Capture { body, .. } = p {
-                list(body, m);
+            match p {
+                PPart::Capture { body, .. } => list(body, m),
+                PPart::Param { .. } => {
+                    let k = m.len() as u32;
+                    m.insert(p as *const _ as usize, k);
+                }
+                _ => {}
             }
         }
     }
@@ -926,11 +943,46 @@ impl Spec<'_> {
         let mut states = vec![s];
         for w in words {
             for p in &w.parts {
-                if let PPart::Capture { body, .. } = p {
-                    states = states
-                        .into_iter()
-                        .flat_map(|s| self.subshell(s, |s| self.list(s, body)))
-                        .collect();
+                match p {
+                    PPart::Capture { body, .. } => {
+                        states = states
+                            .into_iter()
+                            .flat_map(|s| self.subshell(s, |s| self.list(s, body)))
+                            .collect();
+                    }
+                    // POSIX 2.6.2: `${x:?}` / `${x?}` on an unset (or empty)
+                    // x ends a non-interactive shell with status 2; in a
+                    // subshell it ends that subshell. The host decides which
+                    // (an input here); the status is otherwise unchanged.
+                    PPart::Param { .. } => {
+                        let k = self.sites[&(p as *const _ as usize)];
+                        states = states
+                            .into_iter()
+                            .flat_map(|mut s| {
+                                if !s.live() {
+                                    return vec![s];
+                                }
+                                let Some(i) = Self::next_iter(&mut s, k) else {
+                                    return vec![s];
+                                };
+                                s.trace.push(Ev::Param(k));
+                                let (err, ok) = Self::split(s, eq(param_var(k, i), c32(0)));
+                                let mut out = Vec::new();
+                                if let Some(mut e) = err {
+                                    if e.depth == 0 {
+                                        e.trace.push(Ev::Return(c32(2)));
+                                        e.finished = true;
+                                    } else {
+                                        e.exiting = Some(c32(2));
+                                    }
+                                    out.push(e);
+                                }
+                                out.extend(ok);
+                                out
+                            })
+                            .collect();
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1284,6 +1336,7 @@ const PROVEN: &[(&str, &str)] = &[
     ("KC-R24", "if"),
     ("KC-R25", "brace"),
     ("KC-R26", "case"),
+    ("KC-R27", "param"),
 ];
 
 /// Rules with no status arithmetic: they lay out argument data only.
@@ -1348,6 +1401,7 @@ fn status_obligations() -> Vec<Obligation> {
             let ops = decode_run(&compile_core(&plan).unwrap());
             let (p, ni, ns) = status_obligation(&plan, &ops);
             let has_case = ops.contains(&Op::Host("case-match"));
+            let has_param = ops.contains(&Op::Host("param"));
             let claim = format!(
                 "{id} {}: the status logic of the wasm emitted for fixture `{fx}` equals the \
                  shell semantics",
@@ -1363,7 +1417,13 @@ fn status_obligations() -> Vec<Obligation> {
                     "implementation: {ni} paths through the wasm `run` that compile_core emits; \
                      specification: {ns} paths of the POSIX semantics"
                 ),
-                if has_case {
+                if has_param {
+                    format!(
+                        "inputs: cK_I = result of the I-th run of host call site K, nK_I = \
+                         expand-list count, pK_I = param result (0 is the `:?` error); each site \
+                         runs at most {BOUND} times"
+                    )
+                } else if has_case {
                     format!(
                         "inputs: cK_I = result of the I-th run of host call site K, nK_I = \
                          expand-list count, mK_I = case-match result (0 is no match); each site \
@@ -1375,7 +1435,11 @@ fn status_obligations() -> Vec<Obligation> {
                          expand-list count; each site runs at most {BOUND} times"
                     )
                 },
-                if has_case {
+                if has_param {
+                    "unsat: no host results make the two traces (call, expand-list, param, \
+                     set-status, scope-push, scope-pop, return) differ"
+                        .into()
+                } else if has_case {
                     "unsat: no host results make the two traces (call, expand-list, case-match, \
                      set-status, scope-push, scope-pop, return) differ"
                         .into()
@@ -1954,5 +2018,39 @@ fn negative_control_wrong_negation_is_refuted() {
         }
         Verdict::Unsat { .. } => panic!("a wrong negation was proven"),
         Verdict::Other(e) => panic!("no verdict: {e}"),
+    }
+}
+
+/// KC-R27's negative controls: in the emitted code for `param.plan.json`,
+/// a `:?` error that exits with 1 instead of 2, or that does not exit at
+/// all, must be refuted.
+#[test]
+fn negative_control_param_error_status_is_refuted() {
+    let plan = fixture("param");
+    let base = decode_run(&compile_core(&plan).unwrap());
+    let param = base
+        .iter()
+        .position(|o| *o == Op::Host("param"))
+        .expect("a param call");
+    // [param, local.set h, local.get h, i32.eqz, if, i32.const 2, ...]
+    let two = param + 5;
+    assert_eq!(base[two], Op::Const(2), "{:?}", &base[param..two + 2]);
+    let mut exit_one = base.clone();
+    exit_one[two] = Op::Const(1);
+    // The `if` that tests the handle never taken: no exit at all.
+    let mut no_exit = base.clone();
+    no_exit[param + 3] = Op::Const(0);
+    no_exit.remove(param + 2);
+    for (name, ops) in [("exit 1", exit_one), ("no exit", no_exit)] {
+        let (p, _, _) = status_obligation(&plan, &ops);
+        let text = script(&[format!("negative control: {name}")], &p);
+        match solve(&text, "negative control") {
+            Verdict::Sat(model) => {
+                eprintln!("negative control {name}: SAT, counterexample {model:?}");
+                assert!(model.iter().any(|(v, _)| v.starts_with('p')), "{model:?}");
+            }
+            Verdict::Unsat { .. } => panic!("a wrong `:?` lowering ({name}) was proven"),
+            Verdict::Other(e) => panic!("no verdict: {e}"),
+        }
     }
 }

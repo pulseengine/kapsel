@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub use kapsel_ast::{AndOrOp, RedirectOp, Span};
+pub use kapsel_ast::{AndOrOp, ParamOp, RedirectOp, Span};
 
 pub mod sem;
 
@@ -238,6 +238,17 @@ pub enum PPart {
     /// with trailing newlines removed.
     Capture {
         body: Vec<PAndOr>,
+        quoted: bool,
+    },
+    /// `${name<op>word}` or `${#name}` (POSIX 2.6.2): the host computes the
+    /// value, and the result is then split like any unquoted expansion when
+    /// `quoted` is false. `word` holds `Lit`, `Var` and, for the trim
+    /// operators, `Glob` parts; in a trim pattern every part is unquoted, so
+    /// a variable's value is pattern text, as in a `case` pattern.
+    Param {
+        name: String,
+        op: ParamOp,
+        word: PWord,
         quoted: bool,
     },
 }

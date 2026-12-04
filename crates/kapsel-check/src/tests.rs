@@ -1495,3 +1495,109 @@ mod quality;
 mod security;
 
 mod r001_list;
+
+/// REQ-KS-027: KS-R017 knows which parameter operators can be empty at the
+/// start of a path, and suggests `${x:?}` itself.
+#[test]
+fn r017_judges_parameter_operators_at_the_start_of_a_path() {
+    let r017 = |src: &str| {
+        findings(&run(src))
+            .iter()
+            .filter(|f| f.rule == R017)
+            .map(|f| f.help.clone().unwrap_or_default())
+            .collect::<Vec<_>>()
+    };
+    // Never empty: `:?` stops the script, a literal default, a length.
+    assert!(r017("cat \"${d:?}/x\"").is_empty());
+    assert!(r017("cat \"${d:-/tmp}/x\"").is_empty());
+    assert!(r017("cat \"${d:=out}/x\"").is_empty());
+    // Can be empty: `:+`, a trim, a default that is itself a variable.
+    for src in [
+        "cat \"${d:+a}/x\"",
+        "cat \"${d%/}/x\"",
+        "cat \"${d:-$e}/x\"",
+    ] {
+        let help = r017(src);
+        assert_eq!(help.len(), 1, "{src}: {help:?}");
+        assert!(help[0].contains("${d:?}"), "{src}: {help:?}");
+    }
+    // A plain variable keeps the warning, and its help names `:?`.
+    assert!(r017("cat \"$d/x\"")[0].contains("\"${d:?}/x\""));
+}
+
+/// KS-R003 refuses a recursive `rm` whose path starts with any parameter
+/// operator, exactly as it refuses one that starts with `$X`: a default can
+/// be empty or another variable, and `${X:?}` is refused too (kapsel does not
+/// reason about which operators stop the script first). Each planted case
+/// has a control with the operator after a literal directory.
+#[test]
+fn r003_refuses_rm_of_a_path_that_starts_with_a_parameter_operator() {
+    let refused = |src: &str| {
+        findings(&run(src))
+            .iter()
+            .any(|f| f.rule == "KS-R003" && f.severity == Severity::Refuse)
+    };
+    let forms = [
+        "${X:-}", "${X-}", "${X:=}", "${X=}", "${X:?}", "${X?}", "${X:+$Y}", "${X+y}", "${#X}",
+        "${X%/*}", "${X%%/*}", "${X#*/}", "${X##*/}",
+    ];
+    for f in forms {
+        for planted in [
+            format!("rm -rf \"{f}/\""),
+            format!("rm -rf {f}/x"),
+            format!("rm -r \"{f}\""),
+        ] {
+            assert!(refused(&planted), "not refused: {planted}");
+        }
+        let control = format!("rm -rf \"build/{f}\"");
+        assert!(!refused(&control), "control refused: {control}");
+    }
+    // The plain-variable case it mirrors.
+    assert!(refused("rm -rf \"$X/\""));
+}
+
+/// Fails to compile when a new kind of plan word part is added: every
+/// variant must be listed here, and the reviewer of that change must decide
+/// how `args::rm_danger` (an exhaustive match) treats a path that starts
+/// with it.
+#[test]
+fn rm_danger_names_every_kind_of_word_part() {
+    let all = [
+        PPart::Lit {
+            text: "x".into(),
+            quoted: false,
+        },
+        PPart::Var {
+            name: "X".into(),
+            quoted: false,
+        },
+        PPart::Glob {
+            pattern: "*".into(),
+        },
+        PPart::Capture {
+            body: vec![],
+            quoted: false,
+        },
+        PPart::Param {
+            name: "X".into(),
+            op: kapsel_plan::ParamOp::Default,
+            word: PWord { parts: vec![] },
+            quoted: false,
+        },
+    ];
+    for p in &all {
+        let kind = match p {
+            PPart::Lit { .. } | PPart::Glob { .. } => "literal-like",
+            PPart::Var { .. } | PPart::Capture { .. } | PPart::Param { .. } => "expansion",
+        };
+        let danger = crate::args::rm_danger(&PWord {
+            parts: vec![p.clone()],
+        });
+        if kind == "expansion" {
+            assert!(
+                danger.is_some(),
+                "{p:?} at the start of an rm path is not refused"
+            );
+        }
+    }
+}

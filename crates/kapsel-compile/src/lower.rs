@@ -30,9 +30,12 @@ pub(crate) const F_BIND_ITEM: u32 = 5;
 pub(crate) const F_SCOPE_PUSH: u32 = 6;
 pub(crate) const F_SCOPE_POP: u32 = 7;
 pub(crate) const F_SITE: u32 = 8;
-/// Imported only by a plan with a `case`; `run` follows the imports.
+/// The optional imports, each imported only by a plan that uses it, in this
+/// order after the fixed ones; `run` follows the imports. Their indices here
+/// are placeholders that [`Cx::finish`] maps to the real ones.
 pub(crate) const F_CASE_MATCH: u32 = 9;
-pub(crate) const IMPORTS: [&str; 10] = [
+pub(crate) const F_PARAM: u32 = 10;
+pub(crate) const IMPORTS: [&str; 11] = [
     "pipe",
     "call",
     "set-var",
@@ -43,6 +46,7 @@ pub(crate) const IMPORTS: [&str; 10] = [
     "scope-pop",
     "site",
     "case-match",
+    "param",
 ];
 
 /// wasmparser's limit on locals per function.
@@ -202,6 +206,7 @@ fn select_part(p: &PPart) -> Rule {
         PPart::Var { .. } => PART_VAR,
         PPart::Glob { .. } => PART_GLOB,
         PPart::Capture { .. } => CAPTURE,
+        PPart::Param { .. } => PARAM_OP,
     }
 }
 
@@ -279,10 +284,26 @@ impl Data {
     }
 }
 
-/// A capture whose output handle must be stored into `slot` before a call.
-struct Capture<'a> {
-    slot: u32,
-    body: &'a [PAndOr],
+/// Work that must run before a call, in word order: a `$(...)` body whose
+/// output handle is stored into `slot` (KC-R12), or a parameter operator
+/// whose result handle is (KC-R27).
+enum Capture<'a> {
+    Body {
+        slot: u32,
+        body: &'a [PAndOr],
+    },
+    Param {
+        slot: u32,
+        name: (u32, u32),
+        op: u32,
+        word: (u32, u32),
+    },
+}
+
+impl Capture<'_> {
+    fn is_body(&self) -> bool {
+        matches!(self, Capture::Body { .. })
+    }
 }
 
 #[derive(Default)]
@@ -301,6 +322,8 @@ struct Cx {
     next_site: u32,
     /// A `case` was lowered: the module imports `case-match`.
     uses_case: bool,
+    /// A parameter operator was lowered: the module imports `param`.
+    uses_param: bool,
 }
 
 impl Cx {
@@ -362,9 +385,31 @@ impl Cx {
                 PPart::Capture { body, quoted } => {
                     self.data.put_u8(at + PART_DISC, 3);
                     self.data.put_u8(at + PART_CAP_QUOTED, *quoted as u8);
-                    caps.push(Capture {
+                    caps.push(Capture::Body {
                         slot: at + PART_CAP_PIPE,
                         body,
+                    });
+                }
+                PPart::Param {
+                    name,
+                    op,
+                    word,
+                    quoted,
+                } => {
+                    // The result arrives as a pipe, passed as a `captured`
+                    // part. The operator's word holds no `$(...)` and no
+                    // operator (the parser refuses them), so laying it out
+                    // pushes nothing onto `caps`.
+                    self.uses_param = true;
+                    self.data.put_u8(at + PART_DISC, 3);
+                    self.data.put_u8(at + PART_CAP_QUOTED, *quoted as u8);
+                    let name = self.data.string(name);
+                    let word = self.word(word, caps);
+                    caps.push(Capture::Param {
+                        slot: at + PART_CAP_PIPE,
+                        name,
+                        op: param_op_index(*op),
+                        word,
                     });
                 }
             }
@@ -551,15 +596,67 @@ impl Cx {
         span: Option<Span>,
     ) -> Result<(), CompileError> {
         for c in caps {
-            let pipe = self.new_local();
-            self.emit(Instruction::Call(F_PIPE));
-            self.emit(Instruction::LocalSet(pipe));
-            self.emit_scoped(|cx| cx.emit_list(c.body, stdin, Handle::Local(pipe), span))?;
-            self.i32(c.slot);
-            self.emit(Instruction::LocalGet(pipe));
-            self.emit(Instruction::I32Store(mem(0)));
+            match c {
+                Capture::Body { slot, body } => {
+                    let pipe = self.new_local();
+                    self.emit(Instruction::Call(F_PIPE));
+                    self.emit(Instruction::LocalSet(pipe));
+                    self.emit_scoped(|cx| cx.emit_list(body, stdin, Handle::Local(pipe), span))?;
+                    self.i32(*slot);
+                    self.emit(Instruction::LocalGet(pipe));
+                    self.emit(Instruction::I32Store(mem(0)));
+                }
+                Capture::Param {
+                    slot,
+                    name,
+                    op,
+                    word,
+                } => self.emit_param(*slot, *name, *op, *word),
+            }
         }
         Ok(())
+    }
+
+    /// KC-R27. `param` computes the operator's result into a pipe whose
+    /// handle goes into the part's slot. A 0 handle means `:?` / `?` reported
+    /// its error: status 2 ends the innermost scope (KC-R20), or the plan
+    /// (KC-R21), as `exit 2` would. The status is otherwise unchanged.
+    fn emit_param(&mut self, slot: u32, name: (u32, u32), op: u32, word: (u32, u32)) {
+        self.fire(PARAM_OP);
+        let h = self.new_local();
+        self.i32(name.0);
+        self.i32(name.1);
+        self.i32(op);
+        self.i32(word.0);
+        self.i32(word.1);
+        self.emit(Instruction::Call(F_PARAM));
+        self.emit(Instruction::LocalSet(h));
+        self.emit(Instruction::LocalGet(h));
+        self.emit(Instruction::I32Eqz);
+        self.emit(Instruction::If(BlockType::Empty));
+        self.i32(2);
+        self.emit_exit_with_top();
+        self.emit(Instruction::End);
+        self.i32(slot);
+        self.emit(Instruction::LocalGet(h));
+        self.emit(Instruction::I32Store(mem(0)));
+    }
+
+    /// The exit path for a status on the value stack: it becomes `status`
+    /// and ends the innermost scope (KC-R20), or `run` returns it when no
+    /// scope is open (KC-R21).
+    fn emit_exit_with_top(&mut self) {
+        match self.scopes.last().copied() {
+            Some(scope_depth) => {
+                self.fire(EXIT_SCOPE);
+                self.emit(Instruction::LocalSet(self.status));
+                self.emit(Instruction::Br(self.depth - scope_depth));
+            }
+            None => {
+                self.fire(EXIT_PLAN);
+                self.emit(Instruction::Return);
+            }
+        }
     }
 
     /// KC-R08. `X=1 Y=$(...)`: status 0, or the last capture's status (POSIX).
@@ -633,7 +730,7 @@ impl Cx {
         let (sp, sl) = self.assignments(&[], &mut caps);
         self.emit_captures(&caps, stdin, span)?;
         // The last capture's status, kept across the call.
-        let captured = (!caps.is_empty()).then(|| {
+        let captured = caps.iter().any(Capture::is_body).then(|| {
             let l = self.new_local();
             self.emit(Instruction::LocalGet(self.status));
             self.emit(Instruction::LocalSet(l));
@@ -885,9 +982,12 @@ impl Cx {
         };
         let mut caps = Vec::new();
         let (pp, pl) = self.word_list(&first.patterns, &mut caps);
-        if !caps.is_empty() {
+        if caps.iter().any(Capture::is_body) {
             return Err(decline("case", span, "`case` pattern with a `$(...)`"));
         }
+        // Parameter operators in this clause's patterns run right before its
+        // test, as POSIX expands each pattern only when it is tried.
+        self.emit_captures(&caps, stdin, span)?;
         self.i32(sp);
         self.i32(sl);
         self.i32(pp);
@@ -919,14 +1019,34 @@ impl Cx {
         types.ty().function([], []); // 5: scope-push, scope-pop
 
         let mut imports = ImportSection::new();
-        if self.uses_case {
-            types.ty().function(i32s(4), [ValType::I32]); // 6: case-match
-        }
-        let n = if self.uses_case { 10 } else { 9 };
-        for (name, ty) in IMPORTS.iter().zip([0, 1, 2, 3, 4, 2, 5, 5, 3, 6]).take(n) {
+        for (name, ty) in IMPORTS.iter().zip([0, 1, 2, 3, 4, 2, 5, 5, 3]) {
             imports.import(HOST_INTERFACE, name, EntityType::Function(ty));
         }
-        let f_run = n as u32;
+        // The optional imports in use, in IMPORTS order, each with its own
+        // type; a placeholder index maps to its place among them. A plan that
+        // uses none of them gives the same module as before they existed.
+        let optional: [(bool, u32, usize, Vec<ValType>); 2] = [
+            (self.uses_case, F_CASE_MATCH, 4, vec![ValType::I32]),
+            (self.uses_param, F_PARAM, 5, vec![ValType::I32]),
+        ];
+        let mut next_ty = 6;
+        let mut next_fn = 9;
+        let mut remap = BTreeMap::new();
+        for (used, placeholder, params, results) in optional {
+            if !used {
+                continue;
+            }
+            types.ty().function(i32s(params), results);
+            imports.import(
+                HOST_INTERFACE,
+                IMPORTS[placeholder as usize],
+                EntityType::Function(next_ty),
+            );
+            remap.insert(placeholder, next_fn);
+            next_ty += 1;
+            next_fn += 1;
+        }
+        let f_run = next_fn;
 
         let mut funcs = FunctionSection::new();
         funcs.function(0);
@@ -948,7 +1068,14 @@ impl Cx {
         let mut code = CodeSection::new();
         let mut f = Function::new([(self.locals, ValType::I32)]);
         for i in &self.code {
-            f.instruction(i);
+            match i {
+                Instruction::Call(p) if *p >= F_CASE_MATCH => {
+                    f.instruction(&Instruction::Call(remap[p]));
+                }
+                _ => {
+                    f.instruction(i);
+                }
+            }
         }
         code.function(&f);
 
@@ -988,5 +1115,25 @@ fn mem(offset: u64) -> MemArg {
         align: 2,
         target: MemArgTarget::Memory(0),
         ordering: None,
+    }
+}
+
+/// The canonical ABI discriminant of WIT `param-op`: its declaration order.
+pub(crate) fn param_op_index(op: kapsel_plan::ParamOp) -> u32 {
+    use kapsel_plan::ParamOp as P;
+    match op {
+        P::Default => 0,
+        P::DefaultUnset => 1,
+        P::Assign => 2,
+        P::AssignUnset => 3,
+        P::Error => 4,
+        P::ErrorUnset => 5,
+        P::Alt => 6,
+        P::AltUnset => 7,
+        P::Length => 8,
+        P::TrimSuffix => 9,
+        P::TrimSuffixLong => 10,
+        P::TrimPrefix => 11,
+        P::TrimPrefixLong => 12,
     }
 }

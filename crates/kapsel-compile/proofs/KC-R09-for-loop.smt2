@@ -1,13 +1,18 @@
 ; kapsel-compile status-logic obligation KC-R09 for-loop (`for v in words; do body; done`)
 ; fixture: testdata/kapsel/compile/for.plan.json
+; plan digest: plan_digest_hi and plan_digest_lo are the two halves of the sha256 of kapsel_plan::canonical_bytes of the fixture plan
 ; implementation: 8 paths through the wasm `run` that compile_core emits; specification: 8 paths of the POSIX semantics
 ; inputs: cK_I = result of the I-th run of host call site K, nK_I = expand-list count; each site runs at most 3 times
 ; unsat: no host results make the two traces (call, expand-list, set-status, scope-push, scope-pop, return) differ
 (set-logic QF_BV)
+(declare-const plan_digest_hi (_ BitVec 128))
+(declare-const plan_digest_lo (_ BitVec 128))
 (declare-const c1_0 (_ BitVec 32))
 (declare-const c1_1 (_ BitVec 32))
 (declare-const c1_2 (_ BitVec 32))
 (declare-const n0_0 (_ BitVec 32))
+(assert (= plan_digest_hi #xf1bc685a31903a4c4adaa2ea0282c3c8))
+(assert (= plan_digest_lo #xe739b59c51b5e225d6b1a8df4760d764))
 (assert (or
   (and
   (not (bvult (_ bv0 32) n0_0))

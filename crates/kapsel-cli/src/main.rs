@@ -712,7 +712,9 @@ fn real_main() -> i32 {
         // Identity grants (PATH::PATH): each read entry read-only, each
         // write entry read-write, as exact paths (a file or a directory).
         // `noexec` is not mapped: kapsel executes no file, so it has
-        // nothing to stop. The current directory is not granted.
+        // nothing to stop. The current directory is not granted. The
+        // source makes a refusal's help name the profile, not --rw/--ro.
+        grants.source = kapsel_host::GrantSource::Zwinger;
         grants.paths_read.extend(z.read.iter().cloned());
         grants.paths_write.extend(z.write.iter().cloned());
         grants.deny_read.extend(z.deny_read.iter().cloned());

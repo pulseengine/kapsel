@@ -479,3 +479,148 @@ fn the_prompt_takes_the_grants_from_zwinger() {
         r.err
     );
 }
+
+/// The help line of each rendered run error, after `= help: `.
+fn help_lines(err: &str) -> Vec<&str> {
+    err.lines()
+        .filter_map(|l| l.split_once("= help: ").map(|(_, h)| h))
+        .collect()
+}
+
+/// Planted: under zwinger, a refusal of a path outside the grants names the
+/// zwinger profile and suggests no `--rw` / `--ro` (refused there), for a
+/// built-in operand and for a redirect.
+#[test]
+fn under_zwinger_the_help_names_the_profile_and_not_the_flags() {
+    let t = Tree::new();
+    let plan = t.std_plan();
+    for script in [
+        cat(&t.p("secret/s.txt")),
+        format!("echo x > '{}'", t.p("secret/new.txt")),
+    ] {
+        let r = t.run(&[("ZWINGER_GRANTS", &plan)], &["-c", &script]);
+        assert_eq!(r.code, Some(1), "{script}: {r:?}");
+        let helps = help_lines(&r.err);
+        assert_eq!(helps.len(), 1, "{script}: {}", r.err);
+        assert!(helps[0].contains("outside ZWINGER_GRANTS"), "{}", helps[0]);
+        assert!(
+            helps[0].contains("zwinger profile decides the grants"),
+            "{}",
+            helps[0]
+        );
+        assert!(
+            !r.err.contains("--rw") && !r.err.contains("--ro"),
+            "{}",
+            r.err
+        );
+    }
+}
+
+/// Control: standalone, the same refusals keep suggesting `--rw` / `--ro`.
+#[test]
+fn standalone_the_help_still_suggests_the_flags() {
+    let t = Tree::new();
+    for script in [
+        cat(&t.p("secret/s.txt")),
+        format!("echo x > '{}'", t.p("secret/new.txt")),
+    ] {
+        let r = t.run(&[], &["-c", &script]);
+        assert_eq!(r.code, Some(1), "{script}: {r:?}");
+        let helps = help_lines(&r.err);
+        assert_eq!(helps.len(), 1, "{script}: {}", r.err);
+        assert!(helps[0].contains("`--rw DIR` / `--ro DIR`"), "{}", helps[0]);
+        assert!(!r.err.contains("ZWINGER"), "{}", r.err);
+    }
+}
+
+/// Planted: writes under deny_read are refused whatever the grants say: a
+/// read grant or a write grant made inside a deny_read directory does not
+/// make a write there possible. Control: a read through the read grant
+/// exception still works.
+#[test]
+fn writes_under_deny_read_are_refused_whatever_the_grants() {
+    let t = Tree::new();
+    std::fs::create_dir_all(t.root.join("repo/sec/w")).unwrap();
+    let plan = t.plan(
+        &["repo/sec/pub.txt"],
+        &["repo", "repo/sec/w"],
+        &["repo/sec"],
+        &[],
+    );
+    let env = [("ZWINGER_GRANTS", plan.as_str())];
+    for target in ["repo/sec/pub.txt", "repo/sec/w/f.txt"] {
+        let script = format!("echo x > '{}'", t.p(target));
+        let r = t.run(&env, &["-c", &script]);
+        assert_eq!(r.code, Some(1), "{script}: {r:?}");
+        assert!(
+            r.err.contains("denied by ZWINGER_GRANTS (deny_read)"),
+            "{script}: {}",
+            r.err
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(t.root.join("repo/sec/pub.txt")).unwrap(),
+        "pub\n"
+    );
+    assert!(!t.root.join("repo/sec/w/f.txt").exists());
+    // Control.
+    let r = t.run(&env, &["-c", &cat(&t.p("repo/sec/pub.txt"))]);
+    assert_eq!((r.code, r.out.as_str()), (Some(0), "pub\n"), "{}", r.err);
+}
+
+/// Planted: the deny lists match by file identity as well as path: a hard
+/// link to a deny_read file is not read, one to a deny_write file is not
+/// written. Control: a file that is not linked to them is.
+#[test]
+fn the_deny_lists_match_by_file_identity() {
+    let t = Tree::new();
+    std::fs::hard_link(t.root.join("repo/.env"), t.root.join("repo/env-link")).unwrap();
+    std::fs::hard_link(
+        t.root.join("repo/locked/f.txt"),
+        t.root.join("repo/locked-link"),
+    )
+    .unwrap();
+    let plan = t.plan(&[], &["repo"], &["repo/.env"], &["repo/locked/f.txt"]);
+    let env = [("ZWINGER_GRANTS", plan.as_str())];
+    let r = t.run(&env, &["-c", &cat(&t.p("repo/env-link"))]);
+    assert_eq!(r.code, Some(1), "{r:?}");
+    assert!(!r.out.contains("TOKEN"), "{}", r.out);
+    assert!(r.err.contains("deny_read"), "{}", r.err);
+    let script = format!("echo x > '{}'", t.p("repo/locked-link"));
+    let r = t.run(&env, &["-c", &script]);
+    assert_eq!(r.code, Some(1), "{r:?}");
+    assert!(r.err.contains("deny_write"), "{}", r.err);
+    assert_eq!(
+        std::fs::read_to_string(t.root.join("repo/locked/f.txt")).unwrap(),
+        "locked\n"
+    );
+    // A listing leaves the link out like the deny_read file.
+    let r = t.run(&env, &["-c", &format!("ls '{}'", t.p("repo"))]);
+    assert!(!r.out.contains("env-link"), "{}", r.out);
+    // Control.
+    let r = t.run(&env, &["-c", &cat(&t.p("repo/ok.txt"))]);
+    assert_eq!((r.code, r.out.as_str()), (Some(0), "ok\n"), "{}", r.err);
+}
+
+/// Planted: a deny path spelled in NFC also denies its NFD spelling (one
+/// name on APFS), before anything exists there. Control: another name in
+/// the same directory is written.
+#[test]
+fn the_nfd_spelling_of_a_deny_path_is_denied() {
+    let t = Tree::new();
+    // NFC: U+00E9 and U+00F1; NFD: e + U+0301 and n + U+0303.
+    let plan = t.plan(&[], &["repo"], &["repo/caf\u{e9}"], &["repo/\u{f1}"]);
+    let env = [("ZWINGER_GRANTS", plan.as_str())];
+    for (name, reason) in [
+        ("repo/cafe\u{301}", "deny_read"),
+        ("repo/n\u{303}", "deny_write"),
+    ] {
+        let script = format!("echo x > '{}'", t.p(name));
+        let r = t.run(&env, &["-c", &script]);
+        assert_eq!(r.code, Some(1), "{script}: {r:?}");
+        assert!(r.err.contains(reason), "{script}: {}", r.err);
+    }
+    let script = format!("echo x > '{}'", t.p("repo/cafe"));
+    let r = t.run(&env, &["-c", &script]);
+    assert_eq!(r.code, Some(0), "{r:?}");
+}

@@ -25,6 +25,10 @@ its value (empty included). zwinger sets both. Then:
   outside the grants.
 - `--rw` and `--ro` are refused with a usage message (exit 64), and so are the test-only
   `--grants-from-plan` and `--drop-grant`, even with `KAPSEL_TESTING=1`.
+- The CLI passes the grant source to the host (`GrantSet::source`), so the help line of a path
+  outside the grants (`run:grants`) says the path is outside ZWINGER_GRANTS and that the
+  zwinger profile decides the grants, instead of suggesting `--rw DIR` / `--ro DIR` as it does
+  standalone.
 
 ## What exits 78
 
@@ -49,18 +53,22 @@ inside kapsel's key or cache directory, as standalone.
 
 ## deny_read, deny_write, noexec
 
-- A path under a `deny_read` entry is neither read nor written, also inside a write grant;
-  a `read` entry inside a `deny_read` entry is zwinger's stated exception (one public key in a
-  secrets directory) and is readable. A path under `deny_write` is not written. Both fail the
+- A path under a `deny_read` entry is not read, also inside a write grant; a `read` entry
+  inside a `deny_read` entry is zwinger's stated exception (one public key in a secrets
+  directory) and is readable. Writes under `deny_read` are refused whatever the grants say,
+  the exception included. A path under `deny_write` is not written. Both fail the
   built-in with status 1 (`kapsel: PATH: denied by ZWINGER_GRANTS (deny_read)`, run error
   `run:grants`). Like the key and cache carve-out, nothing under a `deny_read` path is looked
   up on the way to another path, listings and recursive walks (`ls`, `grep -r`, `cp -r`) leave
   `deny_read` entries out, and a directory on the way to a denied path is not removed, moved
   or replaced as a whole (`holds a path ZWINGER_GRANTS denies`).
 - This is a usability pre-check. The kernel sandbox zwinger sets up enforces the same plan.
-  kapsel compares on the resolved physical path, case-folded like the key and cache
-  carve-out; unlike that carve-out it does not compare file identities, so a hard link to a
-  denied file elsewhere in a grant is not refused by kapsel, only by the kernel.
+  Like the key and cache carve-out, the deny lists are matched by path and by file identity:
+  by the resolved physical path, case-folded and in Unicode normalization form D, so a deny
+  path that does not exist yet is refused under every spelling APFS treats as one name; and
+  by the device and inode of each deny path that exists, compared with the object itself and
+  with each directory held on the way to it. Removing, moving or replacing a deny path, or a
+  directory or symlink on the way to one (by path or identity), is refused.
 - `noexec` is accepted and not mapped to anything: kapsel executes no file (every command is a
   built-in run by the host), so there is nothing for it to stop. When native tools arrive
   (v0.5), `exec` and `noexec` decide what may run.
@@ -85,6 +93,3 @@ reach: it is information about the sandbox, not the sandbox. The kernel domain z
 confines the session in bounds whatever the variable says (zwinger SSC-ZW-13), so a forged plan
 can only make kapsel refuse more or try paths the kernel then refuses. kapsel builds no
 mitigation for it.
-
-A refusal of a path outside the grants still ends with the standalone help line (add `--rw` or
-`--ro`), which under zwinger means: change the profile.

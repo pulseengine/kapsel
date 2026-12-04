@@ -34,10 +34,23 @@ mod bindings {
 }
 use bindings::kapsel::shell::host as wit;
 
+/// Where a session's grants come from: it decides what the help line of a
+/// refused path tells the user to change.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GrantSource {
+    /// The current directory and `--rw` / `--ro` (v0.3).
+    #[default]
+    Standalone,
+    /// ZWINGER_GRANTS: the zwinger profile decides (REQ-KS-023).
+    Zwinger,
+}
+
 /// Directories the session may touch. Fail closed: a path outside every grant
 /// is refused with an error, and the CLI exits 78 if a grant is invalid.
 #[derive(Debug, Clone, Default)]
 pub struct GrantSet {
+    /// Where the grants below come from.
+    pub source: GrantSource,
     pub read_write: Vec<PathBuf>,
     pub read_only: Vec<PathBuf>,
     /// Exact absolute paths (and everything under them) that may be read,
@@ -54,8 +67,9 @@ pub struct GrantSet {
     pub deny: Vec<PathBuf>,
     /// Absolute paths no built-in may read (nor write): `deny_read` of
     /// ZWINGER_GRANTS. A read grant inside one of them is a stated
-    /// exception, as in zwinger. A usability pre-check on the resolved
-    /// physical path; the kernel sandbox zwinger sets up enforces.
+    /// exception for reads, as in zwinger; writes are refused whatever the
+    /// grants say. Matched by path and by file identity; a usability
+    /// pre-check, the kernel sandbox zwinger sets up enforces.
     pub deny_read: Vec<PathBuf>,
     /// Absolute paths no built-in may write: `deny_write` of ZWINGER_GRANTS.
     pub deny_write: Vec<PathBuf>,

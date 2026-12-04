@@ -227,13 +227,41 @@ fn as_bool32(t: &T) -> Option<P> {
 fn t2(f: fn(Box<T>, Box<T>) -> T, a: T, b: T) -> T {
     f(a.into(), b.into())
 }
-/// The value the `iter`-th run of the `arith-get` at site k reads, and
-/// whether it is a number (0: not a number, anything else: a number).
-fn arith_value_var(k: u32, iter: u32) -> T {
-    T::V(format!("a{k}_{iter}"), 64)
+
+// ---- the variable store of `$(( ))` (KC-R28) -----------------------------------
+//
+// Each side keeps its own store, in its own code: name -> (epoch, the 64-bit
+// value an `arith-set` wrote). An `arith-get` of a name set earlier on the
+// path in the same epoch reads that value, a number. Any other read gets the
+// name's symbols for the epoch, `aE_NAME` (the value) and `oE_NAME` (whether
+// it is a number), one per name, not per site, so two reads of one name in
+// an epoch agree. A new epoch starts wherever the variable could change
+// outside `$(( ))` or a subshell could end: at every trace event other than
+// `arith-*` (a host call, `expand-list`, `case-match`, `param`,
+// `set-status`, a scope push or pop) and at every `set-var` and
+// `bind-item`, which are not trace events.
+
+/// The epoch after `trace` and `binds` (`set-var` and `bind-item` so far).
+fn epoch(trace: &[Ev], binds: u32) -> u32 {
+    binds
+        + trace
+            .iter()
+            .filter(|e| {
+                !matches!(
+                    e,
+                    Ev::ArithGet(_) | Ev::ArithSet(_) | Ev::ArithFail(_) | Ev::ArithText(_)
+                )
+            })
+            .count() as u32
 }
-fn arith_some_var(k: u32, iter: u32) -> T {
-    v32(&format!("o{k}_{iter}"))
+/// The value `name` holds in epoch `e` when no `arith-set` of the epoch
+/// wrote it, and whether it is a number (0: not a number, anything else: a
+/// number).
+fn arith_value_var(e: u32, name: &str) -> T {
+    T::V(format!("a{e}_{name}"), 64)
+}
+fn arith_some_var(e: u32, name: &str) -> T {
+    v32(&format!("o{e}_{name}"))
 }
 
 fn smt_t(t: &T, out: &mut String) {
@@ -558,6 +586,58 @@ fn decode_run(module: &[u8]) -> Vec<Op> {
     ops
 }
 
+/// The data segment of a core module emitted by `compile_core`, for the
+/// names `arith-get` and `arith-set` take as (pointer, length).
+struct Data {
+    base: u32,
+    bytes: Vec<u8>,
+}
+
+impl Data {
+    fn name(&self, ptr: &T, len: &T) -> String {
+        let (T::C(p, 32), T::C(l, 32)) = (ptr, len) else {
+            panic!("symbolic name {ptr:?} {len:?}")
+        };
+        let at = (*p as usize)
+            .checked_sub(self.base as usize)
+            .expect("name below the data segment");
+        String::from_utf8(self.bytes[at..at + *l as usize].to_vec()).expect("a UTF-8 name")
+    }
+}
+
+fn decode_data(module: &[u8]) -> Data {
+    use wasmparser::{DataKind, Operator, Parser, Payload};
+    let mut out = Data {
+        base: 0,
+        bytes: vec![],
+    };
+    for p in Parser::new(0).parse_all(module) {
+        if let Payload::DataSection(r) = p.unwrap() {
+            for d in r {
+                let d = d.unwrap();
+                let DataKind::Active { offset_expr, .. } = d.kind else {
+                    panic!("a passive data segment")
+                };
+                let Operator::I32Const { value } =
+                    offset_expr.get_operators_reader().read().unwrap()
+                else {
+                    panic!("a data offset that is not i32.const")
+                };
+                assert!(out.bytes.is_empty(), "one data segment");
+                out.base = value as u32;
+                out.bytes = d.data.to_vec();
+            }
+        }
+    }
+    out
+}
+
+/// `run`'s body and the data segment of the module `compile_core` emits.
+fn emitted(plan: &Plan) -> (Vec<Op>, Data) {
+    let module = compile_core(plan).unwrap();
+    (decode_run(&module), decode_data(&module))
+}
+
 #[derive(Clone, Copy)]
 struct Frame {
     is_loop: bool,
@@ -575,11 +655,15 @@ struct WState {
     ctl: Vec<Frame>,
     iters: BTreeMap<u32, u32>,
     trace: Vec<Ev>,
+    /// `set-var` and `bind-item` calls so far (see [`epoch`]).
+    binds: u32,
+    /// The `$(( ))` store: name -> (epoch, value set).
+    store: BTreeMap<String, (u32, T)>,
 }
 
 /// All paths through `run`, forking at every `if` / `br_if` whose condition
 /// is not a constant.
-fn exec_wasm(ops: &[Op]) -> Vec<Run> {
+fn exec_wasm(ops: &[Op], data: &Data) -> Vec<Run> {
     // Matching `else` / `end` for every block, loop and if; site numbers.
     let mut end_of = vec![0; ops.len()];
     let mut else_of = vec![None; ops.len()];
@@ -613,6 +697,8 @@ fn exec_wasm(ops: &[Op]) -> Vec<Run> {
         ctl: vec![],
         iters: BTreeMap::new(),
         trace: vec![],
+        binds: 0,
+        store: BTreeMap::new(),
     }];
     'paths: while let Some(mut s) = work.pop() {
         loop {
@@ -846,9 +932,15 @@ fn exec_wasm(ops: &[Op]) -> Vec<Run> {
                             let T::C(ret, _) = pop(&mut s) else {
                                 panic!("symbolic retptr")
                             };
-                            s.stack.truncate(s.stack.len() - 2);
-                            s.mem.insert(ret as u32, arith_some_var(k, i));
-                            s.mem.insert(ret as u32 + 8, arith_value_var(k, i));
+                            let len = pop(&mut s);
+                            let name = data.name(&pop(&mut s), &len);
+                            let e = epoch(&s.trace, s.binds);
+                            let (some, value) = match s.store.get(&name) {
+                                Some((at, v)) if *at == e => (c32(1), v.clone()),
+                                _ => (arith_some_var(e, &name), arith_value_var(e, &name)),
+                            };
+                            s.mem.insert(ret as u32, some);
+                            s.mem.insert(ret as u32 + 8, value);
                             s.trace.push(Ev::ArithGet(k));
                         } else {
                             let T::C(ret, _) = pop(&mut s) else {
@@ -866,10 +958,14 @@ fn exec_wasm(ops: &[Op]) -> Vec<Run> {
                     }
                     "set-var" | "bind-item" => {
                         s.stack.truncate(s.stack.len() - 4);
+                        s.binds += 1;
                     }
                     "arith-set" => {
                         let v = pop(&mut s);
-                        s.stack.truncate(s.stack.len() - 2);
+                        let len = pop(&mut s);
+                        let name = data.name(&pop(&mut s), &len);
+                        let e = epoch(&s.trace, s.binds);
+                        s.store.insert(name, (e, v.clone()));
                         s.trace.push(Ev::ArithSet(v));
                     }
                     "arith-fail" => {
@@ -1080,6 +1176,10 @@ struct SState {
     /// The plan finished (top-level `exit`).
     finished: bool,
     bounded: bool,
+    /// Assignments and `for` bindings so far (see [`epoch`]).
+    binds: u32,
+    /// `$(( ))` assignments: name -> (epoch, value).
+    store: BTreeMap<String, (u32, T)>,
 }
 
 impl SState {
@@ -1282,17 +1382,33 @@ impl Spec<'_> {
     }
 
     /// Reads `$name` at site k: a number gives its value; anything else
-    /// stops with status 2.
-    fn arith_read(&self, mut s: SState, k: u32) -> Vec<(SState, T)> {
-        let Some(i) = Self::next_iter(&mut s, k) else {
+    /// stops with status 2. A name assigned earlier in the epoch holds the
+    /// number assigned.
+    fn arith_read(&self, mut s: SState, k: u32, name: &str) -> Vec<(SState, T)> {
+        if Self::next_iter(&mut s, k).is_none() {
             return vec![(s, k64(0))];
-        };
+        }
         s.trace.push(Ev::ArithGet(k));
-        let (none, some) = Self::split(s, eq(arith_some_var(k, i), c32(0)));
+        let e = epoch(&s.trace, s.binds);
+        if let Some((at, v)) = s.store.get(name)
+            && *at == e
+        {
+            let v = v.clone();
+            return vec![(s, v)];
+        }
+        let (none, some) = Self::split(s, eq(arith_some_var(e, name), c32(0)));
         let mut out = Vec::new();
         out.extend(none.map(|n| (Self::arith_stop(n, None), k64(0))));
-        out.extend(some.map(|s| (s, arith_value_var(k, i))));
+        out.extend(some.map(|s| (s, arith_value_var(e, name))));
         out
+    }
+
+    /// `name = v` inside `$(( ))`: the host's `arith-set`, then the store.
+    fn arith_assign(mut s: SState, name: &str, v: T) -> SState {
+        s.trace.push(Ev::ArithSet(v.clone()));
+        let e = epoch(&s.trace, s.binds);
+        s.store.insert(name.to_string(), (e, v));
+        s
     }
 
     /// POSIX 2.6.4 as dash computes it, in signed 64-bit two's complement
@@ -1312,7 +1428,7 @@ impl Spec<'_> {
         };
         match e {
             Arith::Num { value } => vec![(s, k64(*value))],
-            Arith::Var { .. } => self.arith_read(s, self.sites[&(e as *const _ as usize)]),
+            Arith::Var { name } => self.arith_read(s, self.sites[&(e as *const _ as usize)], name),
             Arith::Unary { op, arg } => then(self.arith(s, arg), &|s, a| {
                 let v = match op {
                     ArithOp::Neg => sub(k64(0), a),
@@ -1365,10 +1481,10 @@ impl Spec<'_> {
             // dash (arith_yacc.c, assignment()): the value is evaluated
             // first; a compound assignment then reads the name.
             // `read_first` is the negative control's wrong order.
-            Arith::Assign { op, value, .. } => {
+            Arith::Assign { name, op, value } => {
                 let site = self.sites.get(&(e as *const _ as usize)).copied();
                 let read = |s: SState| match (op, site) {
-                    (Some(_), Some(k)) => self.arith_read(s, k),
+                    (Some(_), Some(k)) => self.arith_read(s, k, name),
                     _ => vec![(s, k64(0))],
                 };
                 let combine = |s: SState, old: T, v: T| {
@@ -1376,9 +1492,8 @@ impl Spec<'_> {
                         Some(op) => Self::arith_op(s, *op, old, v),
                         None => vec![(s, v)],
                     };
-                    then(assigned, &|mut s, v| {
-                        s.trace.push(Ev::ArithSet(v.clone()));
-                        vec![(s, v)]
+                    then(assigned, &|s, v| {
+                        vec![(Self::arith_assign(s, name, v.clone()), v)]
                     })
                 };
                 if self.read_first {
@@ -1471,6 +1586,11 @@ impl Spec<'_> {
                         out.push(s);
                         continue;
                     }
+                    // `X=v >f`: the assignments are made before the
+                    // redirection is tried.
+                    if c.tool.is_none() {
+                        s.binds += c.assignments.len() as u32;
+                    }
                     let Some(i) = Self::next_iter(&mut s, k) else {
                         out.push(s);
                         continue;
@@ -1511,7 +1631,11 @@ impl Spec<'_> {
                 // `X=v`: status 0, or the last substitution's status.
                 let mut s = s;
                 s.status = c32(0);
-                self.captures(s, &capture_words(c))
+                let mut out = self.captures(s, &capture_words(c));
+                for s in out.iter_mut().filter(|s| s.live()) {
+                    s.binds += c.assignments.len() as u32;
+                }
+                out
             }
             PStage::For { items, body, .. } => {
                 let k = self.sites[&(st as *const _ as usize)];
@@ -1642,6 +1766,9 @@ impl Spec<'_> {
                 out.push(m);
                 return out;
             }
+            // The loop variable is bound to item i.
+            let mut m = m;
+            m.binds += 1;
             for b in self.list(m, body) {
                 if b.live() {
                     let st = b.status.clone();
@@ -1707,6 +1834,8 @@ fn exec_spec_with(plan: &Plan, read_first: bool) -> Vec<(Run, bool)> {
         exiting: None,
         finished: false,
         bounded: false,
+        binds: 0,
+        store: BTreeMap::new(),
     };
     spec.list(start, &plan.body)
         .into_iter()
@@ -1752,12 +1881,17 @@ fn differ(a: &[Ev], b: &[Ev]) -> P {
 
 /// The status-logic obligation for one plan: some implementation path and
 /// some in-bound specification path, both possible, with different traces.
-fn status_obligation(plan: &Plan, ops: &[Op]) -> (P, usize, usize) {
-    status_obligation_with(plan, ops, false)
+fn status_obligation(plan: &Plan, ops: &[Op], data: &Data) -> (P, usize, usize) {
+    status_obligation_with(plan, ops, data, false)
 }
 
-fn status_obligation_with(plan: &Plan, ops: &[Op], read_first: bool) -> (P, usize, usize) {
-    let imp = exec_wasm(ops);
+fn status_obligation_with(
+    plan: &Plan,
+    ops: &[Op],
+    data: &Data,
+    read_first: bool,
+) -> (P, usize, usize) {
+    let imp = exec_wasm(ops, data);
     let spec = exec_spec_with(plan, read_first);
     let mut disj = Vec::new();
     for i in &imp {
@@ -1864,8 +1998,8 @@ fn status_obligations() -> Vec<Obligation> {
         .map(|(id, fx)| {
             let rule = RULES.iter().find(|r| r.id == *id).unwrap();
             let plan = fixture(fx);
-            let ops = decode_run(&compile_core(&plan).unwrap());
-            let (p, ni, ns) = status_obligation(&plan, &ops);
+            let (ops, data) = emitted(&plan);
+            let (p, ni, ns) = status_obligation(&plan, &ops, &data);
             let has_case = ops.contains(&Op::Host("case-match"));
             let has_param = ops.contains(&Op::Host("param"));
             let has_arith = ops.contains(&Op::Host("arith-text"));
@@ -1886,9 +2020,12 @@ fn status_obligations() -> Vec<Obligation> {
                 ),
                 if has_arith {
                     format!(
-                        "inputs: cK_I = result of the I-th run of host call site K, aK_I = the \
-                         value the I-th run of the arith-get at site K reads, oK_I = whether it \
-                         is a number (0: not a number); each site runs at most {BOUND} times"
+                        "inputs: cK_I = result of the I-th run of host call site K, aE_X = the \
+                         value variable X holds in epoch E unless $(( )) set it in the epoch, \
+                         oE_X = whether it is a number (0: not a number); an arith-get of X \
+                         after an arith-set of X in the same epoch reads the value set; the \
+                         epoch advances at every other host event, set-var and bind-item; \
+                         each site runs at most {BOUND} times"
                     )
                 } else if has_param {
                     format!(
@@ -2514,7 +2651,7 @@ fn layout_records_match_the_canonical_abi() {
 #[test]
 fn negative_control_wrong_negation_is_refuted() {
     let plan = fixture("not");
-    let mut ops = decode_run(&compile_core(&plan).unwrap());
+    let (mut ops, data) = emitted(&plan);
     let i = ops
         .iter()
         .position(|o| *o == Op::Eqz)
@@ -2522,7 +2659,7 @@ fn negative_control_wrong_negation_is_refuted() {
     // [.., local.get status, i32.eqz, local.set status] -> push 0 instead.
     ops[i - 1] = Op::Const(0);
     ops.remove(i);
-    let (p, _, _) = status_obligation(&plan, &ops);
+    let (p, _, _) = status_obligation(&plan, &ops, &data);
     let text = script(&["negative control".into()], &p);
     match solve(&text, "negative control") {
         Verdict::Sat(model) => {
@@ -2540,7 +2677,7 @@ fn negative_control_wrong_negation_is_refuted() {
 #[test]
 fn negative_control_param_error_status_is_refuted() {
     let plan = fixture("param");
-    let base = decode_run(&compile_core(&plan).unwrap());
+    let (base, data) = emitted(&plan);
     let param = base
         .iter()
         .position(|o| *o == Op::Host("param"))
@@ -2555,7 +2692,7 @@ fn negative_control_param_error_status_is_refuted() {
     no_exit[param + 3] = Op::Const(0);
     no_exit.remove(param + 2);
     for (name, ops) in [("exit 1", exit_one), ("no exit", no_exit)] {
-        let (p, _, _) = status_obligation(&plan, &ops);
+        let (p, _, _) = status_obligation(&plan, &ops, &data);
         let text = script(&[format!("negative control: {name}")], &p);
         match solve(&text, "negative control") {
             Verdict::Sat(model) => {
@@ -2576,7 +2713,7 @@ fn negative_control_param_error_status_is_refuted() {
 #[test]
 fn negative_control_arith_checks_are_refuted() {
     let plan = fixture("arith");
-    let base = decode_run(&compile_core(&plan).unwrap());
+    let (base, data) = emitted(&plan);
     // The checks on variables: the constant expression before the first
     // `arith-get` has checks too, but they fold.
     let vars = base
@@ -2615,7 +2752,7 @@ fn negative_control_arith_checks_are_refuted() {
         ("overflow check INT64_MIN + 1", overflow),
         ("exit 1", exit_one),
     ] {
-        let (p, _, _) = status_obligation(&plan, &ops);
+        let (p, _, _) = status_obligation(&plan, &ops, &data);
         let text = script(&[format!("negative control: {name}")], &p);
         match solve(&text, "negative control") {
             Verdict::Sat(model) => {
@@ -2629,7 +2766,7 @@ fn negative_control_arith_checks_are_refuted() {
     // The order of a compound assignment: against the emitted code, a
     // specification that reads `q` before evaluating `q += (q = r)`'s value
     // must be refuted, so the proof tells the two orders apart.
-    let (p, _, _) = status_obligation_with(&plan, &base, true);
+    let (p, _, _) = status_obligation_with(&plan, &base, &data, true);
     let text = script(&["negative control: compound read first".to_string()], &p);
     match solve(&text, "negative control") {
         Verdict::Sat(model) => {
@@ -2637,5 +2774,81 @@ fn negative_control_arith_checks_are_refuted() {
         }
         Verdict::Unsat { .. } => panic!("the read-first compound order was proven equal"),
         Verdict::Other(e) => panic!("no verdict: {e}"),
+    }
+}
+
+/// The `arith-get` block that starts 3 ops before the call at `call`
+/// (name pointer, name length, return area) and ends with the value's
+/// `i64.load` after the not-a-number check.
+fn arith_get_block(ops: &[Op], call: usize) -> std::ops::Range<usize> {
+    assert_eq!(ops[call], Op::Host("arith-get"));
+    let load = call
+        + ops[call..]
+            .iter()
+            .position(|o| *o == Op::Load(layout::ARITH_RET_VALUE))
+            .expect("the value load");
+    call - 3..load + 1
+}
+
+/// KC-R28's store controls, on the emitted code for `arith.plan.json`, at
+/// `q += (q = r)`: the set of `q` to `r`'s value, then the compound read of
+/// `q`. Each must be refuted:
+/// - "cached read": the read of `q` moved before the value `(q = r)`, so
+///   the compound adds the old `q` (a lowering that caches a read across an
+///   assignment; its `arith-get` also moves before the `arith-set`);
+/// - "set wrong name": `(q = r)` sets `r` instead of `q`, so the compound
+///   read of `q` does not see the value set. The events and their order are
+///   unchanged: only the store tells this one apart (a model with a free
+///   value per read proves it equal).
+#[test]
+fn negative_control_arith_store_is_refuted() {
+    let plan = fixture("arith");
+    let (base, data) = emitted(&plan);
+    // `?:` lowers its `then` arm first: the first `arith-set` is `(q = r)`.
+    let set = base
+        .iter()
+        .position(|o| *o == Op::Host("arith-set"))
+        .expect("an arith-set");
+    let get_r = base[..set]
+        .iter()
+        .rposition(|o| *o == Op::Host("arith-get"))
+        .expect("the read of r");
+    let get_q = set
+        + base[set..]
+            .iter()
+            .position(|o| *o == Op::Host("arith-get"))
+            .expect("the compound read of q");
+    let (r, q) = (arith_get_block(&base, get_r), arith_get_block(&base, get_q));
+    let mut cached = base[..r.start].to_vec();
+    cached.extend_from_slice(&base[q.clone()]);
+    cached.extend_from_slice(&base[r.start..q.start]);
+    cached.extend_from_slice(&base[q.end..]);
+    assert_eq!(cached.len(), base.len());
+    // [local.set t, i32.const name, i32.const len, local.get t, arith-set]
+    let mut wrong_name = base.clone();
+    assert!(
+        matches!(wrong_name[set - 3], Op::Const(_)),
+        "{:?}",
+        &base[set - 4..=set]
+    );
+    assert_eq!(base[set - 2], base[r.start + 1], "names of one byte");
+    wrong_name[set - 3] = base[r.start].clone();
+    assert_ne!(
+        wrong_name[set - 3],
+        base[set - 3],
+        "q and r share a pointer"
+    );
+    for (name, ops) in [("cached read", cached), ("set wrong name", wrong_name)] {
+        let (p, _, _) = status_obligation(&plan, &ops, &data);
+        let text = script(&[format!("negative control: {name}")], &p);
+        match solve(&text, "negative control") {
+            Verdict::Sat(model) => {
+                eprintln!("negative control {name}: SAT, counterexample {model:?}");
+                // The difference is in what `q` reads.
+                assert!(model.iter().any(|(v, _)| v.ends_with("_q")), "{model:?}");
+            }
+            Verdict::Unsat { .. } => panic!("a wrong `$(( ))` store use ({name}) was proven"),
+            Verdict::Other(e) => panic!("no verdict: {e}"),
+        }
     }
 }

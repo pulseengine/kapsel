@@ -24,6 +24,10 @@ pub enum ArithError {
 enum Tok {
     Num(i64),
     Name(String),
+    /// `$name`, `${name}` or `$1`: read like a name, but never assigned to.
+    /// sh substitutes its value as text first, so `$x = 1` assigns to the
+    /// variable whose name `$x` holds, not to `x`.
+    Dollar(String),
     Op(&'static str),
     End,
 }
@@ -32,6 +36,11 @@ const OPS: &[&str] = &[
     "<<=", ">>=", "<=", ">=", "==", "!=", "&&", "||", "<<", ">>", "*=", "/=", "%=", "+=", "-=",
     "&=", "^=", "|=", "+", "-", "*", "/", "%", "<", ">", "&", "^", "|", "!", "~", "?", ":", "=",
     "(", ")",
+];
+
+/// The assignment operators, `=` and the op-assignments.
+const ASSIGN_OPS: &[&str] = &[
+    "=", "*=", "/=", "%=", "+=", "-=", "<<=", ">>=", "&=", "^=", "|=",
 ];
 
 fn lex(text: &str) -> Result<Vec<(Tok, usize)>, ArithError> {
@@ -69,11 +78,11 @@ fn lex(text: &str) -> Result<Vec<(Tok, usize)>, ArithError> {
             match b.get(i + 1) {
                 Some(d) if d.is_ascii_alphabetic() || *d == b'_' => {
                     let n = name_len(&b[i + 1..]);
-                    out.push((Tok::Name(text[i + 1..i + 1 + n].to_string()), at));
+                    out.push((Tok::Dollar(text[i + 1..i + 1 + n].to_string()), at));
                     i += 1 + n;
                 }
                 Some(d) if d.is_ascii_digit() => {
-                    out.push((Tok::Name(text[i + 1..i + 2].to_string()), at));
+                    out.push((Tok::Dollar(text[i + 1..i + 2].to_string()), at));
                     i += 2;
                 }
                 Some(b'{') => {
@@ -87,7 +96,7 @@ fn lex(text: &str) -> Result<Vec<(Tok, usize)>, ArithError> {
                             at,
                         ));
                     }
-                    out.push((Tok::Name(text[i + 2..i + 2 + n].to_string()), at));
+                    out.push((Tok::Dollar(text[i + 2..i + 2 + n].to_string()), at));
                     i += 3 + n;
                 }
                 _ => {
@@ -224,6 +233,17 @@ impl P {
         if level > ARITH_MAX_DEPTH {
             return Err(deep(self.at()));
         }
+        if let (Tok::Dollar(name), Some((Tok::Op(o), _))) =
+            (self.peek().clone(), self.toks.get(self.pos + 1))
+            && ASSIGN_OPS.contains(o)
+        {
+            return Err(ArithError::Unsupported(
+                format!(
+                    "`${name}` cannot be assigned to: assign to the name, as in `{name} {o} ...`"
+                ),
+                self.at(),
+            ));
+        }
         if let (Tok::Name(name), Some((Tok::Op(o), _))) =
             (self.peek().clone(), self.toks.get(self.pos + 1))
         {
@@ -335,7 +355,7 @@ impl P {
                 self.pos += 1;
                 Ok((Arith::Num { value }, 1))
             }
-            Tok::Name(name) => {
+            Tok::Name(name) | Tok::Dollar(name) => {
                 self.pos += 1;
                 Ok((Arith::Var { name }, 1))
             }

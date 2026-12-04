@@ -149,3 +149,41 @@ fn an_arithmetic_assignment_with_another_use_of_its_name_is_refused() {
         o.stderr
     );
 }
+
+/// sh substitutes `$x`, `${x}` and `$1` as text before evaluating, so
+/// `$x = 1` assigns to the variable whose name `$x` holds. kapsel refuses
+/// an assignment to any `$` operand; the plain name stays assignable, and
+/// reading through `$` is unchanged.
+#[test]
+fn an_assignment_to_a_dollar_operand_is_refused() {
+    let t = tmp();
+    for planted in [
+        "x=y; echo $(($x = 5))",
+        "x=y; echo $((${x} += 1))",
+        "echo $(($1 = 5))",
+        "x=1; echo $(($x <<= 1))",
+    ] {
+        let o = run(t.path(), planted);
+        assert_ne!(o.code, Some(0), "{planted}: {}", o.stdout);
+        assert!(
+            o.stderr.contains("cannot be assigned to"),
+            "{planted}: {}",
+            o.stderr
+        );
+        assert!(o.stdout.is_empty(), "{planted} ran: {}", o.stdout);
+    }
+    let o = run(t.path(), "x=4; echo $(($x + 1)) $((x = $x * 2)); echo $x");
+    assert_eq!(
+        (o.code, o.stdout.as_str()),
+        (Some(0), "5 8\n8\n"),
+        "{}",
+        o.stderr
+    );
+    let o = run(t.path(), "x=1; echo $(($x == 1))");
+    assert_eq!(
+        (o.code, o.stdout.as_str()),
+        (Some(0), "1\n"),
+        "{}",
+        o.stderr
+    );
+}

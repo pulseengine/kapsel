@@ -792,8 +792,10 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
         Some(Val::Const(n)) => Some(n),
         _ => None,
     };
-    // The value the previous operator stored, when it was a `local.set`:
-    // the status a branch out of a scope leaves in the status local.
+    // The value the previous operator stored, when it was a `local.set` of
+    // the status local: the status a branch out of a scope leaves. Any
+    // other operator, a `local.set` of another local included, clears it.
+    let status_local = status_local(&m.run_body)?;
     let mut stored: Option<Val> = None;
 
     let mut ops = m.run_body.get_operators_reader().map_err(err)?;
@@ -807,7 +809,9 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
             }
             Operator::LocalSet { local_index } => {
                 let v = pop(&mut stack)?;
-                stored = Some(v);
+                if local_index == status_local {
+                    stored = Some(v);
+                }
                 // A local set more than once (the status) is not traced.
                 let v = if locals.contains_key(&local_index) {
                     Val::Unknown
@@ -1150,6 +1154,23 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
         }
     }
     Ok(evs)
+}
+
+/// The status local: the local `run` returns, read by its last two
+/// operators (`local.get s; end`).
+fn status_local(body: &wasmparser::FunctionBody<'_>) -> Result<u32, CompileError> {
+    let err = |e: wasmparser::BinaryReaderError| mismatch(e.to_string());
+    let mut ops = body.get_operators_reader().map_err(err)?;
+    let (mut prev, mut last) = (None, None);
+    while !ops.eof() {
+        prev = last.replace(ops.read().map_err(err)?);
+    }
+    match (prev, last) {
+        (Some(Operator::LocalGet { local_index }), Some(Operator::End)) => Ok(local_index),
+        _ => Err(mismatch(
+            "`run` does not end with `local.get <status>; end`",
+        )),
+    }
 }
 
 /// Records an arithmetic term and returns its value.

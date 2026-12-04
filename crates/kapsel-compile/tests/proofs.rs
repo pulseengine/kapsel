@@ -663,7 +663,11 @@ struct WState {
 
 /// All paths through `run`, forking at every `if` / `br_if` whose condition
 /// is not a constant.
-fn exec_wasm(ops: &[Op], data: &Data) -> Vec<Run> {
+/// `stale` (negative control only): an `arith-get` of that name after an
+/// `arith-set` of it in the epoch still happens and still finds a number,
+/// but yields the value the name held before the set, as a lowering that
+/// keeps the call but uses a value cached across the assignment would.
+fn exec_wasm(ops: &[Op], data: &Data, stale: Option<&str>) -> Vec<Run> {
     // Matching `else` / `end` for every block, loop and if; site numbers.
     let mut end_of = vec![0; ops.len()];
     let mut else_of = vec![None; ops.len()];
@@ -936,6 +940,9 @@ fn exec_wasm(ops: &[Op], data: &Data) -> Vec<Run> {
                             let name = data.name(&pop(&mut s), &len);
                             let e = epoch(&s.trace, s.binds);
                             let (some, value) = match s.store.get(&name) {
+                                Some((at, _)) if *at == e && stale == Some(name.as_str()) => {
+                                    (c32(1), arith_value_var(e, &name))
+                                }
                                 Some((at, v)) if *at == e => (c32(1), v.clone()),
                                 _ => (arith_some_var(e, &name), arith_value_var(e, &name)),
                             };
@@ -1882,7 +1889,7 @@ fn differ(a: &[Ev], b: &[Ev]) -> P {
 /// The status-logic obligation for one plan: some implementation path and
 /// some in-bound specification path, both possible, with different traces.
 fn status_obligation(plan: &Plan, ops: &[Op], data: &Data) -> (P, usize, usize) {
-    status_obligation_with(plan, ops, data, false)
+    status_obligation_with(plan, ops, data, false, None)
 }
 
 fn status_obligation_with(
@@ -1890,8 +1897,9 @@ fn status_obligation_with(
     ops: &[Op],
     data: &Data,
     read_first: bool,
+    stale: Option<&str>,
 ) -> (P, usize, usize) {
-    let imp = exec_wasm(ops, data);
+    let imp = exec_wasm(ops, data, stale);
     let spec = exec_spec_with(plan, read_first);
     let mut disj = Vec::new();
     for i in &imp {
@@ -2766,7 +2774,7 @@ fn negative_control_arith_checks_are_refuted() {
     // The order of a compound assignment: against the emitted code, a
     // specification that reads `q` before evaluating `q += (q = r)`'s value
     // must be refuted, so the proof tells the two orders apart.
-    let (p, _, _) = status_obligation_with(&plan, &base, &data, true);
+    let (p, _, _) = status_obligation_with(&plan, &base, &data, true, None);
     let text = script(&["negative control: compound read first".to_string()], &p);
     match solve(&text, "negative control") {
         Verdict::Sat(model) => {
@@ -2795,7 +2803,13 @@ fn arith_get_block(ops: &[Op], call: usize) -> std::ops::Range<usize> {
 /// `q`. Each must be refuted:
 /// - "cached read": the read of `q` moved before the value `(q = r)`, so
 ///   the compound adds the old `q` (a lowering that caches a read across an
-///   assignment; its `arith-get` also moves before the `arith-set`);
+///   assignment). Its `arith-get` moves before the `arith-set`, so the
+///   traces differ in order: this one is refuted by the event order, not by
+///   the store, and a model with a free value per read refutes it too;
+/// - "stale value": the emitted code unchanged, but the compound read of
+///   `q` yields the value `q` held before `(q = r)` (the `arith-get` stays
+///   in place and finds a number; see `stale` in [`exec_wasm`]). The events
+///   and their order are the same: only the store's value tells it apart;
 /// - "set wrong name": `(q = r)` sets `r` instead of `q`, so the compound
 ///   read of `q` does not see the value set. The events and their order are
 ///   unchanged: only the store tells this one apart (a model with a free
@@ -2838,8 +2852,12 @@ fn negative_control_arith_store_is_refuted() {
         base[set - 3],
         "q and r share a pointer"
     );
-    for (name, ops) in [("cached read", cached), ("set wrong name", wrong_name)] {
-        let (p, _, _) = status_obligation(&plan, &ops, &data);
+    for (name, ops, stale) in [
+        ("cached read", cached, None),
+        ("stale value", base.clone(), Some("q")),
+        ("set wrong name", wrong_name, None),
+    ] {
+        let (p, _, _) = status_obligation_with(&plan, &ops, &data, false, stale);
         let text = script(&[format!("negative control: {name}")], &p);
         match solve(&text, "negative control") {
             Verdict::Sat(model) => {

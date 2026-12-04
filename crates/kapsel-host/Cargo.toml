@@ -11,7 +11,7 @@ kapsel-plan.workspace = true
 # Diagnostics: built-in error lines escape control characters as the
 # rendered diagnostics do (`kapsel_diag::escape_controls`).
 kapsel-diag = { path = "../kapsel-diag" }
-wasmtime = { version = "51", default-features = false, features = ["runtime", "cranelift", "component-model", "std"] }
+wasmtime = { version = "51.0.1", default-features = false, features = ["runtime", "cranelift", "component-model", "std"] }
 regex = "1"
 # Grant checks fold the NFC and NFD spellings of a name to one form, as
 # APFS treats them as one name (grants.rs, fold_name).

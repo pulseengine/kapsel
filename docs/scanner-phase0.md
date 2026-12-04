@@ -153,9 +153,11 @@ Every value the key can take, in the matrix list and in every `include` entry, i
 enumerated. A value that is one whole `${{ }}` expression is evaluated for a fork pull
 request (the `matrix` context is not available there), and `runs-on` is then evaluated
 once per resulting value; it passes only when every one resolves to a hosted label. A
-`runs-on` key inside `strategy.matrix` is a matrix value, not a site of its own: it is
-judged through the job's `runs-on`. These stay `FAIL`, with the `help:` line, because
-they cannot be evaluated completely or can pick a self-hosted runner for a fork:
+`runs-on` key inside `strategy.matrix` is judged through the job's `runs-on` only when
+that job-level `runs-on` reads `matrix.runs-on`. Otherwise it is a site of its own and is
+judged as written. That covers a reusable-workflow (`uses:`) job, which has no `runs-on`,
+and a job whose `runs-on` reads other keys. These stay `FAIL`, with the `help:` line,
+because they cannot be evaluated completely or can pick a self-hosted runner for a fork:
 
 - an entry with no guard, or a condition that is not the fork guard (for example
   `github.repository_owner == ...`);
@@ -165,6 +167,17 @@ they cannot be evaluated completely or can pick a self-hosted runner for a fork:
 - an `include` entry that adds an unguarded self-hosted runner;
 - a matrix, matrix key or `include:` that is itself an expression (`${{ fromJSON(...) }}`),
   even of a literal: it is not enumerated.
+
+Labels and context names are matched without regard to case (`Self-Hosted`,
+`Matrix.os`). Numbers are numbers: `0`, `-0` and NaN are falsy, so `!matrix.n` with
+`n: 0` is true. A comparison between a number and a string is not modelled, so it may be
+true or false.
+
+Known gaps, tracked as issues:
+- a `runs-on` that mentions neither `self-hosted` nor `matrix` is not a site (#179);
+- any `ubuntu-`, `macos-` or `windows-` prefix counts as a hosted label (#180);
+- `github.event_name` is fixed to `pull_request`, so other events a fork can trigger are
+  not evaluated (#181).
 
 Install and run (needs rustc 1.100 or later; earlier compilers refuse the workspace's
 `rust-version`):

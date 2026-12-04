@@ -205,6 +205,35 @@ fn include_as_an_expression_fails() {
     );
 }
 
+/// The job-level runs-on of job `linux` (line 57).
+const JOB_RUNS_ON: &str = "    runs-on: ${{ fromJSON(matrix.runs-on) }}\n";
+
+/// Planted (passed on the first #151 patch): a reusable-workflow job has no
+/// runs-on to judge the matrix value through, so the matrix runs-on key is a
+/// site of its own and fails.
+#[test]
+fn reusable_workflow_job_keeps_the_matrix_runs_on_a_site() {
+    let src = edit(
+        JOB_RUNS_ON,
+        "    uses: ./.github/workflows/linux.yml\n    with:\n      runner: ${{ matrix.runs-on }}\n",
+    );
+    expect("uses-job", &src, 53, 2, false, "non-hosted runner");
+    let r = scan(
+        "on: pull_request\njobs:\n  call:\n    strategy:\n      matrix:\n        runs-on: [self-hosted]\n    \
+         uses: ./.github/workflows/build.yml\n    with:\n      runner: ${{ matrix.runs-on }}\n",
+    );
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(sites(&r), vec![(6, false)], "{:?}", r.sites);
+}
+
+/// Planted: a job runs-on that does not read `matrix.runs-on` does not judge
+/// the matrix value, so the matrix runs-on key stays a site and fails.
+#[test]
+fn job_runs_on_not_reading_the_key_keeps_it_a_site() {
+    let src = edit(JOB_RUNS_ON, "    runs-on: ubuntu-24.04\n");
+    expect("not-read", &src, 53, 0, false, "non-hosted runner");
+}
+
 /// The CLI on the committed reference passes and names every site.
 #[test]
 fn cli_passes_on_the_reference() {

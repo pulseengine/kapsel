@@ -181,20 +181,27 @@ fn mentions(v: &Value, needle: &str) -> bool {
     }
 }
 
-/// `runs-on` keys in document order, with the sibling `strategy.matrix` if any.
-fn collect<'a>(v: &'a Value, out: &mut Vec<(&'a Value, Option<&'a Value>)>) {
+/// One `runs-on` key: its value, the sibling `strategy.matrix` if any, and
+/// whether the key itself sits inside a `strategy.matrix` (a matrix value,
+/// not a job's runner: it is judged through the job `runs-on` that reads it).
+type Found<'a> = (&'a Value, Option<&'a Value>, bool);
+
+/// `runs-on` keys in document order (every one, so the CST pairing holds).
+fn collect<'a>(v: &'a Value, parent: Option<&str>, in_matrix: bool, out: &mut Vec<Found<'a>>) {
     match v {
         Value::Mapping(m) => {
             let matrix = m.get("strategy").and_then(|s| s.get("matrix"));
             for (k, x) in m.iter() {
-                if k.as_str() == Some("runs-on") {
-                    out.push((x, matrix));
+                let key = k.as_str();
+                if key == Some("runs-on") {
+                    out.push((x, matrix, in_matrix));
                 }
-                collect(x, out);
+                let child_in = in_matrix || (parent == Some("strategy") && key == Some("matrix"));
+                collect(x, key, child_in, out);
             }
         }
-        Value::Sequence(s) => s.iter().for_each(|x| collect(x, out)),
-        Value::Tagged(t) => collect(&t.value, out),
+        Value::Sequence(s) => s.iter().for_each(|x| collect(x, None, in_matrix, out)),
+        Value::Tagged(t) => collect(&t.value, parent, in_matrix, out),
         _ => {}
     }
 }
@@ -242,6 +249,27 @@ fn to_v(v: &Value) -> V {
     }
 }
 
+/// The values one matrix entry can take for a fork PR. A string holding
+/// `${{ }}` is evaluated as GitHub does when it expands the matrix
+/// (kapsel#151): a whole expression gives every value it can reach (the
+/// `matrix` context does not exist there, so a `matrix.*` in it is unknown);
+/// text around an expression, or an expression that does not parse, is
+/// unknown, as is a list holding an expression. An unknown can select any
+/// runner, so it fails the guard (fail closed).
+fn entry_values(v: &Value) -> Vec<V> {
+    match v {
+        Value::String(s) if s.contains("${{") => match template(s) {
+            Ok(Template::Expr(e)) => match parse(&e) {
+                Ok(e) => eval(&e, &HashMap::new()),
+                Err(_) => vec![V::Unknown],
+            },
+            _ => vec![V::Unknown],
+        },
+        _ if mentions(v, "${{") => vec![V::Unknown],
+        _ => vec![to_v(v)],
+    }
+}
+
 /// Every value `matrix.<key>` can take: the listed values plus `include`s.
 fn matrix_values(matrix: Option<&Value>, key: &str) -> Option<Vec<V>> {
     let m = matrix?.as_mapping()?;
@@ -252,14 +280,14 @@ fn matrix_values(matrix: Option<&Value>, key: &str) -> Option<Vec<V>> {
                 for inc in x.as_sequence()? {
                     for (k2, x2) in inc.as_mapping()?.iter() {
                         if k2.as_str().is_some_and(|n| n.eq_ignore_ascii_case(key)) {
-                            out.push(to_v(x2));
+                            out.extend(entry_values(x2));
                         }
                     }
                 }
             }
             Some("exclude") => {}
             Some(n) if n.eq_ignore_ascii_case(key) => match x {
-                Value::Sequence(s) => out.extend(s.iter().map(to_v)),
+                Value::Sequence(s) => out.extend(s.iter().flat_map(entry_values)),
                 // a `${{ fromJSON(..) }}` matrix: not enumerable
                 _ => return None,
             },
@@ -349,7 +377,7 @@ pub fn fork_guard_file(name: &str, src: &str, rep: &mut Report) {
     // the parsed document counts (comments are not part of the parse).
     let prt = mentions(&doc, "pull_request_target");
     let mut found = Vec::new();
-    collect(&doc, &mut found);
+    collect(&doc, None, false, &mut found);
     let cst = cst_sites(src);
     if cst.len() != found.len() {
         // Flow mappings, anchored mappings holding a runs-on, anything that
@@ -361,8 +389,8 @@ pub fn fork_guard_file(name: &str, src: &str, rep: &mut Report) {
         ));
         return;
     }
-    for ((on, matrix), line) in found.into_iter().zip(cst) {
-        if !selects_self_hosted(on, matrix) {
+    for ((on, matrix, in_matrix), line) in found.into_iter().zip(cst) {
+        if in_matrix || !selects_self_hosted(on, matrix) {
             continue;
         }
         let verdict = if prt {

@@ -1,0 +1,15 @@
+reference/.github/workflows/ci.yml is a verbatim copy of
+
+  repository: pulseengine/zwinger (public)
+  path:       .github/workflows/ci.yml
+  commit:     6d1631249ff9466daedcfba6878a030ddd166dd5 (last commit touching the file;
+              zwinger main was f42bbba50571e0238fee3d12dbea68906fcda12b)
+  git blob:   aa040d6f90e259feaf0e0cd9eb9bc2692bf5cabe
+  sha256:     13307249b4a8e7ca7ae4c917455cb431b27e9a6887eb4d0d1a678bfb964b51c9
+  fetched:    2026-12-04 with
+              gh api repos/pulseengine/zwinger/contents/.github/workflows/ci.yml
+
+Job `linux` (line 57) takes runs-on from `${{ fromJSON(matrix.runs-on) }}`; its matrix
+include entry `self-hosted x64` carries the fork guard in its own `${{ }}` value
+(kapsel#151). tests/fork_guard_fromjson.rs pins the sha256 above and derives every other
+case from this file by one stated edit at test time.

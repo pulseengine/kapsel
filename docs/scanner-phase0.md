@@ -135,6 +135,37 @@ not count as the guard, and such a job is reported `FAIL`; move the condition in
 `runs-on`, as the `help:` line after the summary shows. A repository with no
 self-hosted job exits 1 with "this check compared nothing".
 
+The guard may also sit in a matrix entry that `runs-on` reads (kapsel#151), as in
+pulseengine/zwinger's `ci.yml`:
+
+```yaml
+strategy:
+  matrix:
+    include:
+      - name: self-hosted x64
+        runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '["self-hosted","linux","x64","rust-cpu"]' || '"ubuntu-24.04"' }}
+      - name: hosted aarch64
+        runs-on: '"ubuntu-24.04-arm"'
+runs-on: ${{ fromJSON(matrix.runs-on) }}
+```
+
+Every value the key can take, in the matrix list and in every `include` entry, is
+enumerated. A value that is one whole `${{ }}` expression is evaluated for a fork pull
+request (the `matrix` context is not available there), and `runs-on` is then evaluated
+once per resulting value; it passes only when every one resolves to a hosted label. A
+`runs-on` key inside `strategy.matrix` is a matrix value, not a site of its own: it is
+judged through the job's `runs-on`. These stay `FAIL`, with the `help:` line, because
+they cannot be evaluated completely or can pick a self-hosted runner for a fork:
+
+- an entry with no guard, or a condition that is not the fork guard (for example
+  `github.repository_owner == ...`);
+- an entry whose fork branch is a job output or any other value not known before the
+  run (`needs.*.outputs.*`, `inputs.*`, `vars.*`), passed to `fromJSON` or not;
+- an entry with text around a `${{ }}` expression, or a list holding one;
+- an `include` entry that adds an unguarded self-hosted runner;
+- a matrix, matrix key or `include:` that is itself an expression (`${{ fromJSON(...) }}`),
+  even of a literal: it is not enumerated.
+
 Install and run (needs rustc 1.100 or later; earlier compilers refuse the workspace's
 `rust-version`):
 

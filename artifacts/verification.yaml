@@ -577,3 +577,19 @@ artifacts:
     links:
       - type: verifies
         target: REQ-KS-066
+  - id: VER-KS-039
+    type: verification
+    title: "Rule fork-guard accepts the guard in a matrix entry read by fromJSON(matrix.<key>)"
+    status: implemented
+    release: v0.4.0
+    description: "kapsel#151. testdata/kapsel/scan/fork-guard-fromjson holds a verbatim copy of pulseengine/zwinger's .github/workflows/ci.yml (commit 6d16312, sha256 pinned in the test and in SOURCE.txt): job linux has runs-on ${{ fromJSON(matrix.runs-on) }} and an include entry whose runs-on value carries the fork guard. It passes (exit 0, ok at lines 57, 190, 245, 322; the pre-#151 rule failed it at 53 and 57). Each other case is the reference with one stated edit, applied by the test: the control (the non-fork branch is a job output, never reached by a fork PR) passes; the planted failures each FAIL at the job's runs-on line with the help line: the guard removed from the entry (the issue's case), an owner condition in place of the guard, the guard inverted, a job output as the fork branch, an entry that is a job output, an entry with text around ${{ }} (accepted by the pre-#151 rule), an added include entry with an unguarded self-hosted list (line 59), and include: as a fromJSON expression of a literal (not enumerated, line 50). A runs-on key inside strategy.matrix is a matrix value, not a site. The CLI passes on the reference."
+    fields:
+      method: automated-test
+      steps: "cmd: cargo test --locked -p kapsel-scan --no-fail-fast --test fork_guard_fromjson; kapsel-scan --rule fork-guard --root testdata/kapsel/scan/fork-guard-fromjson/reference; ci: to be cited from rust.yml after merge"
+      test-location: crates/kapsel-scan/tests/fork_guard_fromjson.rs; testdata/kapsel/scan/fork-guard-fromjson
+      test-name: reference_is_the_zwinger_file_verbatim, reference_passes, unreachable_output_in_the_non_fork_branch_passes, guard_removed_fails, owner_condition_is_not_a_guard, inverted_guard_fails, output_in_the_fork_branch_fails, output_entry_fails, text_around_an_expression_in_an_entry_fails, include_adding_self_hosted_fails, include_as_an_expression_fails, cli_passes_on_the_reference
+    links:
+      - type: verifies
+        target: REQ-KS-064
+      - type: verifies
+        target: DD-KS-014

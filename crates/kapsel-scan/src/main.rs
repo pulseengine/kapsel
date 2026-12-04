@@ -2,6 +2,8 @@
 //!
 //! Exit codes: 0 all selected rules pass, 1 a rule failed (for `run-blocks`
 //! only a parser crash fails: refusals are advisory), 2 usage error.
+//! `fork-guard` fails when it finds no self-hosted job; `pull-request-target`
+//! passes when it finds no `pull_request_target` workflow.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -13,9 +15,22 @@ fn usage() -> ExitCode {
     eprintln!(
         "usage: kapsel-scan [--root DIR]... [--repos-in DIR] [--rule NAME]... [--json] [--verbose]\n\
          rules: {} (default: {})\n\
-         --repos-in DIR  scan every subdirectory of DIR as a repository (run-blocks)",
+         --repos-in DIR  scan every subdirectory of DIR as a repository (run-blocks)\n\
+         \n\
+         fork-guard           a runs-on that can select a self-hosted runner must resolve to a\n\
+         \x20                    hosted label for a fork pull request\n\
+         pull-request-target  a workflow whose on: includes pull_request_target fails unless\n\
+         \x20                    {} names it ([[pull-request-target.allow]] with\n\
+         \x20                    workflow = \"<file>.yml\" and a one-line justification) and\n\
+         \x20                    every job has (1) a job-level if: that restricts github.actor,\n\
+         \x20                    (2) no actions/checkout ref:/repository: naming the PR head,\n\
+         \x20                    (3) no ${{{{ }}}} in run: blocks, (4) no secrets.* but GITHUB_TOKEN.\n\
+         \x20                    An allow entry that matches no such workflow fails; finding\n\
+         \x20                    no such workflow passes.\n\
+         run-blocks           kapsel check over every run: block (advisory)",
         RULES.join(", "),
-        DEFAULT_RULES.join(", ")
+        DEFAULT_RULES.join(", "),
+        kapsel_scan::prt::CONFIG
     );
     ExitCode::from(2)
 }

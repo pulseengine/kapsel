@@ -520,6 +520,33 @@ artifacts:
       - type: derives-from
         target: REQ-KS-012
 
+  - id: REQ-KS-066
+    type: requirement
+    title: "The workflow scanner fails a pull_request_target workflow unless it is allowed and guarded"
+    status: implemented
+    release: v0.4.0
+    description: >
+      Requested by smithy (kapsel#159), which pins the release that has the rule and runs it. A
+      fork's pull_request run gets no secrets and waits for approval; a pull_request_target run
+      gets neither restriction, so each one must be a written decision. Rule
+      `pull-request-target` reads `on:` from the parsed YAML (scalar, list item, map key; a
+      comment or other string does not count) and fails such a workflow unless
+      .github/kapsel-scan.toml has an allow entry naming the file with a one-line justification.
+      An allowed workflow passes only if every job the trigger can reach has (1) a job-level
+      `if:` that restricts the actor, (2) no actions/checkout ref: or repository: naming the
+      pull request head, (3) no ${{ }} in run: blocks, (4) no secrets.* other than
+      GITHUB_TOKEN. Each failing property is reported by file, job and line in fork-guard's
+      location format. An allow entry that matches no such workflow fails. Exit codes are
+      fork-guard's, except that finding no pull_request_target workflow passes.
+    fields:
+      priority: must
+      category: functional
+      verification-criteria: "Fails if a workflow triggering on pull_request_target in any of the three on: forms passes without an allow entry, a mention only in a comment or string fails, a copy of the synth reference with any one guard property broken passes or is reported at the wrong line or property, the unbroken reference fails, a stale allow entry passes, or a repository with no pull_request_target workflow fails."
+      upstream-ref: "kapsel#159"
+    links:
+      - type: derives-from
+        target: REQ-KS-015
+
   # --- v0.5.0: native tools ---
 
   - id: REQ-KS-030

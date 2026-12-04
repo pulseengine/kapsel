@@ -33,7 +33,8 @@ cargo build --release -p kapsel-cli
 | Shell: parser, check stage, compiler, sigil sealing, wasmtime host | works for a POSIX subset: pipes, redirects, `&&`/`||`, quoting, variables, globs, heredocs, `$(...)`, `for`/`while`/`until`, `if`/`elif`/`else`, `{ }`, `case`, POSIX parameter operators (`${x:-y}`, `${x%.*}`, `${#x}`, ...; `${#x}` counts characters where dash counts bytes), `$(( ))` 64-bit arithmetic (a shift count outside 0..63 and INT64_MIN / -1 stop with status 2 where dash prints a number; orders that differ from sh are refused) |
 | Built-ins | 38, including `edit`, `json`, `yaml`, `toml`, `field` and `lines`, which replace common python, perl or awk one-liners |
 | Native tools (`cargo`, `git`, …) | refused today; planned |
-| Grants handed over by zwinger, running on kiln | planned for v0.4.0 |
+| Grants handed over by zwinger | implemented, unreleased (v0.4.0): under zwinger the grants are `ZWINGER_GRANTS` only, and a missing or invalid plan exits 78 ([grants](docs/grants.md)) |
+| Running on kiln | planned for v0.4.0 |
 | Workflow scanner | classifies every `run:` block of a repository offline; [Phase 0 report](docs/scanner-phase0.md) |
 | JSON-config component `file_ops_component.wasm` | works; built from Rust from v0.3.0 and compared with the released TinyGo v0.2.2 component on every pull request, apart from listed, counted differences |
 | Windows | not tested |

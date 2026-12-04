@@ -8,6 +8,7 @@
 //! `Session::run_component` in this crate.
 
 mod editor;
+mod zwinger;
 
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
@@ -32,6 +33,10 @@ global flags:
   --ro DIR     grant read access to DIR
   --key FILE   signing key (default: a key under $KAPSEL_HOME/keys, created on first use)
   -h, --help   this text
+
+under zwinger (ZWINGER_PROFILE or ZWINGER_GRANTS set), the grants are the read and
+write paths of ZWINGER_GRANTS only: the current directory is not granted, and --rw
+and --ro are refused (`kapsel explain run:grants`).
 ";
 
 #[derive(PartialEq, Clone, Copy)]
@@ -536,7 +541,9 @@ fn interactive(session: &mut Session, ctx: &Ctx, grants: Vec<PathBuf>) -> i32 {
     // A line editor only on a terminal; every other input keeps the plain reader below.
     let mut ed = editor::Editor::new();
     if let Some(e) = ed.as_mut() {
-        e.set_grants(grants);
+        // The host's resolved grants decide which names completion shows,
+        // as they decide which names a listing shows.
+        e.set_grants(grants, kapsel_host::Grants::new(&session.grants).ok());
     }
     // Paths the session's lines write, for a not-found error's "did you mean".
     let mut written: Vec<String> = Vec::new();
@@ -643,8 +650,20 @@ fn real_main() -> i32 {
         key_file: o.key.clone(),
     };
 
+    if o.sub == Sub::Explain {
+        return explain_rule(o.file.as_deref().unwrap_or(""));
+    }
+    // Under zwinger every other mode (run, the prompt, `check`, `compile`)
+    // takes its grants from ZWINGER_GRANTS and from nowhere else; a plan
+    // that cannot be read stops kapsel before anything is read, compiled or
+    // run (REQ-KS-023).
+    let zw = match strict_grants(&o) {
+        Ok(z) => z,
+        Err(c) => return c,
+    };
+
     match o.sub {
-        Sub::Explain => return explain_rule(o.file.as_deref().unwrap_or("")),
+        Sub::Explain => unreachable!("handled above"),
         Sub::Check => {
             let source = match read_source(&o) {
                 Ok(s) => s,
@@ -691,7 +710,18 @@ fn real_main() -> i32 {
             return exit::GRANTS;
         }
     };
-    if !o.grants_from_plan {
+    if let Some(z) = &zw {
+        // Identity grants (PATH::PATH): each read entry read-only, each
+        // write entry read-write, as exact paths (a file or a directory).
+        // `noexec` is not mapped: kapsel executes no file, so it has
+        // nothing to stop. The current directory is not granted. The
+        // source makes a refusal's help name the profile, not --rw/--ro.
+        grants.source = kapsel_host::GrantSource::Zwinger;
+        grants.paths_read.extend(z.read.iter().cloned());
+        grants.paths_write.extend(z.write.iter().cloned());
+        grants.deny_read.extend(z.deny_read.iter().cloned());
+        grants.deny_write.extend(z.deny_write.iter().cloned());
+    } else if !o.grants_from_plan {
         grants.read_write.push(cwd.clone());
     }
     // The signing key and the module cache are the trust root of every
@@ -780,6 +810,41 @@ fn real_main() -> i32 {
         Ok(mut session) => interactive(&mut session, &ctx, readable),
         Err(c) => c,
     }
+}
+
+/// The grants of ZWINGER_GRANTS when kapsel runs under zwinger (strict
+/// mode, [`zwinger::strict`]), None in standalone mode. Under zwinger a
+/// grant flag is a usage error (exit 64) and a plan that is missing or
+/// cannot be read is a grants error (exit 78).
+fn strict_grants(o: &Opts) -> Result<Option<zwinger::ZwGrants>, i32> {
+    if !zwinger::strict() {
+        return Ok(None);
+    }
+    let mut flags = Vec::new();
+    if !o.rw.is_empty() {
+        flags.push("--rw");
+    }
+    if !o.ro.is_empty() {
+        flags.push("--ro");
+    }
+    if o.grants_from_plan {
+        flags.push("--grants-from-plan");
+    }
+    if !o.drop_grants.is_empty() {
+        flags.push("--drop-grant");
+    }
+    if !flags.is_empty() {
+        return Err(usage_error(&format!(
+            "{} refused: kapsel runs under zwinger (ZWINGER_PROFILE or ZWINGER_GRANTS is set) \
+             and takes its grants from ZWINGER_GRANTS only",
+            flags.join(", ")
+        )));
+    }
+    zwinger::from_env().map(Some).map_err(|e| {
+        eprintln!("kapsel: ZWINGER_GRANTS: {}", esc(e));
+        eprintln!("kapsel: nothing was run; see `kapsel explain run:grants`");
+        exit::GRANTS
+    })
 }
 
 /// `--grants-from-plan`: the plan's read and write paths, made absolute

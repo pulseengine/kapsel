@@ -39,7 +39,9 @@ impl Ctx<'_> {
     pub fn record(&mut self, class: ErrorClass, operand: Option<&str>, message: String) {
         // No grant lifts a refusal of kapsel's key or cache: its help says so
         // instead of suggesting `--rw` / `--ro`.
+        // Under zwinger, the profile decides the grants: no flag suggested.
         let help = grants::reserved_help(&message)
+            .or_else(|| grants::zwinger_help(self.sh.grants.source, class, operand))
             .unwrap_or_else(|| help_for(class, &self.name, operand, self.supported.as_deref()));
         self.record_with_help(class, operand, message, help);
     }

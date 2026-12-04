@@ -24,7 +24,15 @@
                 "parts": [
                   {
                     "kind": "literal",
-                    "text": "a b"
+                    "text": "a"
+                  },
+                  {
+                    "kind": "single_quoted",
+                    "text": " "
+                  },
+                  {
+                    "kind": "literal",
+                    "text": "b"
                   }
                 ],
                 "span": {
@@ -35,7 +43,7 @@
               {
                 "parts": [
                   {
-                    "kind": "literal",
+                    "kind": "single_quoted",
                     "text": "*"
                   }
                 ],
@@ -47,8 +55,12 @@
               {
                 "parts": [
                   {
+                    "kind": "single_quoted",
+                    "text": "$"
+                  },
+                  {
                     "kind": "literal",
-                    "text": "$HOME"
+                    "text": "HOME"
                   }
                 ],
                 "span": {
@@ -59,7 +71,7 @@
               {
                 "parts": [
                   {
-                    "kind": "literal",
+                    "kind": "single_quoted",
                     "text": "\\"
                   }
                 ],

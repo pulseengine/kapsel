@@ -137,6 +137,62 @@ fn unquoted_globs_match_sorted_hidden_files_excluded() {
     );
 }
 
+/// #161: a bracket expression split by quotes, an escape (quoted text in
+/// the plan) or a variable is still a bracket glob; its quoted members are
+/// literal. Planted cases expanded as literal text before the fix; the
+/// controls expanded the same before.
+#[test]
+fn bracket_members_that_are_quoted_escaped_or_expanded() {
+    let mut t = T::new();
+    for f in ["-", "b", "*", "x"] {
+        t.write(f, "");
+    }
+    t.s.t_set_var("r", &[Lit("a-c", true)]);
+    t.s.t_set_var("p", &[Lit("*", true)]);
+    t.s.t_set_var("e", &[Lit("[\\*]", true)]);
+    let x = |t: &mut T, parts: Vec<TPart>| t.s.t_expand(&[parts]);
+    // Planted.
+    assert_eq!(
+        x(
+            &mut t,
+            vec![Lit("[a", false), Lit("-", true), Lit("c]", false)]
+        ),
+        vec!["-"]
+    );
+    assert_eq!(
+        x(
+            &mut t,
+            vec![Lit("[", false), Lit("*", true), Lit("]", false)]
+        ),
+        vec!["*"]
+    );
+    assert_eq!(
+        x(
+            &mut t,
+            vec![Lit("[", false), Var("r", false), Lit("]", false)]
+        ),
+        vec!["b"]
+    );
+    assert_eq!(x(&mut t, vec![Var("p", false)]), vec!["*", "-", "b", "x"]);
+    // A backslash in an unquoted value escapes the next character.
+    assert_eq!(x(&mut t, vec![Var("e", false)]), vec!["*"]);
+    // Controls: quoted text, a lone `[`, no match.
+    assert_eq!(
+        x(&mut t, vec![Lit("[", true), Lit("b]", false)]),
+        vec!["[b]"]
+    );
+    assert_eq!(x(&mut t, vec![Lit("[b]", true)]), vec!["[b]"]);
+    assert_eq!(x(&mut t, vec![Var("p", true)]), vec!["*"]);
+    assert_eq!(x(&mut t, vec![Lit("[", false)]), vec!["["]);
+    assert_eq!(
+        x(
+            &mut t,
+            vec![Lit("[a", false), Lit("-", true), Lit("c]z", false)]
+        ),
+        vec!["[a-c]z"]
+    );
+}
+
 #[test]
 fn redirects_write_append_read() {
     let mut t = T::new();

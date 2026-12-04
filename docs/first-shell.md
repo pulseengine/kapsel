@@ -65,7 +65,8 @@ in the PR. A workstream that needs a breaking change stops and reports it instea
 - **A dynamic command name** (`$CMD args`) is refused.
 - **Grants:** the session may read and write the current directory and nothing else unless
   `--rw DIR` / `--ro DIR` add more. A path outside every grant fails the built-in with exit 1 and a
-  message; it never touches the file. `ZWINGER_GRANTS` (REQ-KS-023) replaces the flags in v0.4.
+  message; it never touches the file. Under zwinger, `ZWINGER_GRANTS` (REQ-KS-023) replaces the
+  current directory and the flags: see [grants.md](grants.md).
   For testing REQ-KS-013 only, `--grants-from-plan` grants exactly the plan's read and write
   paths and not the current directory (refused when the plan's grants are dynamic), and
   `--drop-grant PATH` leaves one of them out. Both refuse to start (exit 64) unless

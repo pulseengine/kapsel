@@ -41,8 +41,9 @@ pub struct GrantSet {
     pub read_write: Vec<PathBuf>,
     pub read_only: Vec<PathBuf>,
     /// Exact absolute paths (and everything under them) that may be read,
-    /// whether or not they exist yet: a plan's read grants, for
-    /// `kapsel --grants-from-plan` (testing REQ-KS-013).
+    /// whether or not they exist yet: the `read` entries of ZWINGER_GRANTS
+    /// (REQ-KS-023), or a plan's read grants for `kapsel --grants-from-plan`
+    /// (testing REQ-KS-013).
     pub paths_read: Vec<PathBuf>,
     /// Exact absolute paths (and everything under them) that may be written.
     pub paths_write: Vec<PathBuf>,
@@ -51,6 +52,13 @@ pub struct GrantSet {
     /// key directory, an explicit `--key` file and the module cache here.
     /// A grant that is one of them or lies inside one is refused.
     pub deny: Vec<PathBuf>,
+    /// Absolute paths no built-in may read (nor write): `deny_read` of
+    /// ZWINGER_GRANTS. A read grant inside one of them is a stated
+    /// exception, as in zwinger. A usability pre-check on the resolved
+    /// physical path; the kernel sandbox zwinger sets up enforces.
+    pub deny_read: Vec<PathBuf>,
+    /// Absolute paths no built-in may write: `deny_write` of ZWINGER_GRANTS.
+    pub deny_write: Vec<PathBuf>,
 }
 
 #[derive(Debug)]

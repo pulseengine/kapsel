@@ -1474,6 +1474,7 @@ dependencies = [
  "reedline",
  "rustix",
  "salsa",
+ "serde",
  "serde_json",
  "tempfile",
 ]

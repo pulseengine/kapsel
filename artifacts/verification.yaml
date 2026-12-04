@@ -562,3 +562,18 @@ artifacts:
     links:
       - type: verifies
         target: REQ-KS-027
+
+  - id: VER-KS-036
+    type: verification
+    title: Under zwinger the grants are ZWINGER_GRANTS only, and an unreadable plan exits 78
+    status: implemented
+    release: v0.4.0
+    description: "Strict mode is on when ZWINGER_PROFILE or ZWINGER_GRANTS is set. Each read entry of the zwinger.grants.v1 plan becomes a read-only identity grant, each write entry a read-write one; the current directory is not granted unless listed (planted: cat local.txt in an ungranted cwd fails with status 1; control: the same standalone, and with cwd listed, prints it). A granted directory is read and an ungranted one is refused (control and planted in one test); a read entry is not written. --rw, --ro, --grants-from-plan and --drop-grant exit 64 under either variable, in run and check; standalone they work as in v0.3. ZWINGER_GRANTS unset under ZWINGER_PROFILE, empty, not JSON, not an object, missing or unknown schema, missing exec, an unknown key, a repeated key, a relative path, a path with .., a non-string entry and a non-empty exec each exit 78 with kapsel: ZWINGER_GRANTS: and the reason, for -c, check, compile and the prompt, and nothing is run or written; explain still works; the valid plan runs (control). deny_read and deny_write paths inside a write grant are refused by the host (read, write, rm -r of the path and of an ancestor, cd into a deny_read directory), listings and grep -r leave deny_read entries out, a read entry inside a deny_read directory is readable, and the neighbours inside the same grant are read and written (control). A grant inside kapsel's key or cache directory exits 78 under zwinger too, and a write grant containing them still cannot list the key directory. Fails on the code before this change, which ignored ZWINGER_GRANTS and granted the current directory."
+    fields:
+      method: automated-test
+      steps: "cmd: cargo test --locked -p kapsel-cli --no-fail-fast --test zwinger_grants --bin kapsel; cargo test --locked -p kapsel-host --no-fail-fast"
+      test-location: crates/kapsel-cli/tests/zwinger_grants.rs; crates/kapsel-cli/src/zwinger.rs
+      test-name: reads_a_granted_directory_and_not_an_ungranted_one, the_current_directory_is_not_granted_under_zwinger, standalone_grants_are_unchanged, grant_flags_are_refused_under_zwinger, a_plan_kapsel_cannot_read_exits_78, deny_read_and_deny_write_are_refused, a_grant_inside_the_key_or_cache_directory_is_refused_under_zwinger, the_prompt_takes_the_grants_from_zwinger, parses_the_documented_example, refuses_every_malformed_plan
+    links:
+      - type: verifies
+        target: REQ-KS-023

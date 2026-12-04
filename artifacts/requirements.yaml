@@ -394,7 +394,7 @@ artifacts:
   - id: REQ-KS-023
     type: requirement
     title: "The host takes its grants from ZWINGER_GRANTS and fails closed"
-    status: approved
+    status: implemented
     release: v0.4.0
     description: >
       The native host binary embeds the runtime and reads ZWINGER_GRANTS (schema

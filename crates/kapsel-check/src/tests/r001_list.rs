@@ -1,10 +1,11 @@
-//! KS-R001's published list (`crate::r001::FORMS`, owner decision
-//! 2026-11-28): every example is refused, every near miss gets a plan, every
-//! right-hand side the reviews found is on the list, `docs/first-shell.md`
-//! carries the same table, and the analysis is linear in nesting depth.
+//! KS-R001's regression suite (`crate::r001::FORMS`, the v0.3.0 list; the
+//! decision is ordeal's over the status model since REQ-KS-029): every
+//! example is refused, every near miss gets a plan, every right-hand side the
+//! reviews found is on the list, `docs/first-shell.md` carries the same
+//! tables, and the check is linear in nesting depth.
 
 use super::*;
-use crate::r001::{DOC_BEGIN, DOC_END, FORMS, markdown_table};
+use crate::r001::{DOC_BEGIN, DOC_END, FORMS, MODEL_BEGIN, MODEL_END, markdown_table, model_table};
 
 fn r001_refused(rhs: &str) -> bool {
     has(
@@ -189,18 +190,27 @@ fn review4_bypasses_are_refused_and_its_false_refusals_are_not() {
         assert!(r001_refused(rhs), "{rhs:?}");
         assert!(r001_refused(&format!("{rhs}\n")), "{rhs:?}");
     }
-    // `echo` / `printf` that fail only when writing fails still count as 0
-    // before a bare `exit`.
+    // REQ-KS-029: `echo` / `printf` return 1 when writing fails (the status
+    // model's M18 / M20), and a bare `exit` after them passes it on, so none
+    // of these is 0 in every outcome (v0.3.0 refused the first four;
+    // kapsel-cli's `tests/r001_search.rs` shows them exiting 1 on a broken
+    // pipe). Ones that write no byte, or onto `/dev/null`, cannot fail (M28,
+    // M29) and stay refused.
     for rhs in [
-        "for i in a; do echo hi; exit; done",
         "for i in a; do echo -n; exit; done",
-        "for i in a; do printf x; exit; done",
-        "for i in a; do printf -- '%-5.2s|%b|%c|%%\\c' x 'y\\n' z; exit; done",
         "for i in a; do printf '%s'; exit; done",
+        "for i in a; do printf ''; exit; done",
+        "for i in a; do echo hi > /dev/null; exit; done",
+        "for i in a; do printf '%s\\n' x >> /dev/null; exit; done",
     ] {
         assert!(r001_refused(rhs), "{rhs:?}");
     }
     for rhs in [
+        "for i in a; do echo hi; exit; done",
+        "for i in a; do echo hi > /dev/null >&2; exit; done",
+        "for i in a; do printf %d x > /dev/null; exit; done",
+        "for i in a; do printf x; exit; done",
+        "for i in a; do printf -- '%-5.2s|%b|%c|%%\\c' x 'y\\n' z; exit; done",
         "for i in a; do printf '%*s' x y; exit; done",
         "for i in a; do printf '%.*s' x y; exit; done",
         "for i in a; do printf '%i' 1; exit; done",
@@ -247,16 +257,22 @@ const ON_THE_LIST_AS: &[(&str, &str)] = &[
 fn docs_carry_the_generated_table() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/first-shell.md");
     let doc = std::fs::read_to_string(&path).unwrap();
-    let (head, rest) = doc.split_once(DOC_BEGIN).expect("begin marker");
-    let (_, tail) = rest.split_once(DOC_END).expect("end marker");
-    let want = format!("{head}{DOC_BEGIN}\n{}{DOC_END}{tail}", markdown_table());
+    let mut want = doc.clone();
+    for (begin, end, table) in [
+        (DOC_BEGIN, DOC_END, markdown_table()),
+        (MODEL_BEGIN, MODEL_END, model_table()),
+    ] {
+        let (head, rest) = want.split_once(begin).expect("begin marker");
+        let (_, tail) = rest.split_once(end).expect("end marker");
+        want = format!("{head}{begin}\n{table}{end}{tail}");
+    }
     if std::env::var_os("KAPSEL_BLESS").is_some() {
         std::fs::write(&path, &want).unwrap();
         return;
     }
     assert!(
         doc == want,
-        "docs/first-shell.md's KS-R001 table differs from r001::FORMS; regenerate with \
+        "docs/first-shell.md's KS-R001 tables differ from r001::FORMS / model::MODEL; regenerate with \
          KAPSEL_BLESS=1 cargo test -p kapsel-check docs_carry"
     );
 }

@@ -499,7 +499,7 @@ artifacts:
   - id: REQ-KS-029
     type: requirement
     title: "ordeal decides whether a right-hand side of || can ever fail, over a per-built-in status model"
-    status: approved
+    status: implemented
     release: v0.4.0
     description: >
       Three independent reviews of v0.3.0 each found new `||` right-hand sides that always exit 0

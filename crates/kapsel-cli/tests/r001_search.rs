@@ -1,9 +1,10 @@
 //! KS-R001 against the real binary (BL-1, second review of v0.3.0; B3,
 //! third review).
 //!
-//! KS-R001 refuses `|| true`, `|| :` and the published list of forms that
-//! are 0 by construction (`kapsel_check::r001::FORMS`). This file is the
-//! oracle for that list:
+//! KS-R001 refuses `|| true`, `|| :` and every right-hand side the status
+//! model makes 0 in every outcome (REQ-KS-029, decided by ordeal); the v0.3.0
+//! list of forms (`kapsel_check::r001::FORMS`) is its regression suite. This
+//! file is the oracle for that list:
 //!
 //! - every example of the list, and every bypass the reviews found, is
 //!   refused through the binary;
@@ -154,6 +155,9 @@ enum Tag {
     /// An unquoted `$V` among the operands of `test` / `[`: the number of
     /// words is the run's (KS-R013 warns); it fails for some value of `V`.
     UnquotedInTest,
+    /// A trim (`${V%x}`, `${V#x}`): it exits 2 when the value is long enough
+    /// to pass the host's `TRIM_BUDGET` (REQ-KS-029, model entry M27).
+    Trim,
 }
 
 /// The environment in which a tagged construct fails.
@@ -167,6 +171,8 @@ enum Witness {
     OutTxtIsADirectory,
     /// `V`, `W` and `X` take each of these values (one run each).
     Values(&'static [&'static str]),
+    /// `V`, `W` and `X` are 6,000 characters long.
+    LongValue,
 }
 
 const ALLOWLIST: &[(Tag, Witness)] = &[
@@ -179,6 +185,7 @@ const ALLOWLIST: &[(Tag, Witness)] = &[
             "", "x", "y", "1", "256", "-n x", "x -o", "( x", "x )", "! x", "-e", "=",
         ]),
     ),
+    (Tag::Trim, Witness::LongValue),
 ];
 
 fn witness(t: Tag) -> Witness {
@@ -309,6 +316,7 @@ fn run_in(script: &str, env: &Env, ws: &[Witness], root: &Path, n: usize) -> Opt
     let mut script = script.to_string();
     let mut values: &[&str] = &[];
     let mut broken = false;
+    let mut long = false;
     for w in ws {
         match w {
             Witness::BrokenPipe => broken = true,
@@ -320,6 +328,7 @@ fn run_in(script: &str, env: &Env, ws: &[Witness], root: &Path, n: usize) -> Opt
             }
             Witness::OutTxtIsADirectory => std::fs::create_dir_all(cwd.join("out.txt")).unwrap(),
             Witness::Values(v) => values = v,
+            Witness::LongValue => long = true,
         }
     }
     let runs: Vec<Option<&str>> = if values.is_empty() {
@@ -342,6 +351,10 @@ fn run_in(script: &str, env: &Env, ws: &[Witness], root: &Path, n: usize) -> Opt
         }
         if let Some(v) = v {
             cmd.env("V", v).env("W", v).env("X", v);
+        }
+        if long {
+            let v = "a".repeat(6000);
+            cmd.env("V", &v).env("W", &v).env("X", &v);
         }
         if broken {
             let (reader, writer) = std::io::pipe().unwrap();
@@ -396,9 +409,13 @@ fn every_allowlist_entry_fails_in_its_witness_environment() {
                 "export -p",
                 "export -p -p",
                 "pwd",
+                // REQ-KS-029: refused by v0.3.0, near misses since.
+                "for i in a; do echo hi; exit; done",
+                "for i in a; do printf '%s\\n' x; exit; done",
             ],
         ),
         (Tag::CwdGone, &["pwd", "cd ."]),
+        (Tag::Trim, &["true \"${V%x}\"", "X=${V#x}"]),
         (
             Tag::FileRedirect,
             &[
@@ -682,11 +699,22 @@ fn tags_of_example(s: &str) -> Vec<Tag> {
     }
     let first = s.split_whitespace().next().unwrap_or("");
     let listing = matches!(s, "export" | "export -p" | "export -p -p");
-    if matches!(first, "echo" | "printf" | "date" | "pwd" | "seq") || listing {
+    // `echo` / `printf` anywhere (REQ-KS-029: `for i in a; do echo hi;
+    // exit; done` is a near miss: the bare `exit` passes a write error on).
+    let writes_inside = s
+        .split(|c: char| c.is_whitespace() || c == ';')
+        .any(|w| w == "echo" || w == "printf");
+    if matches!(first, "echo" | "printf" | "date" | "pwd" | "seq") || listing || writes_inside {
         t.push(Tag::Writes);
     }
     if s.split(' ').any(|w| w == "$V" || w == "$X") && (first == "[" || first == "test") {
         t.push(Tag::UnquotedInTest);
+    }
+    if ["${V%", "${V#", "${X%", "${X#"]
+        .iter()
+        .any(|p| s.contains(p))
+    {
+        t.push(Tag::Trim);
     }
     t
 }
@@ -1088,7 +1116,7 @@ fn generated_rhs_with_a_plan_can_fail_somewhere() {
     );
     assert_eq!(
         ALLOWLIST.len(),
-        4,
+        5,
         "the allowlist is counted; extend it on purpose, with a witness"
     );
     assert!(deepest >= 4, "the grammar nests loops four deep");

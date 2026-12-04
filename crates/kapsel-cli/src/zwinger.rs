@@ -103,19 +103,12 @@ pub fn parse(text: &str) -> Result<ZwGrants, String> {
     let paths = |key: &str, v: Vec<String>| -> Result<Vec<PathBuf>, String> {
         v.into_iter()
             .map(|p| {
-                // zwinger writes resolved paths: absolute, with no `.` or
-                // `..` component. Anything else did not come from zwinger.
-                let normal = std::path::Path::new(&p).components().all(|c| {
-                    matches!(
-                        c,
-                        std::path::Component::RootDir | std::path::Component::Normal(_)
-                    )
-                });
-                if p.starts_with('/') && normal && !p.contains('\0') {
+                if normal_absolute(&p) {
                     Ok(PathBuf::from(p))
                 } else {
                     Err(format!(
-                        "`{key}` entry {} is not an absolute path without `.` or `..`",
+                        "`{key}` entry {} is not an absolute path without `.`, `..`, `//` \
+                         or a trailing `/`",
                         serde_json::Value::String(p)
                     ))
                 }
@@ -129,6 +122,49 @@ pub fn parse(text: &str) -> Result<ZwGrants, String> {
         deny_write: paths("deny_write", raw.deny_write)?,
         noexec: paths("noexec", raw.noexec)?,
     })
+}
+
+/// True when `p` is spelled as zwinger writes a resolved path: `/` itself,
+/// or `/` followed by names separated by single slashes, with no `.` or
+/// `..` name, no empty name (`//`), no trailing `/` and no NUL. Judged on
+/// the raw string: `Path::components` would drop `.` and `//`.
+fn normal_absolute(p: &str) -> bool {
+    if p == "/" {
+        return true;
+    }
+    let Some(rest) = p.strip_prefix('/') else {
+        return false;
+    };
+    !p.contains('\0')
+        && rest
+            .split('/')
+            .all(|n| !n.is_empty() && n != "." && n != "..")
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::normal_absolute;
+
+    #[test]
+    fn only_normal_absolute_spellings_are_accepted() {
+        for p in [
+            "/",
+            "/usr",
+            "/home/me/repo",
+            "/a/.b",
+            "/a/b..c",
+            "/a/...",
+            "/a b/c",
+        ] {
+            assert!(normal_absolute(p), "{p}");
+        }
+        for p in [
+            "", "usr", "./usr", "/a/./b", "/a/b/.", "/.", "/a/../b", "/a/b/..", "/..", "/a//b",
+            "//a", "//", "/a/b/", "/a\0b",
+        ] {
+            assert!(!normal_absolute(p), "{p:?}");
+        }
+    }
 }
 
 #[cfg(test)]

@@ -41,8 +41,9 @@ nothing when, in strict mode, `ZWINGER_GRANTS` is:
 - missing one of `read`, `write`, `deny_read`, `deny_write`, `noexec`, `exec`, or holding
   another key, or one key twice (serde's derived deserializer refuses a repeated field, so the
   two copies cannot disagree silently);
-- holding an entry that is not a string, or not an absolute path, or one with a `..` or `.`
-  component (zwinger writes resolved paths, so such an entry did not come from it);
+- holding an entry that is not a string, or not an absolute path, or one with a `.` or `..`
+  component, an empty component (`//`) or a trailing `/` (other than `/` itself), judged on
+  the string as written: zwinger writes resolved paths, so such an entry did not come from it;
 - holding a non-empty `exec`: kapsel runs no native tools before v0.5 (REQ-KS-030), so it cannot
   honour an exec allowlist.
 
@@ -68,15 +69,19 @@ inside kapsel's key or cache directory, as standalone.
   path that does not exist yet is refused under every spelling APFS treats as one name; and
   by the device and inode of each deny path that exists, compared with the object itself and
   with each directory held on the way to it. Removing, moving or replacing a deny path, or a
-  directory or symlink on the way to one (by path or identity), is refused.
+  directory or symlink on the way to one (by path or identity), is refused. Identity matching
+  covers the deny entries themselves and the directories on the way to them, so another name
+  (a hard link) for a deny entry that is a file is refused; it does not cover the files inside
+  a denied directory, for which the kernel sandbox is the enforcement.
 - `noexec` is accepted and not mapped to anything: kapsel executes no file (every command is a
   built-in run by the host), so there is nothing for it to stop. When native tools arrive
   (v0.5), `exec` and `noexec` decide what may run.
 
 ## The modes
 
-- `-c`, a script file and the prompt take the same grants. The prompt's completion offers names
-  only inside them.
+- `-c`, a script file and the prompt take the same grants. The prompt's completion offers a
+  name only when the host would list it: inside the grants, and not a denied path or inside
+  one (by path or identity), as listings judge their entries.
 - `check` and `compile` run nothing and touch no file of the user's through the host, but they
   validate `ZWINGER_GRANTS` too and refuse the grant flags: one rule for every mode, so a broken
   plan is found by the first command, whichever it is, and nothing is compiled or written
@@ -84,7 +89,9 @@ inside kapsel's key or cache directory, as standalone.
 - `explain` reads no grants and works whatever the environment.
 - The script FILE (run, `check`, `compile`) and `compile -o OUT.wasm` are opened by kapsel itself
   under the name given, not by a built-in, so the grants above do not judge them; the kernel
-  sandbox does.
+  sandbox does. `kapsel check FILE` (and a refused run) prints source lines in its
+  diagnostics, so a script file's contents are shown whenever the kernel allows kapsel to read
+  the file, whatever ZWINGER_GRANTS says about it.
 
 ## What kapsel does not defend against
 

@@ -1228,6 +1228,39 @@ impl Grants {
         self.in_grants(p, false) && !self.under_deny(p) && !self.read_denied(p)
     }
 
+    /// True when the existing path `p` may be shown to the user by name
+    /// (the prompt's file name completion): it resolves inside a grant that
+    /// allows reading, and neither it nor a directory on its way is denied,
+    /// by path or by identity, as listings judge their entries. Outside the
+    /// run, so it may resolve `p` with the process's own lookups.
+    pub fn visible(&self, p: &Path) -> bool {
+        let Ok(c) = p.canonicalize() else {
+            return false;
+        };
+        if !self.readable_path(&c) {
+            return false;
+        }
+        let deny = self.deny_ids();
+        let zw = if self.zw_read_paths.is_empty() {
+            Vec::new()
+        } else {
+            self.zw_read_ids()
+        };
+        let exception = self.read_exception(&c);
+        let own = [own_id(p), own_id(&c)];
+        if own
+            .iter()
+            .flatten()
+            .any(|id| deny.contains(id) || zw.contains(id))
+        {
+            return false;
+        }
+        !c.ancestors()
+            .skip(1)
+            .filter_map(own_id)
+            .any(|id| deny.contains(&id) || (zw.contains(&id) && !exception))
+    }
+
     /// Resolves an operand without following a final symlink and checks it
     /// for reading (the link itself: `ls -l`, globbing).
     pub fn check_read_nofollow(&self, cwd: &Path, arg: &str) -> Result<Target, GrantErr> {

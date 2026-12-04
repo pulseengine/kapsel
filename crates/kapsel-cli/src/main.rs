@@ -541,7 +541,9 @@ fn interactive(session: &mut Session, ctx: &Ctx, grants: Vec<PathBuf>) -> i32 {
     // A line editor only on a terminal; every other input keeps the plain reader below.
     let mut ed = editor::Editor::new();
     if let Some(e) = ed.as_mut() {
-        e.set_grants(grants);
+        // The host's resolved grants decide which names completion shows,
+        // as they decide which names a listing shows.
+        e.set_grants(grants, kapsel_host::Grants::new(&session.grants).ok());
     }
     // Paths the session's lines write, for a not-found error's "did you mean".
     let mut written: Vec<String> = Vec::new();

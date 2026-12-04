@@ -21,6 +21,9 @@ mod runerr;
 mod shell;
 
 pub use builtins::xflags_for;
+/// The resolved grants, for the CLI's file name completion
+/// ([`Grants::visible`]): names are offered as listings show them.
+pub use grants::Grants;
 pub use runerr::{ErrorClass, RunError, help_for, regex_position};
 pub use shell::SharedBuf;
 use shell::{ROp, Shell, Sink, WPart, WRedirect, WWord};

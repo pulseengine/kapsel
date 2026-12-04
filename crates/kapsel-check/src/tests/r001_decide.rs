@@ -197,6 +197,80 @@ fn arithmetic_that_can_fault_exits_2() {
     }
 }
 
+/// No source text enters the query: a right-hand side holding a newline
+/// and SMT-LIB gives the same assertions as one of the same length holding
+/// neither, and stays sat (on the first draft of this change the newline
+/// ended the query's comment and `(assert false)` made it a refusal).
+#[test]
+fn source_text_never_enters_the_query() {
+    let smt = "{ echo '\n(assert false)\n(check-sat)\n'; cat a; }";
+    let plain = "{ echo '\nxxxxxxxxxxxxxx\nxxxxxxxxxxx\n'; cat a; }";
+    assert_eq!(smt.len(), plain.len());
+    let (a, src) = decide_rhs(smt);
+    let (b, _) = decide_rhs(plain);
+    let read = |t: &str| match ordeal::smtlib::assertions_at_check_sat(t) {
+        Ok((Some(x), _)) => format!("{x:?}"),
+        other => panic!("ordeal does not read it: {other:?}"),
+    };
+    assert_eq!(read(&a.query), read(&b.query));
+    assert_eq!(a.query, b.query);
+    assert!(!a.query.contains("echo") && !a.query.contains("(assert false)"));
+    assert!(
+        matches!(a.verdict, Verdict::CanFail { .. }),
+        "{:?}",
+        a.verdict
+    );
+    assert!(!rules(&src).contains(&"KS-R001".to_string()));
+}
+
+/// KS-R001 fails closed: when ordeal gives no verdict, on the first query
+/// or on "some outcome exists", the right-hand side is refused as
+/// undecided, with its own message; a proven "no outcome" stays kept.
+#[test]
+fn no_verdict_from_the_solver_is_a_refusal() {
+    for (plant, rhs) in [
+        // Kept when decided (it can fail).
+        (Plant::SolverError, "cat a"),
+        // Refused as always 0 when decided; here the second query errs.
+        (Plant::SolverErrorOnOutcome, "exit 0"),
+    ] {
+        PLANT.set(plant);
+        let (d, src) = decide_rhs(rhs);
+        let out = run(&src);
+        PLANT.set(Plant::None);
+        assert!(
+            matches!(d.verdict, Verdict::Undecided(_)),
+            "{rhs:?}: {:?}",
+            d.verdict
+        );
+        assert!(matches!(out, CheckOutcome::Refused(_)), "{rhs:?}");
+        let f = findings(&out)
+            .into_iter()
+            .find(|f| f.rule == "KS-R001")
+            .unwrap_or_else(|| panic!("{rhs:?}: no KS-R001"))
+            .clone();
+        assert!(
+            f.message.starts_with(&format!(
+                "kapsel could not decide whether `|| {rhs}` can fail"
+            )),
+            "{}",
+            f.message
+        );
+        assert!(!f.message.contains("cannot fail"), "{}", f.message);
+    }
+    // Controls: decided, `cat a` is kept and `exit 0` refused as always 0.
+    assert!(!rules("cat missing.txt || cat a\n").contains(&"KS-R001".to_string()));
+    let out = run("cat missing.txt || exit 0\n");
+    assert!(
+        findings(&out)
+            .iter()
+            .any(|f| f.message.contains("cannot fail"))
+    );
+    // A proven "no outcome" is not an error: kept.
+    let (d, _) = decide_rhs("until false; do true; done");
+    assert!(matches!(d.verdict, Verdict::NoOutcome));
+}
+
 /// The regression suite's verdicts under a plant: (case, expected refused,
 /// actually refused) for each case that comes out the wrong way.
 fn suite_mismatches(plant: Plant) -> Vec<(String, bool)> {

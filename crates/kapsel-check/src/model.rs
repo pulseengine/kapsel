@@ -519,6 +519,10 @@ pub(crate) enum Plant {
     TestAlwaysTrue,
     /// `!` composed as if it were absent.
     NegationIgnored,
+    /// Every solver call gives no verdict.
+    SolverError,
+    /// The "some outcome exists" query gives no verdict.
+    SolverErrorOnOutcome,
 }
 
 #[cfg(test)]

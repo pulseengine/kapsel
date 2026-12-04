@@ -35,6 +35,8 @@ use crate::status;
 pub struct Judged {
     pub why: String,
     pub notes: Vec<String>,
+    /// The solver gave no verdict: refused as undecided, not as "cannot fail".
+    pub undecided: bool,
 }
 
 /// The structural clause: a pipeline with `true` or `:` as a stage. Not a
@@ -73,12 +75,28 @@ pub fn judge(p: &ast::Pipeline, src: &str) -> Option<Judged> {
                  claim: the pipeline's status is its last stage's)"
                     .to_string(),
             ],
+            undecided: false,
         });
     }
     let d = decide::decide(p, src);
-    let Verdict::AlwaysZero { .. } = &d.verdict else {
-        return None;
-    };
+    match &d.verdict {
+        Verdict::AlwaysZero { .. } => {}
+        // Fail closed: no verdict from the solver is not "can fail".
+        Verdict::Undecided(reason) => {
+            return Some(Judged {
+                why: format!("ordeal gave no verdict ({reason})"),
+                notes: vec![format!(
+                    "refused because undecided: KS-R001 fails closed (REQ-KS-029); the QF_BV query \
+                     (sha256:{}, {} leaves) had no sat or unsat answer",
+                    crate::sha256_hex(&d.query),
+                    d.leaves.len()
+                )],
+                undecided: true,
+            });
+        }
+        // Proven: no outcome (a loop that never ends), or one that fails.
+        Verdict::NoOutcome | Verdict::CanFail { .. } => return None,
+    }
     let mut seen = Vec::new();
     for l in &d.leaves {
         let item = format!("`{}` {} ({})", l.text, l.outcomes, l.entries.join("+"));
@@ -104,6 +122,7 @@ pub fn judge(p: &ast::Pipeline, src: &str) -> Option<Judged> {
             crate::sha256_hex(&d.query),
             d.leaves.len()
         )],
+        undecided: false,
     })
 }
 

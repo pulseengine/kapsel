@@ -12,7 +12,7 @@
     "notes": [
       "`|| true` hides the exit status the next step or the caller needs to know the work failed (REQ-KS-012)",
       "refused alike: any right-hand side of `||` whose status KS-R001's per-built-in status model (`kapsel explain KS-R001`) makes 0 in every outcome, decided by ordeal; the `test`, `exit`, `seq` and `sleep` entries use the code the run uses; nothing beyond the model is claimed",
-      "decided by ordeal over KS-R001's status model (`kapsel explain KS-R001`): the QF_BV query \"some outcome is not 0\" (sha256:526c2fbf94c4e443d9e85421bad0315ada7bd7532023af211f1aa26eb3cd7c2b, 1 leaves) is unsat with an ordeal-cert/v5 certificate; `kapsel_check::decide::decide` re-derives both"
+      "decided by ordeal over KS-R001's status model (`kapsel explain KS-R001`): the QF_BV query \"some outcome is not 0\" (sha256:176ab2769f2d08ef925d388cb6d44a3930f750e28e619c7d58d30ffb9671f3aa, 1 leaves) is unsat with an ordeal-cert/v5 certificate; `kapsel_check::decide::decide` re-derives both"
     ]
   },
   {
@@ -28,7 +28,7 @@
     "notes": [
       "`|| true` hides the exit status the next step or the caller needs to know the work failed (REQ-KS-012)",
       "refused alike: any right-hand side of `||` whose status KS-R001's per-built-in status model (`kapsel explain KS-R001`) makes 0 in every outcome, decided by ordeal; the `test`, `exit`, `seq` and `sleep` entries use the code the run uses; nothing beyond the model is claimed",
-      "decided by ordeal over KS-R001's status model (`kapsel explain KS-R001`): the QF_BV query \"some outcome is not 0\" (sha256:cfb8daf143715232ddc6ba8faf05446ed0aee1b2bf1b83a20d2addfcd24f6ee8, 1 leaves) is unsat with an ordeal-cert/v5 certificate; `kapsel_check::decide::decide` re-derives both"
+      "decided by ordeal over KS-R001's status model (`kapsel explain KS-R001`): the QF_BV query \"some outcome is not 0\" (sha256:41c2946cd574cf44142485a374a02c74c019164e24b044259d29281e84d2b1f9, 1 leaves) is unsat with an ordeal-cert/v5 certificate; `kapsel_check::decide::decide` re-derives both"
     ]
   },
   {
@@ -60,7 +60,7 @@
     "notes": [
       "`|| true` hides the exit status the next step or the caller needs to know the work failed (REQ-KS-012)",
       "refused alike: any right-hand side of `||` whose status KS-R001's per-built-in status model (`kapsel explain KS-R001`) makes 0 in every outcome, decided by ordeal; the `test`, `exit`, `seq` and `sleep` entries use the code the run uses; nothing beyond the model is claimed",
-      "decided by ordeal over KS-R001's status model (`kapsel explain KS-R001`): the QF_BV query \"some outcome is not 0\" (sha256:39565a37afddb1f20e862a1c85818766a3ca4ea9cc874a0ed14020b19d29ad4f, 1 leaves) is unsat with an ordeal-cert/v5 certificate; `kapsel_check::decide::decide` re-derives both"
+      "decided by ordeal over KS-R001's status model (`kapsel explain KS-R001`): the QF_BV query \"some outcome is not 0\" (sha256:455e4f610bc2f92b63b5d88eecdd9578a48358a45c989635aa947cbdb8188fd7, 1 leaves) is unsat with an ordeal-cert/v5 certificate; `kapsel_check::decide::decide` re-derives both"
     ]
   },
   {
@@ -76,7 +76,7 @@
     "notes": [
       "`|| true` hides the exit status the next step or the caller needs to know the work failed (REQ-KS-012)",
       "refused alike: any right-hand side of `||` whose status KS-R001's per-built-in status model (`kapsel explain KS-R001`) makes 0 in every outcome, decided by ordeal; the `test`, `exit`, `seq` and `sleep` entries use the code the run uses; nothing beyond the model is claimed",
-      "decided by ordeal over KS-R001's status model (`kapsel explain KS-R001`): the QF_BV query \"some outcome is not 0\" (sha256:d7b15a06219517fa9ff436b5adcd0a94770adc841da72e408749bdfb84e85334, 1 leaves) is unsat with an ordeal-cert/v5 certificate; `kapsel_check::decide::decide` re-derives both"
+      "decided by ordeal over KS-R001's status model (`kapsel explain KS-R001`): the QF_BV query \"some outcome is not 0\" (sha256:9d65f0fe48c4f29e145e35fc8d7236022f830cae5855bc6e382c425992215e3f, 1 leaves) is unsat with an ordeal-cert/v5 certificate; `kapsel_check::decide::decide` re-derives both"
     ]
   },
   {
@@ -92,7 +92,7 @@
     "notes": [
       "`|| true` hides the exit status the next step or the caller needs to know the work failed (REQ-KS-012)",
       "refused alike: any right-hand side of `||` whose status KS-R001's per-built-in status model (`kapsel explain KS-R001`) makes 0 in every outcome, decided by ordeal; the `test`, `exit`, `seq` and `sleep` entries use the code the run uses; nothing beyond the model is claimed",
-      "decided by ordeal over KS-R001's status model (`kapsel explain KS-R001`): the QF_BV query \"some outcome is not 0\" (sha256:e4990d467900c66933e75684fbcca54229af66db08acc0fbee2ffeac8eb23136, 1 leaves) is unsat with an ordeal-cert/v5 certificate; `kapsel_check::decide::decide` re-derives both"
+      "decided by ordeal over KS-R001's status model (`kapsel explain KS-R001`): the QF_BV query \"some outcome is not 0\" (sha256:bc6bd19a420c069e81a3084b6e2a3d64231f459e7082cc79e929dae1dfee0362, 1 leaves) is unsat with an ordeal-cert/v5 certificate; `kapsel_check::decide::decide` re-derives both"
     ]
   },
   {
@@ -108,7 +108,7 @@
     "notes": [
       "`|| true` hides the exit status the next step or the caller needs to know the work failed (REQ-KS-012)",
       "refused alike: any right-hand side of `||` whose status KS-R001's per-built-in status model (`kapsel explain KS-R001`) makes 0 in every outcome, decided by ordeal; the `test`, `exit`, `seq` and `sleep` entries use the code the run uses; nothing beyond the model is claimed",
-      "decided by ordeal over KS-R001's status model (`kapsel explain KS-R001`): the QF_BV query \"some outcome is not 0\" (sha256:f6be91cbcd947e9925c0935ea7a6ce4cb00d52c285e6b1f269f455278aed7550, 1 leaves) is unsat with an ordeal-cert/v5 certificate; `kapsel_check::decide::decide` re-derives both"
+      "decided by ordeal over KS-R001's status model (`kapsel explain KS-R001`): the QF_BV query \"some outcome is not 0\" (sha256:7026005a21e7a08ead0a526fe49caf1088f31a2741b05bd78589e25684204929, 1 leaves) is unsat with an ordeal-cert/v5 certificate; `kapsel_check::decide::decide` re-derives both"
     ]
   },
   {
@@ -124,7 +124,7 @@
     "notes": [
       "`|| true` hides the exit status the next step or the caller needs to know the work failed (REQ-KS-012)",
       "refused alike: any right-hand side of `||` whose status KS-R001's per-built-in status model (`kapsel explain KS-R001`) makes 0 in every outcome, decided by ordeal; the `test`, `exit`, `seq` and `sleep` entries use the code the run uses; nothing beyond the model is claimed",
-      "decided by ordeal over KS-R001's status model (`kapsel explain KS-R001`): the QF_BV query \"some outcome is not 0\" (sha256:861d8cb40f9f7ff7bae87c220bb1da71b5b6889f8a5d8075d4e8b4a7b63a88c1, 1 leaves) is unsat with an ordeal-cert/v5 certificate; `kapsel_check::decide::decide` re-derives both"
+      "decided by ordeal over KS-R001's status model (`kapsel explain KS-R001`): the QF_BV query \"some outcome is not 0\" (sha256:24cf4381619c4c80d1a680b22339524a2d7abe80395ec73b7ee4dcb3335e66f5, 1 leaves) is unsat with an ordeal-cert/v5 certificate; `kapsel_check::decide::decide` re-derives both"
     ]
   }
 ]

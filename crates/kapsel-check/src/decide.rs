@@ -76,7 +76,8 @@ pub enum Verdict {
     },
     /// No outcome at all: the right-hand side never ends.
     NoOutcome,
-    /// ordeal gave no verdict (treated as "can fail": no claim).
+    /// ordeal gave no verdict (an error, unknown, or a limit). KS-R001 fails
+    /// closed on it: the right-hand side is refused as undecided.
     Undecided(String),
 }
 
@@ -467,8 +468,12 @@ fn contains_loop(items: &[ast::AndOrList]) -> bool {
     })
 }
 
-/// The query text: declarations, the composition, and the goal.
+/// The query text: declarations, the composition, and the goal. No source
+/// text goes into it: `about` is built by the caller from fixed words and
+/// numbers only (the right-hand side's byte span), so nothing in the script
+/// can end the comment and be read as SMT-LIB.
 fn script(enc: &Enc<'_>, goal: &[String], about: &str) -> String {
+    debug_assert!(!about.contains(['\n', '\r']));
     let mut out = String::new();
     out.push_str(&format!("; kapsel KS-R001 (REQ-KS-029): {about}\n"));
     out.push_str("(set-logic QF_BV)\n");
@@ -491,6 +496,10 @@ enum Solved {
 
 fn solve(text: &str, claim: &str) -> Solved {
     use ordeal::query::TermCheckResult;
+    #[cfg(test)]
+    if crate::model::planted() == crate::model::Plant::SolverError {
+        return Solved::Other("planted solver error".into());
+    }
     match ordeal::smtlib::solve_str_with_term(text) {
         Ok((Some(TermCheckResult::Unsat(cert)), _)) => {
             match ordeal::EchoCertificate::new(ordeal::EchoSubject::Unsat(cert)) {
@@ -510,13 +519,19 @@ fn solve(text: &str, claim: &str) -> Solved {
     }
 }
 
-/// Whether some outcome exists (the same composition, no goal).
-fn some_outcome(text: &str) -> bool {
+/// Whether some outcome exists (the same composition, no goal): Ok(true)
+/// on sat, Ok(false) on unsat (proven: no outcome), Err on anything else.
+fn some_outcome(text: &str) -> Result<bool, String> {
     use ordeal::query::TermCheckResult;
-    matches!(
-        ordeal::smtlib::solve_str_with_term(text),
-        Ok((Some(TermCheckResult::Sat(_)), _))
-    )
+    #[cfg(test)]
+    if crate::model::planted() == crate::model::Plant::SolverErrorOnOutcome {
+        return Err("planted solver error".into());
+    }
+    match ordeal::smtlib::solve_str_with_term(text) {
+        Ok((Some(TermCheckResult::Sat(_)), _)) => Ok(true),
+        Ok((Some(TermCheckResult::Unsat(_)), _)) => Ok(false),
+        other => Err(format!("{other:?}")),
+    }
 }
 
 /// Decides the right-hand side `p` of `||` in `src`.
@@ -532,28 +547,35 @@ pub fn decide(p: &ast::Pipeline, src: &str) -> Decision {
     enc.decls
         .push("(declare-fun st0 () (_ BitVec 8))".to_string());
     let out = enc.pipeline(p, "st0", &[]);
-    let rhs = enc.text(p.span);
+    // The site by byte span only: source text never enters the query or the
+    // certificate's claim.
+    let site = format!(
+        "the right-hand side at bytes {}..{}",
+        p.span.start, p.span.end
+    );
     let failed = not(&eq("st0", Z8));
     let claim = format!(
-        "after a status other than 0, `{rhs}` ends with status 0 in every outcome of the \
+        "after a status other than 0, {site} ends with status 0 in every outcome of the \
          kapsel status model"
     );
     let query = script(
         &enc,
         &[failed.clone(), not(&eq(&out.s, Z8))],
-        &format!("can `{rhs}` end with a status other than 0?"),
+        &format!("can {site} end with a status other than 0?"),
     );
     let verdict = match solve(&query, &claim) {
         Solved::Unsat(certificate) => {
-            let any = script(&enc, &[failed], &format!("does `{rhs}` end at all?"));
-            if some_outcome(&any) {
-                let sha256 = crate::sha256_hex(&certificate);
-                Verdict::AlwaysZero {
-                    certificate,
-                    sha256,
+            let any = script(&enc, &[failed], &format!("does {site} end at all?"));
+            match some_outcome(&any) {
+                Ok(true) => {
+                    let sha256 = crate::sha256_hex(&certificate);
+                    Verdict::AlwaysZero {
+                        certificate,
+                        sha256,
+                    }
                 }
-            } else {
-                Verdict::NoOutcome
+                Ok(false) => Verdict::NoOutcome,
+                Err(e) => Verdict::Undecided(e),
             }
         }
         Solved::Sat(m) => {

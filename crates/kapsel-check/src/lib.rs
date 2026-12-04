@@ -451,7 +451,12 @@ impl Cx<'_> {
     /// `|| true | cat`, `|| ! false`, `|| exit 0`, `|| test 1`, a loop whose
     /// body ends in `:`) turns a failure into success. See `r001::judge`.
     fn check_or_true(&mut self, rhs: &ast::Pipeline, prev_end: u32) {
-        let Some(r001::Judged { why, notes }) = r001::judge(rhs, self.source) else {
+        let Some(r001::Judged {
+            why,
+            notes,
+            undecided,
+        }) = r001::judge(rhs, self.source)
+        else {
             return;
         };
         let rhs_text = excerpt(self.source, rhs.span).trim().to_string();
@@ -471,6 +476,10 @@ impl Cx<'_> {
             .rfind("||")
             .map_or(rhs.span.start, |i| prev_end + i as u32);
         let message = match &idiom {
+            _ if undecided => format!(
+                "kapsel could not decide whether `|| {rhs_text}` can fail: {why}; rewrite it so \
+                 a failure stays visible (stop with `|| exit 1`, or split it into simpler steps)"
+            ),
             Some(name) => format!(
                 "`|| {name}` turns any failure of the command before it into success and \
                  destroys the error signal; let the command fail, or stop with `|| exit 1`"

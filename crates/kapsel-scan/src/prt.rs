@@ -14,6 +14,9 @@
 //!
 //! An allow entry that matches no `pull_request_target` workflow fails, so
 //! stale entries do not pile up. Finding no such workflow is a pass.
+//!
+//! Not covered: `${{ }}` in `shell:`, container or docker `args:`/`options:` and
+//! github-script `script:` (docs/scanner-phase0.md).
 
 use std::path::Path;
 
@@ -350,7 +353,19 @@ fn bad_secrets(body: &str) -> Vec<String> {
     let b = body.as_bytes();
     let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'-' || c == b'.';
     let mut out = Vec::new();
-    let lower = body.to_ascii_lowercase();
+    // Search outside string literals: `'secrets'` is text, not the context.
+    // Literal bytes become spaces, so offsets stay those of `body`.
+    let mut lower = body.to_ascii_lowercase().into_bytes();
+    let mut in_str = false;
+    for c in lower.iter_mut() {
+        if *c == b'\'' {
+            // `''` inside a literal toggles twice and stays inside.
+            in_str = !in_str;
+        } else if in_str {
+            *c = b' ';
+        }
+    }
+    let lower = String::from_utf8_lossy(&lower).into_owned();
     let mut from = 0;
     while let Some(p) = lower[from..].find("secrets") {
         let i = from + p;
@@ -451,6 +466,40 @@ impl Ctx<'_, '_> {
         });
     }
 
+    /// Guard 2, fail closed: an `INPUT_REF` or `INPUT_REPOSITORY` env key (any
+    /// case) may override checkout's input, so it fails whatever its value.
+    fn input_env(&mut self, job: &str, env: Option<&Value>, path: &[Seg]) {
+        match env {
+            None => {}
+            Some(Value::Mapping(m)) => {
+                for (k, _) in m.iter() {
+                    let Some(key) = k.as_str() else { continue };
+                    let up = key.to_ascii_uppercase();
+                    if up == "INPUT_REF" || up == "INPUT_REPOSITORY" {
+                        let mut p = path.to_vec();
+                        p.push(Seg::K(key));
+                        let line = self.lines.at(&p);
+                        self.fail(
+                            line,
+                            job,
+                            &format!(
+                                "guard 2 (checkout): env `{key}` may override the checkout input"
+                            ),
+                        );
+                    }
+                }
+            }
+            Some(_) => {
+                let line = self.lines.at(path);
+                self.fail(
+                    line,
+                    job,
+                    "guard 2 (checkout): `env:` is not a mapping; INPUT_REF cannot be ruled out",
+                );
+            }
+        }
+    }
+
     /// Property 4 over every string value under `v`.
     fn secrets(&mut self, job: &str, v: &Value, path: &mut Vec<String>) {
         match v {
@@ -518,7 +567,8 @@ fn to_segs<'p>(job: &'p str, p: &'p [String]) -> Vec<Seg<'p>> {
 const WORKFLOW_SCOPE: &str = "(workflow)";
 
 /// Check one job of an allowed workflow; findings go to `cx`.
-fn check_job(cx: &mut Ctx, name: &str, job: &Value) {
+/// `wf_env` is the workflow-level `env:`, which every job inherits.
+fn check_job(cx: &mut Ctx, name: &str, job: &Value, wf_env: Option<&Value>) {
     let lines = cx.lines;
     let job_line = lines.at(&[Seg::K("jobs"), Seg::K(name)]);
     if job.as_mapping().is_none() {
@@ -573,6 +623,7 @@ fn check_job(cx: &mut Ctx, name: &str, job: &Value) {
             &[][..]
         }
     };
+    let mut checkouts = 0usize;
     for (i, step) in steps.iter().enumerate() {
         let base = [Seg::K("jobs"), Seg::K(name), Seg::K("steps"), Seg::I(i)];
         if step.as_mapping().is_none() {
@@ -585,20 +636,42 @@ fn check_job(cx: &mut Ctx, name: &str, job: &Value) {
         }
         // 2. checkout of the base only
         if is_checkout(step) {
-            for input in ["ref", "repository"] {
-                let Some(v) = step.get("with").and_then(|w| w.get(input)) else {
-                    continue;
-                };
-                if let Some(why) = not_base(v) {
+            // The runner exports inputs as INPUT_<NAME uppercased>, so `REF:`
+            // reaches checkout as `ref`: compare names case-insensitively.
+            match step.get("with") {
+                None => {}
+                Some(Value::Mapping(w)) => {
+                    for (k, v) in w.iter() {
+                        let Some(key) = k.as_str() else { continue };
+                        let lk = key.to_ascii_lowercase();
+                        if lk != "ref" && lk != "repository" {
+                            continue;
+                        }
+                        if let Some(why) = not_base(v) {
+                            let mut p = base.to_vec();
+                            p.extend([Seg::K("with"), Seg::K(key)]);
+                            cx.fail(
+                                lines.at(&p),
+                                name,
+                                &format!("guard 2 (checkout): `{key}:` {why}"),
+                            );
+                        }
+                    }
+                }
+                Some(_) => {
                     let mut p = base.to_vec();
-                    p.extend([Seg::K("with"), Seg::K(input)]);
+                    p.push(Seg::K("with"));
                     cx.fail(
                         lines.at(&p),
                         name,
-                        &format!("guard 2 (checkout): `{input}:` {why}"),
+                        "guard 2 (checkout): `with:` is not a mapping and cannot be checked",
                     );
                 }
             }
+            let mut p: Vec<Seg> = base.to_vec();
+            p.push(Seg::K("env"));
+            cx.input_env(name, step.get("env"), &p);
+            checkouts += 1;
         }
         // 3. no `${{ }}` in run:
         if let Some(run) = step.get("run") {
@@ -616,6 +689,14 @@ fn check_job(cx: &mut Ctx, name: &str, job: &Value) {
                 );
             }
         }
+    }
+    if checkouts > 0 {
+        cx.input_env(
+            name,
+            job.get("env"),
+            &[Seg::K("jobs"), Seg::K(name), Seg::K("env")],
+        );
+        cx.input_env(name, wf_env, &[Seg::K("env")]);
     }
     // 4. secrets
     cx.secrets(name, job, &mut Vec::new());
@@ -669,7 +750,7 @@ pub fn prt_file(name: &str, src: &str, allowed: bool, rep: &mut Report) -> bool 
         Some(jobs) => {
             for (k, job) in jobs.iter() {
                 let k = k.as_str().unwrap_or("?").to_string();
-                check_job(&mut cx, &k, job);
+                check_job(&mut cx, &k, job, doc.get("env"));
             }
         }
         None => cx.fail(
@@ -771,6 +852,25 @@ mod tests {
         assert_eq!(bad_secrets(" secrets['X'] "), ["secrets['X']"]);
         assert!(bad_secrets(" github.event.secrets_count ").is_empty());
         assert!(bad_secrets(" inputs.mysecrets ").is_empty());
+        // Review 1 #4: text inside a string literal is not the context
+        // (planted: the literal; control: the context beside a literal).
+        assert!(bad_secrets(" contains(github.event.pull_request.title, 'secrets') ").is_empty());
+        assert!(bad_secrets(" 'it''s secrets.X' == 'a' ").is_empty());
+        assert_eq!(
+            bad_secrets(" contains(secrets.X, 'secrets') "),
+            ["secrets.X"]
+        );
+    }
+
+    #[test]
+    fn the_object_filter_is_a_path_segment_only() {
+        // Review 1 #5: planted `.*` in a property path parses; controls: a
+        // `*` anywhere else is still refused.
+        assert!(parse("contains(github.event.pull_request.labels.*.name, 'automerge')").is_ok());
+        assert!(parse("github.event.pull_request.labels.*").is_ok());
+        for bad in ["a * b", "github.*x", "github.x*", "github.**", "*.name"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

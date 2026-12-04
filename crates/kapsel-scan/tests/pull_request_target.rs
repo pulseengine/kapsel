@@ -406,3 +406,153 @@ fn cli_runs_the_rule_with_the_same_exit_codes() {
     // Not a default rule: a pinned caller opts in.
     assert!(!kapsel_scan::DEFAULT_RULES.contains(&"pull-request-target"));
 }
+
+const GUARDED: &str = "on: pull_request_target\njobs:\n  a:\n    if: github.actor == 'x'\n";
+
+/// Review 1 #1: checkout inputs are matched case-insensitively, as the
+/// runner exports them as INPUT_<NAME uppercased>.
+#[test]
+fn checkout_input_names_are_case_insensitive() {
+    for input in ["REF", "Repository", "rEf"] {
+        let src = format!(
+            "{GUARDED}    steps:\n      - uses: actions/checkout@v4\n        with:\n          {input}: ${{{{ github.event.pull_request.head.sha }}}}\n"
+        );
+        let r = reasons(&one(&src, true).0);
+        assert_eq!(r.len(), 1, "{input}: {r:?}");
+        assert!(
+            r[0].1.contains(&format!("guard 2 (checkout): `{input}:`")),
+            "{r:?}"
+        );
+        assert_eq!(r[0].0, 8, "{r:?}");
+        // Control: the same key naming the base passes.
+        let ok = src.replace("pull_request.head.sha", "pull_request.base.sha");
+        assert!(one(&ok, true).0.passed(), "{input}");
+    }
+}
+
+/// Review 1 #2: an INPUT_REF / INPUT_REPOSITORY env key at workflow, job or
+/// checkout-step level fails guard 2 in a job that runs checkout.
+#[test]
+fn input_env_keys_fail_closed_in_a_job_with_checkout() {
+    let checkout = "    steps:\n      - uses: actions/checkout@v4\n";
+    let cases = [
+        (
+            format!(
+                "on: pull_request_target\nenv:\n  INPUT_REF: main\njobs:\n  a:\n    if: github.actor == 'x'\n{checkout}"
+            ),
+            3,
+        ),
+        (
+            format!("{GUARDED}    env:\n      input_repository: x/y\n{checkout}"),
+            6,
+        ),
+        (
+            format!("{GUARDED}{checkout}        env:\n          Input_Ref: main\n"),
+            8,
+        ),
+    ];
+    for (src, line) in &cases {
+        let r = reasons(&one(src, true).0);
+        assert_eq!(r.len(), 1, "{src}\n{r:?}");
+        assert!(
+            r[0].1.contains("guard 2 (checkout): env `") && r[0].0 == *line,
+            "{r:?}"
+        );
+        // Control: the same env in a job without checkout passes.
+        let no_checkout = src.replace("uses: actions/checkout@v4", "run: echo");
+        assert!(one(&no_checkout, true).0.passed(), "{no_checkout}");
+    }
+    // Control: other env keys beside checkout pass.
+    let src = format!("{GUARDED}    env:\n      INPUT_REFS: x\n{checkout}");
+    assert!(one(&src, true).0.passed());
+}
+
+/// Review 1 #4: `secrets` inside a string literal is text.
+#[test]
+fn secrets_in_a_string_literal_is_not_the_context() {
+    let src = "on: pull_request_target\njobs:\n  a:\n    if: github.actor == 'x' && !contains(github.event.pull_request.title, 'secrets')\n    steps: []\n";
+    assert!(one(src, true).0.passed(), "{:?}", one(src, true).0.sites);
+    let bad = src.replace("'secrets')", "secrets.X)");
+    let r = reasons(&one(&bad, true).0);
+    assert!(r.len() == 1 && r[0].1.contains("secrets.X"), "{r:?}");
+}
+
+/// Review 1 #5: `labels.*.name` in a job if: is read, not refused.
+#[test]
+fn a_label_filter_in_the_job_if_is_read() {
+    let src = "on: pull_request_target\njobs:\n  a:\n    if: github.actor == 'x' && contains(github.event.pull_request.labels.*.name, 'automerge')\n    steps: []\n";
+    assert!(one(src, true).0.passed(), "{:?}", one(src, true).0.sites);
+    // Control: the filter alone does not restrict the actor.
+    let r = reasons(&one(&src.replace("github.actor == 'x' && ", ""), true).0);
+    assert!(
+        r.len() == 1 && r[0].1.contains("does not restrict the actor"),
+        "{r:?}"
+    );
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let t = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &t);
+        } else {
+            std::fs::copy(e.path(), t).unwrap();
+        }
+    }
+}
+
+/// Review 1 #3: every rule runs over every root. The old code scanned only
+/// the first root, so a failing second repository passed.
+#[test]
+fn every_root_is_scanned_and_the_worst_exit_wins() {
+    let bin = env!("CARGO_BIN_EXE_kapsel-scan");
+    let fg = fixtures().join("../fork-guard");
+    let tmp = std::env::temp_dir().join(format!("kapsel-scan-roots-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    // (rule, first repository (passes), second repository, exit code)
+    let cases = [
+        (
+            "pull-request-target",
+            fixtures().join("reference"),
+            fixtures().join("broken-secrets"),
+            1,
+        ),
+        (
+            "pull-request-target",
+            fixtures().join("reference"),
+            fixtures().join("comment-only"),
+            0,
+        ),
+        ("fork-guard", fg.join("guarded"), fg.join("fork-form"), 1),
+        ("fork-guard", fg.join("guarded"), fg.join("guarded"), 0),
+    ];
+    for (n, (rule, a, b, code)) in cases.iter().enumerate() {
+        let dir = tmp.join(format!("case{n}"));
+        copy_dir(a, &dir.join("a"));
+        copy_dir(b, &dir.join("b"));
+        let o = Command::new(bin)
+            .args(["--rule", rule, "--repos-in"])
+            .arg(&dir)
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert_eq!(o.status.code(), Some(*code), "{rule} {b:?}: {out}");
+        assert!(out.lines().any(|l| l.starts_with("b: ")), "{out}");
+        assert!(
+            out.ends_with(&format!("TOTAL: 2 repositories, {code} failed\n")),
+            "{out}"
+        );
+        // A repeated --root behaves the same.
+        let o = Command::new(bin)
+            .args(["--rule", rule, "--root"])
+            .arg(dir.join("a"))
+            .arg("--root")
+            .arg(dir.join("b"))
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(*code), "{rule} --root");
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}

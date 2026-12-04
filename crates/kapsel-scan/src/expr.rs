@@ -1,6 +1,7 @@
 //! A small GitHub-expression evaluator for `runs-on` (subset: `||`, `&&`, `!`,
 //! `==`, `!=`, parentheses, string literals, `contains`, `startsWith`,
-//! `endsWith`, `fromJSON`, property access).
+//! `endsWith`, `fromJSON`, property access, the `.*` object filter as a path
+//! segment).
 //!
 //! It answers one question: with `github.event_name == 'pull_request'` and a
 //! head repository that differs from `github.repository` (a fork PR), and with
@@ -177,7 +178,17 @@ fn lex(s: &str) -> Result<Vec<T>, String> {
             }
             ch if ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.') => {
                 let st = i;
-                while i < c.len() && (c[i].is_alphanumeric() || matches!(c[i], '_' | '-' | '.')) {
+                // `.*` is the object filter (`labels.*.name`): accepted only
+                // as a whole path segment, after a `.` and before `.` or the end.
+                while i < c.len()
+                    && (c[i].is_alphanumeric()
+                        || matches!(c[i], '_' | '-' | '.')
+                        || (c[i] == '*'
+                            && c[i - 1] == '.'
+                            && c.get(i + 1).is_none_or(|n| {
+                                !(n.is_alphanumeric() || matches!(n, '_' | '-' | '*'))
+                            })))
+                {
                     i += 1;
                 }
                 out.push(T::Id(c[st..i].iter().collect()));

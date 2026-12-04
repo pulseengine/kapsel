@@ -174,10 +174,23 @@ reachable and is not checked.
 2. An `actions/checkout` step's `ref:` and `repository:` are literals or name the base
    (`github.sha`, `github.base_ref`, `github.event.pull_request.base.*`, ...). The PR head
    (`github.event.pull_request.head.*`, `github.head_ref`) fails, and so does any other
-   expression (fail closed).
+   expression (fail closed). Input names are compared case-insensitively (`REF:` reaches
+   checkout as `ref`, because the runner exports inputs as `INPUT_<NAME>` in upper case).
+   In a job that runs checkout, an `INPUT_REF` or `INPUT_REPOSITORY` key (any case) in the
+   workflow-level, job-level or checkout step's `env:` also fails, because it may override
+   the input.
 3. No `run:` block holds a `${{ }}` expression; pass values through `env:`.
 4. No `secrets.*` other than `GITHUB_TOKEN` is used anywhere in the job or in
-   workflow-level keys every job inherits; `secrets: inherit` fails.
+   workflow-level keys every job inherits; `secrets: inherit` fails. The word `secrets`
+   inside a quoted string literal (`contains(github.event.pull_request.title, 'secrets')`)
+   does not count.
+
+Expressions may use the `.*` object filter as a path segment
+(`contains(github.event.pull_request.labels.*.name, 'automerge')`).
+
+Not covered: `${{ }}` expressions in `shell:`, in a container's or docker action's
+`args:`/`options:`, and in `actions/github-script`'s `script:` input are not checked by
+guard 3. Review those by hand.
 
 A job that calls a reusable workflow fails, because its steps are not in the file. Each
 failing property is one line in fork-guard's location format, followed by the job and the
@@ -188,6 +201,9 @@ FAIL  dependabot-auto-merge.yml:104  job `auto-merge`: guard 4 (secrets): uses `
 ```
 
 Exit codes are fork-guard's (0 pass, 1 fail, 2 usage), except that a repository with no
-`pull_request_target` workflow passes. The passing fixture is a verbatim copy of
+`pull_request_target` workflow passes. Every rule runs over every root (`--root` repeated
+or `--repos-in DIR`). With more than one root, each line is prefixed with the repository
+name, a `TOTAL: N repositories, M failed` line follows, and the exit code is the worst over
+all roots. The passing fixture is a verbatim copy of
 pulseengine/synth's `dependabot-auto-merge.yml`
 (testdata/kapsel/scan/pull-request-target/SOURCE.txt).

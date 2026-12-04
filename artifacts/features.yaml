@@ -76,7 +76,7 @@ artifacts:
     type: feature
     title: "Bazel's file_ops toolchain runs on kapsel (Phase 1)"
     status: approved
-    release: v0.4.0
+    release: v0.5.0
     description: "rules_wasm_component's file operations run on kapsel instead of a separate Go wrapper."
     fields:
       phase: phase-1
@@ -221,7 +221,7 @@ artifacts:
     type: feature
     title: "kapsel run under zwinger's grants, on wasmtime and on kiln"
     status: approved
-    release: v0.4.0
+    release: v0.5.0
     description: "Split from FEAT-KS-020 (2026-11-28): the grant handover from zwinger and the second runtime belong to v0.4.0."
     fields:
       phase: phase-2

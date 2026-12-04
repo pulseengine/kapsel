@@ -411,7 +411,7 @@ artifacts:
     type: requirement
     title: "Tools implement one `command` WIT interface"
     status: approved
-    release: v0.4.0
+    release: v0.5.0
     description: >
       run(args, env, stdin, stdout, stderr) returns an exit code. Each tool exports it, the
       shell imports the tools it knows, and the parts are composed into one component.
@@ -439,7 +439,7 @@ artifacts:
     type: requirement
     title: "wasmtime and kiln agree on the whole corpus"
     status: approved
-    release: v0.4.0
+    release: v0.5.0
     description: >
       Every corpus script runs on wasmtime and on kiln (meld-fused, meld pinned). Any difference,
       errno differences included, is a failure. The corpus is published as a release asset with
@@ -473,7 +473,7 @@ artifacts:
     type: requirement
     title: "A browser playground runs kapsel against a directory the user grants"
     status: approved
-    release: v0.4.0
+    release: v0.5.0
     description: >
       A web page shows kapsel in action with the same parser, check stage, compiler and host,
       compiled to WebAssembly and loaded with jco (owner, 2026-11-28). Stage 1 is check-only: a

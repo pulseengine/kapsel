@@ -16,6 +16,8 @@ use kapsel_plan::{
 use sha2::{Digest, Sha256};
 
 mod args;
+pub mod decide;
+pub mod model;
 pub mod r001;
 mod status;
 pub use args::{XFlag, XVal, flag_names as builtin_flag_names, xflags_for as builtin_xflags};
@@ -122,7 +124,7 @@ fn notes_for(rule: &str) -> Vec<String> {
         ],
         R001 => &[
             "`|| true` hides the exit status the next step or the caller needs to know the work failed (REQ-KS-012)",
-            "refused alike: the right-hand sides of `||` in KS-R001's published list of forms that are 0 by construction (`kapsel explain KS-R001`), judged with the `test`, `exit`, `seq` and `sleep` code the run uses; anything outside the list is not claimed",
+            "refused alike: any right-hand side of `||` whose status KS-R001's per-built-in status model (`kapsel explain KS-R001`) makes 0 in every outcome, decided by ordeal; the `test`, `exit`, `seq` and `sleep` entries use the code the run uses; nothing beyond the model is claimed",
         ],
         R002 => &[
             "2>/dev/null appears in 21% of measured agent shell calls and hides the error the next step needs",
@@ -447,9 +449,9 @@ impl Cx<'_> {
 
     /// KS-R001: a right-hand side of `||` that cannot fail (`|| true`, `|| :`,
     /// `|| true | cat`, `|| ! false`, `|| exit 0`, `|| test 1`, a loop whose
-    /// body ends in `:`) turns a failure into success. See `status`.
+    /// body ends in `:`) turns a failure into success. See `r001::judge`.
     fn check_or_true(&mut self, rhs: &ast::Pipeline, prev_end: u32) {
-        let Some(why) = status::rhs_zero(rhs, self.source) else {
+        let Some(r001::Judged { why, notes }) = r001::judge(rhs, self.source) else {
             return;
         };
         let rhs_text = excerpt(self.source, rhs.span).trim().to_string();
@@ -480,6 +482,9 @@ impl Cx<'_> {
         };
         self.refuse(R001, message, ast::Span::new(start, rhs.span.end));
         self.help(help_for(R001, idiom.as_deref().unwrap_or(&rhs_text)));
+        if let Some(f) = self.findings.last_mut() {
+            f.notes.extend(notes);
+        }
     }
 
     fn lower_pipeline(&mut self, p: &ast::Pipeline, handled: bool) -> PPipeline {

@@ -1,9 +1,10 @@
 //! KS-R001 against the real binary (BL-1, second review of v0.3.0; B3,
 //! third review).
 //!
-//! KS-R001 refuses `|| true`, `|| :` and the published list of forms that
-//! are 0 by construction (`kapsel_check::r001::FORMS`). This file is the
-//! oracle for that list:
+//! KS-R001 refuses `|| true`, `|| :` and every right-hand side the status
+//! model makes 0 in every outcome (REQ-KS-029, decided by ordeal); the v0.3.0
+//! list of forms (`kapsel_check::r001::FORMS`) is its regression suite. This
+//! file is the oracle for that list:
 //!
 //! - every example of the list, and every bypass the reviews found, is
 //!   refused through the binary;
@@ -396,6 +397,9 @@ fn every_allowlist_entry_fails_in_its_witness_environment() {
                 "export -p",
                 "export -p -p",
                 "pwd",
+                // REQ-KS-029: refused by v0.3.0, near misses since.
+                "for i in a; do echo hi; exit; done",
+                "for i in a; do printf '%s\\n' x; exit; done",
             ],
         ),
         (Tag::CwdGone, &["pwd", "cd ."]),
@@ -682,7 +686,12 @@ fn tags_of_example(s: &str) -> Vec<Tag> {
     }
     let first = s.split_whitespace().next().unwrap_or("");
     let listing = matches!(s, "export" | "export -p" | "export -p -p");
-    if matches!(first, "echo" | "printf" | "date" | "pwd" | "seq") || listing {
+    // `echo` / `printf` anywhere (REQ-KS-029: `for i in a; do echo hi;
+    // exit; done` is a near miss: the bare `exit` passes a write error on).
+    let writes_inside = s
+        .split(|c: char| c.is_whitespace() || c == ';')
+        .any(|w| w == "echo" || w == "printf");
+    if matches!(first, "echo" | "printf" | "date" | "pwd" | "seq") || listing || writes_inside {
         t.push(Tag::Writes);
     }
     if s.split(' ').any(|w| w == "$V" || w == "$X") && (first == "[" || first == "test") {

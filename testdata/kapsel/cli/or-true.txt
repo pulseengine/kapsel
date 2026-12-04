@@ -10,7 +10,8 @@ error[KS-R001]: `|| true` turns any failure of the command before it into succes
   |       ^^^^^^^
   |
   = note: `|| true` hides the exit status the next step or the caller needs to know the work failed (REQ-KS-012)
-  = note: refused alike: the right-hand sides of `||` in KS-R001's published list of forms that are 0 by construction (`kapsel explain KS-R001`), judged with the `test`, `exit`, `seq` and `sleep` code the run uses; anything outside the list is not claimed
+  = note: refused alike: any right-hand side of `||` whose status KS-R001's per-built-in status model (`kapsel explain KS-R001`) makes 0 in every outcome, decided by ordeal; the `test`, `exit`, `seq` and `sleep` entries use the code the run uses; nothing beyond the model is claimed
+  = note: decided by ordeal over KS-R001's status model (`kapsel explain KS-R001`): the QF_BV query "some outcome is not 0" (sha256:526c2fbf94c4e443d9e85421bad0315ada7bd7532023af211f1aa26eb3cd7c2b, 1 leaves) is unsat with an ordeal-cert/v5 certificate; `kapsel_check::decide::decide` re-derives both
   = help: drop the `|| true` and let the command fail, or stop on the failure: `cmd || exit 1`; if the failure is expected, test for its cause first: `test -e stale.lock && rm stale.lock`
 
 error: refused: 1 error

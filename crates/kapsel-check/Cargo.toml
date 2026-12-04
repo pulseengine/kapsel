@@ -10,6 +10,9 @@ repository.workspace = true
 kapsel-ast.workspace = true
 kapsel-plan.workspace = true
 sha2.workspace = true
+# KS-R001's decision (REQ-KS-029): the certificate-checked QF_BV solver,
+# in-process; the same pin as kapsel-compile's proofs.
+ordeal = { version = "=0.38.1", features = ["cert-bundle"] }
 
 [dev-dependencies]
 serde_json.workspace = true

@@ -2569,7 +2569,9 @@ fn layout_proofs() {
 /// passes the certificate-vs-plan check on the unchanged fixture and fails it
 /// once one step of the fixture changes, with the query and certificate
 /// kept. A certificate whose query binds no plan (a layout query) or another
-/// fixture's plan (KC-R01) fails it too.
+/// fixture's plan (KC-R01) fails it too, and so do tampered bundles: an echo
+/// edited to the changed plan's digest (with the old or a fixed-up sha256)
+/// and a valid certificate whose verdict is sat.
 #[test]
 fn certificate_check_fails_when_one_step_of_the_plan_changes() {
     // Under KAPSEL_BLESS=1, the other proof tests rewrite the committed files
@@ -2612,6 +2614,67 @@ fn certificate_check_fails_when_one_step_of_the_plan_changes() {
     let layout = certify("layout-word.smt2");
     let err = cert_plan::check_cert_plan(&layout, &plan).expect_err("no digest bound");
     assert!(err.contains("not one each"), "{err}");
+
+    // Tampered bundles. The KC-R09 bundle's echo is edited to assert the
+    // changed plan's digest. With echo.sha256 fixed up, the bundle decodes and
+    // only the trusted re-check (the echo re-derived from the certified term)
+    // rejects it; with the old sha256, decoding rejects it.
+    let old = kapsel_plan::plan_digest(&plan);
+    let new = kapsel_plan::plan_digest(&changed);
+    let bits = |d: &[u8; 32], half: std::ops::Range<usize>| {
+        format!(
+            "#b{:0128b}",
+            u128::from_be_bytes(d[half].try_into().unwrap())
+        )
+    };
+    let mut json: serde_json::Value = serde_json::from_str(&bundle).unwrap();
+    let echo = json["echo"]["text"].as_str().unwrap().to_string();
+    let mut edited = echo.clone();
+    for half in [0..16, 16..32] {
+        let (from, to) = (bits(&old, half.clone()), bits(&new, half));
+        assert_eq!(edited.matches(&from).count(), 1, "the echo holds {from}");
+        edited = edited.replace(&from, &to);
+    }
+    assert_eq!(cert_plan::digest_in_echo(&edited), Ok(new));
+    json["echo"]["text"] = edited.clone().into();
+    let stale_hash = json.to_string();
+    let err = cert_plan::check_cert_plan(&stale_hash, &changed)
+        .expect_err("edited echo, old sha256: rejected");
+    assert!(err.contains("HashMismatch"), "{err}");
+    let fixed: String = {
+        use sha2::Digest;
+        sha2::Sha256::digest(edited.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    json["echo"]["sha256"] = fixed.into();
+    let fixed_hash = json.to_string();
+    let err = cert_plan::check_cert_plan(&fixed_hash, &changed)
+        .expect_err("edited echo, fixed-up sha256: rejected by the re-check");
+    assert!(err.contains("TextMismatch"), "{err}");
+
+    // A valid certificate with verdict sat whose query binds the plan's
+    // digest: re-checks, binds the right digest, and is still rejected.
+    let sat_query = format!(
+        "(set-logic QF_BV)\n{}{}(check-sat)\n",
+        cert_plan::digest_declarations(),
+        cert_plan::digest_assertions(&old)
+    );
+    let sat_bundle = match ordeal::smtlib::solve_str_with_term(&sat_query) {
+        Ok((Some(ordeal::query::TermCheckResult::Sat(c)), _)) => {
+            ordeal::EchoCertificate::new(ordeal::EchoSubject::Sat(c))
+                .unwrap()
+                .to_cert_v5(&ordeal::cert_bundle::Attests {
+                    kind: "qf_bv_satisfiability".into(),
+                    claim: "the plan digest alone is satisfiable".into(),
+                    standards: vec![],
+                })
+        }
+        other => panic!("the digest-only query is sat: {other:?}"),
+    };
+    let err = cert_plan::check_cert_plan(&sat_bundle, &plan).expect_err("verdict sat: rejected");
+    assert!(err.contains("not unsat"), "{err}");
 }
 
 #[test]

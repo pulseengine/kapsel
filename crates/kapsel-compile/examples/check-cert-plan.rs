@@ -10,6 +10,12 @@
 //! sha256 of `kapsel_plan::canonical_bytes` of the plan. Exit 0: the
 //! certificate is about this plan; 1: it is not, or does not re-check;
 //! 64: bad usage or unreadable input.
+//!
+//! This ties a certificate to a plan, not to the obligation: exit 0 does not
+//! say the certified query is the right obligation for the plan. That comes
+//! from the proof test or `ordeal echo-check` against the query committed at
+//! the tag; see "Checking a certificate against a plan" in
+//! `crates/kapsel-compile/proofs/README.md`.
 
 #[path = "../tests/common/cert_plan.rs"]
 mod cert_plan;

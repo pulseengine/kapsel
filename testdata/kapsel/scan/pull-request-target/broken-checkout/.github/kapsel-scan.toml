@@ -1,0 +1,5 @@
+# kapsel-scan rule pull-request-target: workflows allowed to trigger on
+# pull_request_target, each with a one-line justification.
+[[pull-request-target.allow]]
+workflow = "dependabot-auto-merge.yml"
+justification = "enables auto-merge for Dependabot bumps; needs a write token, runs only for dependabot[bot] on the base ref"

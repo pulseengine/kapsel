@@ -11,8 +11,13 @@
 //! Against the old script this is stricter where the script's line regex is
 //! blind and wider where a guard is semantically correct but not byte-equal
 //! to the one text form; see `tests/equivalence.rs` for the classified table.
+//!
+//! Rule `pull-request-target` ([`prt`], REQ-KS-066) fails on a workflow that
+//! triggers on `pull_request_target` unless `.github/kapsel-scan.toml` allows it
+//! and every job meets four guard properties.
 
 pub mod expr;
+pub mod prt;
 pub mod runs;
 
 use std::collections::HashMap;
@@ -25,9 +30,10 @@ use crate::expr::{
     Template, V, eval, hosted_label, matrix_keys, parse, selects_non_hosted, template,
 };
 
-pub const RULES: &[&str] = &["fork-guard", "run-blocks"];
+pub const RULES: &[&str] = &["fork-guard", "pull-request-target", "run-blocks"];
 
-/// Rules run when none is named: `run-blocks` is advisory (Phase 0) and opt-in.
+/// Rules run when none is named: `run-blocks` is advisory (Phase 0) and opt-in;
+/// `pull-request-target` is opt-in so a pinned caller chooses when it gates.
 pub const DEFAULT_RULES: &[&str] = &["fork-guard"];
 
 /// Printed after the fork-guard FAIL summary: only the `runs-on` value is
@@ -61,11 +67,17 @@ impl Report {
     }
 
     pub fn passed(&self) -> bool {
-        !self.sites.is_empty() && self.bad() == 0 && self.errors.is_empty()
+        // `pull-request-target` has nothing that must exist: none found passes.
+        (!self.sites.is_empty() || self.rule == prt::RULE)
+            && self.bad() == 0
+            && self.errors.is_empty()
     }
 
     /// Text in the old script's format: `(stdout, stderr, exit code)`.
     pub fn render(&self) -> (String, String, i32) {
+        if self.rule == prt::RULE {
+            return self.render_prt();
+        }
         let mut out = String::new();
         for s in &self.sites {
             let tag = if s.ok { "ok  " } else { "FAIL" };
@@ -95,6 +107,44 @@ impl Report {
             "{} self-hosted job(s), each with the fail-closed fork guard\n",
             self.sites.len()
         ));
+        (out, err, 0)
+    }
+
+    /// `pull-request-target` text: fork-guard's `ok`/`FAIL  file:line`, then
+    /// for a failure the job and the guard property. Same exit codes, except
+    /// that finding no `pull_request_target` workflow is a pass.
+    fn render_prt(&self) -> (String, String, i32) {
+        let mut out = String::new();
+        for s in &self.sites {
+            let tag = if s.ok { "ok  " } else { "FAIL" };
+            match &s.reason {
+                Some(r) => out.push_str(&format!("{tag}  {}:{}  {r}\n", s.file, s.line)),
+                None => out.push_str(&format!("{tag}  {}:{}\n", s.file, s.line)),
+            }
+        }
+        let mut err = String::new();
+        for e in &self.errors {
+            err.push_str(&format!("FAIL  {e}\n"));
+        }
+        if self.bad() > 0 {
+            err.push_str(&format!(
+                "FAIL  {} pull_request_target finding(s): each such workflow needs an allow \
+                 entry in {} and every job must meet the four guard properties\n",
+                self.bad(),
+                prt::CONFIG
+            ));
+        }
+        if !self.passed() {
+            return (out, err, 1);
+        }
+        if self.sites.is_empty() {
+            out.push_str("no pull_request_target workflow found\n");
+        } else {
+            out.push_str(&format!(
+                "{} pull_request_target workflow(s), each allowed and guarded\n",
+                self.sites.len()
+            ));
+        }
         (out, err, 0)
     }
 }
@@ -352,6 +402,7 @@ pub fn fork_guard(root: &Path) -> Report {
 pub fn run_rule(rule: &str, root: &Path) -> Option<Report> {
     match rule {
         "fork-guard" => Some(fork_guard(root)),
+        prt::RULE => Some(prt::pull_request_target(root)),
         _ => None,
     }
 }

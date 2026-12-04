@@ -142,3 +142,68 @@ Install and run (needs rustc 1.100 or later; earlier compilers refuse the worksp
 cargo install --locked --git https://github.com/pulseengine/kapsel --tag v0.3.0 kapsel-scan
 kapsel-scan --root . --rule fork-guard
 ```
+
+## The pull-request-target rule
+
+`kapsel-scan --rule pull-request-target` (REQ-KS-066, opt-in) fails on every workflow
+whose `on:` includes `pull_request_target`, unless the repository allows that file. A
+`pull_request` run from a fork gets no secrets and waits for approval; a
+`pull_request_target` run gets neither restriction, so each one must be a written
+decision. The trigger is read from the parsed YAML in all three forms (`on:
+pull_request_target`, a list item, a map key); a comment or any other string that mentions
+it does not count.
+
+The allow file is `.github/kapsel-scan.toml`:
+
+```toml
+[[pull-request-target.allow]]
+workflow = "dependabot-auto-merge.yml"   # or ".github/workflows/dependabot-auto-merge.yml"
+justification = "enables auto-merge for Dependabot bumps; runs only for dependabot[bot]"
+```
+
+The justification must be one non-empty line; unknown keys, a duplicate entry and a
+path outside `.github/workflows` fail. An entry that matches no workflow triggering on
+`pull_request_target` fails, so stale entries do not pile up.
+
+An allowed workflow passes only if every job the trigger can reach meets all four guard
+properties. A job whose `if:` requires another `github.event_name` (or is `false`) is not
+reachable and is not checked.
+
+1. The job-level `if:` restricts the actor: one `&&` term is `github.actor == '<name>'`
+   (or `github.triggering_actor`), or every `||` branch is.
+2. An `actions/checkout` step's `ref:` and `repository:` are literals or name the base
+   (`github.sha`, `github.base_ref`, `github.event.pull_request.base.*`, ...). The PR head
+   (`github.event.pull_request.head.*`, `github.head_ref`) fails, and so does any other
+   expression (fail closed). Input names are compared case-insensitively (`REF:` reaches
+   checkout as `ref`, because the runner exports inputs as `INPUT_<NAME>` in upper case).
+   In a job that runs checkout, an `INPUT_REF` or `INPUT_REPOSITORY` key (any case) in the
+   workflow-level, job-level or checkout step's `env:` also fails, because it may override
+   the input.
+3. No `run:` block holds a `${{ }}` expression; pass values through `env:`.
+4. No `secrets.*` other than `GITHUB_TOKEN` is used anywhere in the job or in
+   workflow-level keys every job inherits; `secrets: inherit` fails. The word `secrets`
+   inside a quoted string literal (`contains(github.event.pull_request.title, 'secrets')`)
+   does not count.
+
+Expressions may use the `.*` object filter as a path segment
+(`contains(github.event.pull_request.labels.*.name, 'automerge')`).
+
+Not covered: `${{ }}` expressions in `shell:`, in a container's or docker action's
+`args:`/`options:`, and in `actions/github-script`'s `script:` input are not checked by
+guard 3. Review those by hand.
+
+A job that calls a reusable workflow fails, because its steps are not in the file. Each
+failing property is one line in fork-guard's location format, followed by the job and the
+property:
+
+```
+FAIL  dependabot-auto-merge.yml:104  job `auto-merge`: guard 4 (secrets): uses `secrets.AUTOMERGE_PAT`; only secrets.GITHUB_TOKEN is allowed
+```
+
+Exit codes are fork-guard's (0 pass, 1 fail, 2 usage), except that a repository with no
+`pull_request_target` workflow passes. Every rule runs over every root (`--root` repeated
+or `--repos-in DIR`). With more than one root, each line is prefixed with the repository
+name, a `TOTAL: N repositories, M failed` line follows, and the exit code is the worst over
+all roots. The passing fixture is a verbatim copy of
+pulseengine/synth's `dependabot-auto-merge.yml`
+(testdata/kapsel/scan/pull-request-target/SOURCE.txt).

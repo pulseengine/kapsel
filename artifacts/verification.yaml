@@ -592,3 +592,18 @@ artifacts:
     links:
       - type: verifies
         target: REQ-KS-023
+
+  - id: VER-KS-038
+    type: verification
+    title: Each proof certificate binds the digest of its fixture plan, and a changed plan fails the check
+    status: implemented
+    release: v0.4.0
+    description: "kapsel#154, owner decision 2026-12-04 (option asserted-digest). kapsel_plan::canonical_bytes is the parsed plan re-serialized by serde_json in compact form, fields in declaration order (every plan collection is a Vec or a tuple, so no map order is involved); plan_digest is its sha256. Each of the 21 KC-Rnn queries in crates/kapsel-compile/proofs/ declares plan_digest_hi and plan_digest_lo as (_ BitVec 128) and asserts each equal to one half of its fixture plan's digest, before check-sat; the constants occur in no other assertion and every query is still unsat. tests/proofs.rs generates these lines from the fixture, so the regenerate-and-compare step binds the committed query to the plan, and after the trusted re-check it reads the digest back from the certified echo and compares it with the fixture plan's digest as it is now. Negative control: a certificate produced from the committed KC-R09 query passes the certificate-vs-plan check on for.plan.json and fails it once one for-loop item of the plan changes; a KC-R01 certificate and a layout certificate (no digest) fail it against the same plan. Reformatting a fixture and reversing its key order keeps the digest; changing one step changes it. The layout-* queries are about no plan and bind no digest. examples/check-cert-plan.rs runs the same check on a released bundle and a plan file."
+    fields:
+      method: automated-test
+      steps: "cmd: cargo test --locked -p kapsel-plan --no-fail-fast; KAPSEL_BLESS=1 cargo test --locked -p kapsel-compile --test proofs, then cargo test --locked -p kapsel-compile --test proofs --no-fail-fast -- --nocapture (35 proofs unsat, every negative control SAT); cargo run -p kapsel-compile --example check-cert-plan -- <KC-R09 cert> testdata/kapsel/compile/for.plan.json (exit 0; 1 on the plan with one item changed)"
+      test-location: crates/kapsel-plan/src/lib.rs; crates/kapsel-compile/tests/proofs.rs; crates/kapsel-compile/tests/common/cert_plan.rs; crates/kapsel-compile/examples/check-cert-plan.rs
+      test-name: digest_tests::reformatting_and_reordering_keys_keeps_the_digest, digest_tests::changing_one_step_changes_the_digest, certificate_check_fails_when_one_step_of_the_plan_changes, status_logic_proofs, layout_proofs
+    links:
+      - type: verifies
+        target: DD-KS-019

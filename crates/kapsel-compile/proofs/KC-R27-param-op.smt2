@@ -1,9 +1,12 @@
 ; kapsel-compile status-logic obligation KC-R27 param-op (`${name<op>word}` part: `param` before the call, its pipe in the part's slot; a 0 handle (`:?` / `?`) exits with status 2 (KC-R20 / KC-R21))
 ; fixture: testdata/kapsel/compile/param.plan.json
+; plan digest: plan_digest_hi and plan_digest_lo are the two halves of the sha256 of kapsel_plan::canonical_bytes of the fixture plan
 ; implementation: 23 paths through the wasm `run` that compile_core emits; specification: 23 paths of the POSIX semantics
 ; inputs: cK_I = result of the I-th run of host call site K, nK_I = expand-list count, pK_I = param result (0 is the `:?` error); each site runs at most 3 times
 ; unsat: no host results make the two traces (call, expand-list, param, set-status, scope-push, scope-pop, return) differ
 (set-logic QF_BV)
+(declare-const plan_digest_hi (_ BitVec 128))
+(declare-const plan_digest_lo (_ BitVec 128))
 (declare-const c1_0 (_ BitVec 32))
 (declare-const c3_0 (_ BitVec 32))
 (declare-const c4_0 (_ BitVec 32))
@@ -12,6 +15,8 @@
 (declare-const p0_0 (_ BitVec 32))
 (declare-const p2_0 (_ BitVec 32))
 (declare-const p5_0 (_ BitVec 32))
+(assert (= plan_digest_hi #x6b500f7a8d88976ce6e15165f18d8e80))
+(assert (= plan_digest_lo #xc7d10a1b6ce163536a6f3f21a5a69e59))
 (assert (or
   (and
   (= p0_0 (_ bv0 32))

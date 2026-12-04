@@ -28,17 +28,24 @@
 //! committed one (a stale proof; it then reports ordeal's verdict on the
 //! current obligation, with the counterexample if it is SAT). It solves each
 //! committed query with ordeal in-process (it must be `unsat`), writes the
-//! `ordeal-cert/v5` bundle to `$KAPSEL_PROOF_OUT` (a temp dir if unset),
-//! reads it back, re-checks it with ordeal's trusted checker
-//! (`EchoBundle::recheck`, which re-derives the bundle's SMT-LIB echo with
-//! the trusted printer), and checks that echo reads back to the committed
-//! `.smt2`'s assertions, so the certificate is about that file.
+//! `ordeal-cert/v5` bundle to `$KAPSEL_PROOF_OUT` (default
+//! `$CARGO_TARGET_TMPDIR/kapsel-compile-proofs`), reads it back, re-checks it
+//! with ordeal's trusted checker (`EchoBundle::recheck`, which re-derives the
+//! bundle's SMT-LIB echo with the trusted printer), and checks that echo
+//! reads back to the committed `.smt2`'s assertions, so the certificate is
+//! about that file. Each status-logic query also asserts the sha256 of its
+//! fixture plan's canonical bytes (`plan_digest_hi`, `plan_digest_lo`,
+//! kapsel#154); the digest read back from the certified echo must equal the
+//! fixture plan's digest as it is now.
 //! `KAPSEL_BLESS=1` rewrites the `.smt2` files.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+#[path = "common/cert_plan.rs"]
+mod cert_plan;
 
 use kapsel_compile::{RULES, compile_core, layout};
 use kapsel_plan::{
@@ -398,6 +405,18 @@ fn eval(t: &T, env: &BTreeMap<&str, u64>) -> u64 {
 
 /// One SMT-LIB obligation: header comments, declarations, one assertion.
 fn script(header: &[String], assertion: &P) -> String {
+    script_with(header, None, assertion)
+}
+
+/// [`script`] that also binds a plan digest: two declared 128-bit constants,
+/// each asserted equal to one half of `digest`, before the obligation's
+/// assertion and `check-sat`, so the certified echo carries them (kapsel#154).
+/// They share no variable with the obligation, so the verdict is unchanged.
+fn bound_script(header: &[String], digest: &[u8; 32], assertion: &P) -> String {
+    script_with(header, Some(digest), assertion)
+}
+
+fn script_with(header: &[String], digest: Option<&[u8; 32]>, assertion: &P) -> String {
     let mut vars = BTreeMap::new();
     vars_p(assertion, &mut vars);
     let mut s = String::new();
@@ -405,8 +424,15 @@ fn script(header: &[String], assertion: &P) -> String {
         writeln!(s, "; {h}").unwrap();
     }
     s.push_str("(set-logic QF_BV)\n");
+    if digest.is_some() {
+        assert!(!vars.contains_key(cert_plan::HI) && !vars.contains_key(cert_plan::LO));
+        s.push_str(&cert_plan::digest_declarations());
+    }
     for (n, w) in &vars {
         writeln!(s, "(declare-const {n} (_ BitVec {w}))").unwrap();
+    }
+    if let Some(d) = digest {
+        s.push_str(&cert_plan::digest_assertions(d));
     }
     s.push_str("(assert ");
     smt_p(assertion, &mut s);
@@ -1982,6 +2008,9 @@ const NO_ARITHMETIC: &[(&str, &str)] = &[
 ];
 
 struct Obligation {
+    /// The fixture plan the query binds by digest; `None` for the layout
+    /// obligations, which are about no plan.
+    plan: Option<Plan>,
     name: String,
     claim: String,
     text: String,
@@ -2022,6 +2051,9 @@ fn status_obligations() -> Vec<Obligation> {
                     rule.name, rule.shape
                 ),
                 format!("fixture: testdata/kapsel/compile/{fx}.plan.json"),
+                "plan digest: plan_digest_hi and plan_digest_lo are the two halves of the \
+                 sha256 of kapsel_plan::canonical_bytes of the fixture plan"
+                    .to_string(),
                 format!(
                     "implementation: {ni} paths through the wasm `run` that compile_core emits; \
                      specification: {ns} paths of the POSIX semantics"
@@ -2075,7 +2107,8 @@ fn status_obligations() -> Vec<Obligation> {
             Obligation {
                 name: format!("{id}-{}", rule.name),
                 claim,
-                text: script(&header, &p),
+                text: bound_script(&header, &kapsel_plan::plan_digest(&plan), &p),
+                plan: Some(plan),
             }
         })
         .collect()
@@ -2147,6 +2180,7 @@ fn layout_obligations() -> Vec<Obligation> {
         ]);
         let p = and(vec![ule(len, c64(max_end)), not(claim)]);
         out.push(Obligation {
+            plan: None,
             name: format!("layout-align-{a}"),
             claim: format!("align_up(len, {a}) is a multiple of {a}, >= len, < len + {a}"),
             text: script(
@@ -2185,6 +2219,7 @@ fn layout_obligations() -> Vec<Obligation> {
             ),
         ]);
         out.push(Obligation {
+            plan: None,
             name: "layout-bounds".into(),
             claim: "an accepted allocation (ptr, len) ends inside the data segment, below 2^32".into(),
             text: script(
@@ -2215,6 +2250,7 @@ fn layout_obligations() -> Vec<Obligation> {
             ule(c64(layout::PAGE), mem),
         ]);
         out.push(Obligation {
+            plan: None,
             name: "layout-pages".into(),
             claim: "pages_for(DATA_BASE + total) pages cover the segment and fit 2^32 bytes".into(),
             text: script(
@@ -2249,6 +2285,7 @@ fn layout_obligations() -> Vec<Obligation> {
             not(and(vec![aligned(x.clone(), 4), ule(add(x, c64(s)), y)])),
         ]);
         out.push(Obligation {
+            plan: None,
             name: format!("layout-offset-{s}"),
             claim: format!("for i < n <= {max_list}: {s}*i is 4-aligned and {s}*i + {s} <= {s}*n"),
             text: script(
@@ -2288,6 +2325,7 @@ fn layout_obligations() -> Vec<Obligation> {
             ])),
         ]);
         out.push(Obligation {
+            plan: None,
             name: format!("layout-stride-{s}"),
             claim: format!("element of a stride-{s} list starts 4-aligned and ends inside the list"),
             text: script(
@@ -2324,6 +2362,7 @@ fn layout_obligations() -> Vec<Obligation> {
             not(and(claims)),
         ]);
         out.push(Obligation {
+            plan: None,
             name: format!("layout-{}", r.name),
             claim: format!(
                 "every field of a `{}` element is aligned and inside the list",
@@ -2411,13 +2450,15 @@ fn read_assertions(text: &str) -> String {
     }
 }
 
-/// Where certificates are written: `$KAPSEL_PROOF_OUT`, else a per-process
-/// directory under the system temp dir. Never `proofs/`: certificates are
-/// not committed (CI uploads them, a release attaches them as a signed asset).
+/// Where certificates are written: `$KAPSEL_PROOF_OUT`, else one fixed
+/// directory under Cargo's `CARGO_TARGET_TMPDIR` (inside the target dir, so
+/// `cargo clean` removes it and runs overwrite rather than accumulate).
+/// Never `proofs/`: certificates are not committed (CI uploads them, a
+/// release attaches them as a signed asset).
 fn cert_dir() -> PathBuf {
     let dir = match std::env::var_os("KAPSEL_PROOF_OUT") {
         Some(d) => PathBuf::from(d),
-        None => std::env::temp_dir().join(format!("kapsel-compile-proofs-{}", std::process::id())),
+        None => Path::new(env!("CARGO_TARGET_TMPDIR")).join("kapsel-compile-proofs"),
     };
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -2477,6 +2518,27 @@ fn check_all(obligations: Vec<Obligation>) {
                     ));
                     continue;
                 }
+                if let Some(plan) = &o.plan {
+                    // The digest the certified echo asserts, against the
+                    // fixture plan as it is now.
+                    let want = kapsel_plan::plan_digest(plan);
+                    match cert_plan::digest_in_echo(&echo) {
+                        Ok(d) if d == want => {}
+                        Ok(d) => {
+                            failures.push(format!(
+                                "{}: the certificate binds plan digest {}, the fixture's is {}",
+                                o.name,
+                                cert_plan::hex(&d),
+                                cert_plan::hex(&want)
+                            ));
+                            continue;
+                        }
+                        Err(e) => {
+                            failures.push(format!("{}: {e}", o.name));
+                            continue;
+                        }
+                    }
+                }
                 eprintln!(
                     "proof {}: unsat, {} bytes smt2, {} bytes certificate, solve {solve_time:?}, \
                      recheck {rt:?}",
@@ -2501,6 +2563,118 @@ fn status_logic_proofs() {
 #[test]
 fn layout_proofs() {
     check_all(layout_obligations());
+}
+
+/// kapsel#154 acceptance: a certificate for the committed KC-R09 query
+/// passes the certificate-vs-plan check on the unchanged fixture and fails it
+/// once one step of the fixture changes, with the query and certificate
+/// kept. A certificate whose query binds no plan (a layout query) or another
+/// fixture's plan (KC-R01) fails it too, and so do tampered bundles: an echo
+/// edited to the changed plan's digest (with the old or a fixed-up sha256)
+/// and a valid certificate whose verdict is sat.
+#[test]
+fn certificate_check_fails_when_one_step_of_the_plan_changes() {
+    // Under KAPSEL_BLESS=1, the other proof tests rewrite the committed files
+    // while this runs; use the generated text then.
+    let blessed: Option<Vec<Obligation>> = std::env::var("KAPSEL_BLESS")
+        .is_ok_and(|v| v == "1")
+        .then(|| {
+            let mut os = status_obligations();
+            os.extend(layout_obligations());
+            os
+        });
+    let certify = |file: &str| {
+        let generated = blessed.as_ref().and_then(|os| {
+            os.iter()
+                .find(|o| format!("{}.smt2", o.name) == file)
+                .map(|o| o.text.clone())
+        });
+        let text =
+            generated.unwrap_or_else(|| std::fs::read_to_string(proofs_dir().join(file)).unwrap());
+        match solve(&text, file) {
+            Verdict::Unsat { bundle, .. } => bundle,
+            _ => panic!("{file} is not unsat"),
+        }
+    };
+    let bundle = certify("KC-R09-for-loop.smt2");
+    let plan = fixture("for");
+    cert_plan::check_cert_plan(&bundle, &plan).expect("unchanged plan: the check passes");
+
+    let mut changed = plan.clone();
+    let PStage::For { items, .. } = &mut changed.body[0].first.stages[0] else {
+        panic!("for.plan.json starts with a for loop");
+    };
+    items[0] = PWord::literal("z");
+    let err = cert_plan::check_cert_plan(&bundle, &changed)
+        .expect_err("one step changed: the check fails");
+    assert!(err.contains("the plan given has digest"), "{err}");
+
+    let other = certify("KC-R01-list-sequence.smt2");
+    assert!(cert_plan::check_cert_plan(&other, &plan).is_err());
+    let layout = certify("layout-word.smt2");
+    let err = cert_plan::check_cert_plan(&layout, &plan).expect_err("no digest bound");
+    assert!(err.contains("not one each"), "{err}");
+
+    // Tampered bundles. The KC-R09 bundle's echo is edited to assert the
+    // changed plan's digest. With echo.sha256 fixed up, the bundle decodes and
+    // only the trusted re-check (the echo re-derived from the certified term)
+    // rejects it; with the old sha256, decoding rejects it.
+    let old = kapsel_plan::plan_digest(&plan);
+    let new = kapsel_plan::plan_digest(&changed);
+    let bits = |d: &[u8; 32], half: std::ops::Range<usize>| {
+        format!(
+            "#b{:0128b}",
+            u128::from_be_bytes(d[half].try_into().unwrap())
+        )
+    };
+    let mut json: serde_json::Value = serde_json::from_str(&bundle).unwrap();
+    let echo = json["echo"]["text"].as_str().unwrap().to_string();
+    let mut edited = echo.clone();
+    for half in [0..16, 16..32] {
+        let (from, to) = (bits(&old, half.clone()), bits(&new, half));
+        assert_eq!(edited.matches(&from).count(), 1, "the echo holds {from}");
+        edited = edited.replace(&from, &to);
+    }
+    assert_eq!(cert_plan::digest_in_echo(&edited), Ok(new));
+    json["echo"]["text"] = edited.clone().into();
+    let stale_hash = json.to_string();
+    let err = cert_plan::check_cert_plan(&stale_hash, &changed)
+        .expect_err("edited echo, old sha256: rejected");
+    assert!(err.contains("HashMismatch"), "{err}");
+    let fixed: String = {
+        use sha2::Digest;
+        sha2::Sha256::digest(edited.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    json["echo"]["sha256"] = fixed.into();
+    let fixed_hash = json.to_string();
+    let err = cert_plan::check_cert_plan(&fixed_hash, &changed)
+        .expect_err("edited echo, fixed-up sha256: rejected by the re-check");
+    assert!(err.contains("TextMismatch"), "{err}");
+
+    // A valid certificate with verdict sat whose query binds the plan's
+    // digest: re-checks, binds the right digest, and is still rejected.
+    let sat_query = format!(
+        "(set-logic QF_BV)\n{}{}(check-sat)\n",
+        cert_plan::digest_declarations(),
+        cert_plan::digest_assertions(&old)
+    );
+    let sat_bundle = match ordeal::smtlib::solve_str_with_term(&sat_query) {
+        Ok((Some(ordeal::query::TermCheckResult::Sat(c)), _)) => {
+            ordeal::EchoCertificate::new(ordeal::EchoSubject::Sat(c))
+                .unwrap()
+                .to_cert_v5(&ordeal::cert_bundle::Attests {
+                    kind: "qf_bv_satisfiability".into(),
+                    claim: "the plan digest alone is satisfiable".into(),
+                    standards: vec![],
+                })
+        }
+        other => panic!("the digest-only query is sat: {other:?}"),
+    };
+    let err = cert_plan::check_cert_plan(&sat_bundle, &plan).expect_err("verdict sat: rejected");
+    assert!(err.contains("not unsat"), "{err}");
 }
 
 #[test]

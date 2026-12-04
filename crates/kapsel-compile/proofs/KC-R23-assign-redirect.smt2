@@ -1,13 +1,18 @@
 ; kapsel-compile status-logic obligation KC-R23 assign-redirect (`X=v > f` with no command: set-var each, then `:` with the redirects; status: a failed redirect's, else the last capture's, else 0)
 ; fixture: testdata/kapsel/compile/assign_redirect.plan.json
+; plan digest: plan_digest_hi and plan_digest_lo are the two halves of the sha256 of kapsel_plan::canonical_bytes of the fixture plan
 ; implementation: 20 paths through the wasm `run` that compile_core emits; specification: 12 paths of the POSIX semantics
 ; inputs: cK_I = result of the I-th run of host call site K, nK_I = expand-list count; each site runs at most 3 times
 ; unsat: no host results make the two traces (call, expand-list, set-status, scope-push, scope-pop, return) differ
 (set-logic QF_BV)
+(declare-const plan_digest_hi (_ BitVec 128))
+(declare-const plan_digest_lo (_ BitVec 128))
 (declare-const c0_0 (_ BitVec 32))
 (declare-const c1_0 (_ BitVec 32))
 (declare-const c2_0 (_ BitVec 32))
 (declare-const c3_0 (_ BitVec 32))
+(assert (= plan_digest_hi #x10de75e9b2640b67d887220c03e5209a))
+(assert (= plan_digest_lo #x0747ee777ccef06568b5dd1321514b47))
 (assert (or
   (and
   (not (bvult c0_0 (_ bv256 32)))

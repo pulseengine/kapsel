@@ -1,9 +1,12 @@
 ; kapsel-compile status-logic obligation KC-R28 arith (`$(( ))` part: the expression on the i64 stack, `arith-text` before the call, its pipe in the part's slot; a variable that is not a number, a zero divisor, INT64_MIN / -1 or % -1, or a shift count outside 0..=63 exits with status 2 (KC-R20 / KC-R21))
 ; fixture: testdata/kapsel/compile/arith.plan.json
+; plan digest: plan_digest_hi and plan_digest_lo are the two halves of the sha256 of kapsel_plan::canonical_bytes of the fixture plan
 ; implementation: 34 paths through the wasm `run` that compile_core emits; specification: 34 paths of the POSIX semantics
 ; inputs: cK_I = result of the I-th run of host call site K, aE_X = the value variable X holds in epoch E unless $(( )) set it in the epoch, oE_X = whether it is a number (0: not a number); an arith-get of X after an arith-set of X in the same epoch reads the value set; the epoch advances at every other host event, set-var and bind-item; each site runs at most 3 times
 ; unsat: no host results make the two traces (call, arith-get, arith-set, arith-fail, arith-text with their values, set-status, scope-push, scope-pop, return, wasm trap) differ
 (set-logic QF_BV)
+(declare-const plan_digest_hi (_ BitVec 128))
+(declare-const plan_digest_lo (_ BitVec 128))
 (declare-const a2_x (_ BitVec 64))
 (declare-const a2_y (_ BitVec 64))
 (declare-const a4_p (_ BitVec 64))
@@ -18,6 +21,8 @@
 (declare-const o4_p (_ BitVec 32))
 (declare-const o4_r (_ BitVec 32))
 (declare-const o7_z (_ BitVec 32))
+(assert (= plan_digest_hi #x0b7d49668a910c5f719484ec6ddd1dbf))
+(assert (= plan_digest_lo #x3c69c5827b04acbf94012a21f4ac6517))
 (assert (or
   (and
   (not (bvult c0_0 (_ bv256 32)))

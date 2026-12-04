@@ -125,6 +125,21 @@ pub enum PStage {
         condition: Vec<PAndOr>,
         body: Vec<PAndOr>,
     },
+    /// `if`/`elif`/`else`: the first branch whose condition exits 0 runs its
+    /// body; otherwise `else_body`, if any. With no branch taken and no
+    /// `else`, the status is 0.
+    If {
+        branches: Vec<PIfBranch>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        else_body: Option<Vec<PAndOr>>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PIfBranch {
+    pub condition: Vec<PAndOr>,
+    pub body: Vec<PAndOr>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -314,6 +329,18 @@ fn walk_pipeline<'a>(p: &'a PPipeline, out: &mut Vec<&'a Call>) {
                 walk_list(condition, out);
                 walk_list(body, out);
             }
+            PStage::If {
+                branches,
+                else_body,
+            } => {
+                for b in branches {
+                    walk_list(&b.condition, out);
+                    walk_list(&b.body, out);
+                }
+                if let Some(e) = else_body {
+                    walk_list(e, out);
+                }
+            }
         }
     }
 }
@@ -388,6 +415,18 @@ fn normalize_pipeline(p: &mut PPipeline) {
             } => {
                 condition.iter_mut().for_each(normalize_and_or);
                 body.iter_mut().for_each(normalize_and_or);
+            }
+            PStage::If {
+                branches,
+                else_body,
+            } => {
+                for b in branches {
+                    b.condition.iter_mut().for_each(normalize_and_or);
+                    b.body.iter_mut().for_each(normalize_and_or);
+                }
+                if let Some(e) = else_body {
+                    e.iter_mut().for_each(normalize_and_or);
+                }
             }
         }
     }

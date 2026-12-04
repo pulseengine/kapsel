@@ -140,6 +140,8 @@ kinds! {
     FOR_LOOP,
     /// `while`/`until list; do list; done`
     WHILE_LOOP,
+    /// `if list; then list; [elif list; then list;] [else list;] fi`
+    IF_CMD,
     /// A loop condition or body.
     LIST,
     /// A refused construct or malformed input; see the parse errors.

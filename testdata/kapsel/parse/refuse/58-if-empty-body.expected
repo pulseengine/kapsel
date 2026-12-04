@@ -1,0 +1,3 @@
+error[syntax] 9..13 "then"
+  message: syntax: `then` needs at least one command
+  expected: command

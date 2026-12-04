@@ -10,8 +10,8 @@
 
 use kapsel_ast as ast;
 use kapsel_plan::{
-    Call, CheckOutcome, Finding, Grants, PAndOr, PLAN_SCHEMA, PPart, PPipeline, PRedirect,
-    PRedirectTarget, PStage, PWord, Plan, Refusal, Severity, Tool,
+    Call, CheckOutcome, Finding, Grants, PAndOr, PIfBranch, PLAN_SCHEMA, PPart, PPipeline,
+    PRedirect, PRedirectTarget, PStage, PWord, Plan, Refusal, Severity, Tool,
 };
 use sha2::{Digest, Sha256};
 
@@ -61,7 +61,7 @@ const KAPSEL_EXIT_CODES: &[(i32, &str)] = &[
 
 /// The help line given when a parse error carries none of its own (KS-R000).
 const R000_HELP: &str = "rewrite it with pipes, redirects, `&&`, `||`, `;`, quoting, `$(...)` and \
-                         `for`/`while`/`until` only";
+                         `for`/`while`/`until` loops and if statements only";
 
 /// The help line for a redirect on a file descriptor the host does not
 /// support (KS-R000).
@@ -571,6 +571,24 @@ impl Cx<'_> {
                     body,
                 }
             }
+            ast::Command::If(i) => {
+                if i.lists().into_iter().any(contains_cd) {
+                    self.cd_seen = true;
+                }
+                let branches = i
+                    .branches
+                    .iter()
+                    .map(|b| PIfBranch {
+                        condition: self.lower_list(&b.condition, true),
+                        body: self.lower_list(&b.body, false),
+                    })
+                    .collect();
+                let else_body = i.else_body.as_ref().map(|e| self.lower_list(e, false));
+                PStage::If {
+                    branches,
+                    else_body,
+                }
+            }
         }
     }
 
@@ -1046,6 +1064,37 @@ impl Cx<'_> {
         if let Some(table) = xflags_for(name) {
             return Self::x_accesses(name, &xsplit(table, args, &spans));
         }
+        // `test` / `[`: the operand of a file primary that the host's
+        // `test` supports (`-f x`) is looked up, so it is a read. A primary
+        // counts only in operator position: first, or after `!`, `-a`, `-o`
+        // or `(`, and not as the left side of a binary operator (`-d = x` is
+        // a string comparison). A dynamic operand (`-f "$F"`) makes the
+        // grants dynamic, since the plan cannot name the path it reads.
+        if name == "test" || name == "[" {
+            use kapsel_plan::sem::{TEST_BINARY, TEST_UNARY};
+            let lit = |i: usize| args.get(i).and_then(PWord::as_literal);
+            // `[`'s closing `]` is syntax, not an operand.
+            let end = if name == "[" && lit(args.len().wrapping_sub(1)).as_deref() == Some("]") {
+                args.len() - 1
+            } else {
+                args.len()
+            };
+            for i in 0..end {
+                let Some(op) = lit(i) else { continue };
+                let file_primary =
+                    TEST_UNARY.contains(&op.as_str()) && !matches!(op.as_str(), "-z" | "-n");
+                let operator_position =
+                    i == 0 || matches!(lit(i - 1).as_deref(), Some("!" | "-a" | "-o" | "("));
+                let binary_next = lit(i + 1).is_some_and(|n| TEST_BINARY.contains(&n.as_str()));
+                if !file_primary || !operator_position || binary_next || i + 1 >= end {
+                    continue;
+                }
+                if let (Some(w), Some(span)) = (args.get(i + 1), spans.get(i + 1)) {
+                    out.push((w.clone(), Access::Read, *span));
+                }
+            }
+            return (out, false);
+        }
         let Some(spec) = spec_for(name) else {
             return (out, false);
         };
@@ -1322,6 +1371,7 @@ fn contains_cd(items: &[ast::AndOrList]) -> bool {
             }
             ast::Command::For(f) => contains_cd(&f.body),
             ast::Command::While(w) => contains_cd(&w.condition) || contains_cd(&w.body),
+            ast::Command::If(i) => i.lists().into_iter().any(contains_cd),
         }
     }
     items.iter().any(|i| {

@@ -98,6 +98,8 @@ fn deep_nesting_does_not_overflow() {
         "echo \"$(".repeat(5_000),
         "for x in a; do ".repeat(5_000),
         "while ".repeat(5_000),
+        "if ".repeat(20_000),
+        "if a; then ".repeat(5_000),
         "coproc ".repeat(20_000),
         "f() ".repeat(10_000),
         "( ".repeat(20_000),

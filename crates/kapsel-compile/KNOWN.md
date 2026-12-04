@@ -5,7 +5,7 @@ moves, in either direction, until this file, the `KNOWN_WRONG` / `DECLINED` tabl
 `src/lib.rs` and the pinned numbers in the test change together.
 
 Known-wrong count: 0
-Declined count: 7
+Declined count: 8
 
 ## Known wrong (compiled, differs from POSIX `sh`)
 
@@ -45,6 +45,9 @@ For example `Write` with an fd target or `DupOut` with a word. Construct `redire
 
 ### KD-8: `while`/`until` with an empty condition
 Construct `while`. Test `kd8_while_empty_condition`.
+
+### KD-9: `if` with no branch, or a branch with an empty condition
+Construct `if`. Test `kd9_if_empty_condition`.
 
 ## Other failure codes
 

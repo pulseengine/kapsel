@@ -1,0 +1,3 @@
+error[compound-redirect] 25..34 "> out.txt"
+  message: compound-redirect: redirections on a whole loop or `if` are not in kapsel's shell subset yet
+  help: pipe into it (`cat file | while read l; do ...; done`) or redirect the commands inside it

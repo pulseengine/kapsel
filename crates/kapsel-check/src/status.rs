@@ -1052,6 +1052,8 @@ impl A<'_> {
                         || (a.endless(w) && a.list_exits(&w.body, body_first(w)) == Some(false))
                 }
                 ast::Command::For(f) => some_item(f) && a.list_exits(&f.body, prev) == Some(false),
+                // Only the first condition certainly runs.
+                ast::Command::If(i) => a.list_exits(&i.branches[0].condition, prev) == Some(false),
             })
         })
         .bool()
@@ -1071,6 +1073,9 @@ impl A<'_> {
                     )
                 }),
                 ast::Command::For(_) => None,
+                ast::Command::If(i) => a
+                    .list_exits_zero(&i.branches[0].condition, prev)
+                    .map(|why| format!("the `if` condition exits with status 0 ({why})")),
             })
         })
         .why()
@@ -1145,6 +1150,7 @@ impl A<'_> {
                     a.list_may_exit(&w.condition)
                         || (a.never_runs(c).is_none() && a.list_may_exit(&w.body))
                 }
+                ast::Command::If(i) => i.lists().into_iter().any(|l| a.list_may_exit(l)),
             })
         })
         .bool()
@@ -1169,6 +1175,18 @@ impl A<'_> {
                     a.list_may_exit_nonzero(&w.condition, Prev::Unknown)
                         || (a.never_runs(c).is_none()
                             && a.list_may_exit_nonzero(&w.body, body_first(w)))
+                }
+                // A body runs after its condition gave 0; an `elif` condition
+                // and the `else` body after a condition gave non-zero.
+                ast::Command::If(i) => {
+                    i.branches.iter().enumerate().any(|(n, b)| {
+                        let start = if n == 0 { prev } else { Prev::Fails };
+                        a.list_may_exit_nonzero(&b.condition, start)
+                            || a.list_may_exit_nonzero(&b.body, Prev::Zero)
+                    }) || i
+                        .else_body
+                        .as_ref()
+                        .is_some_and(|e| a.list_may_exit_nonzero(e, Prev::Fails))
                 }
             })
         })
@@ -1255,6 +1273,32 @@ impl A<'_> {
                          body does not run has status 0 too"
                     )
                 })
+            }
+            ast::Command::If(i) => {
+                // A condition that may exit with a non-zero status can end
+                // the script with it.
+                for (n, b) in i.branches.iter().enumerate() {
+                    let start = if n == 0 { prev } else { Prev::Fails };
+                    if self.list_may_exit_nonzero(&b.condition, start) {
+                        return None;
+                    }
+                }
+                let mut whys = Vec::new();
+                for b in &i.branches {
+                    whys.push(self.list_zero_from(&b.body, Prev::Zero)?);
+                }
+                if let Some(e) = &i.else_body {
+                    whys.push(self.list_zero_from(e, Prev::Fails)?);
+                }
+                let none_taken = if i.else_body.is_none() {
+                    ", and with no branch taken its status is 0"
+                } else {
+                    ""
+                };
+                Some(format!(
+                    "every branch of the `if` ends with status 0 ({}){none_taken}",
+                    whys.join("; ")
+                ))
             }
         }
     }

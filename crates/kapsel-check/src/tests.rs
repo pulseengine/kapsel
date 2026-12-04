@@ -52,7 +52,7 @@ const CASES: &[(&str, Severity, &str, &str)] = &[
     (
         "KS-R000",
         Severity::Refuse,
-        "if true; then echo hi; fi",
+        "case x in a) echo hi;; esac",
         "true && echo hi",
     ),
     (
@@ -190,6 +190,71 @@ fn every_rule_catches_its_planted_case_and_passes_its_control() {
             "control {control:?} for {rule} should pass without {rule}: {:?}",
             findings(&c)
         );
+    }
+}
+
+/// REQ-KS-027: a rule keeps firing when its planted case sits in any part of
+/// an `if` (condition, `then` body, `elif` condition, `else` body), and the
+/// control stays clean there. KS-R002 (a discarded status) is judged in the
+/// bodies only: in a condition the status is tested, which is what it asks for.
+/// KS-R011 and KS-R016 fire in a condition too.
+#[test]
+fn every_rule_fires_inside_every_part_of_an_if() {
+    const WRAPS: &[(&str, &str, bool)] = &[
+        ("condition", "if {}; then echo t; fi", true),
+        ("then", "if test -f a; then {}; fi", false),
+        (
+            "elif",
+            "if test -f a; then echo t; elif {}; then echo e; fi",
+            true,
+        ),
+        ("else", "if test -f a; then echo t; else {}; fi", false),
+    ];
+    let status_rules = ["KS-R002"];
+    for (rule, sev, planted, control) in CASES {
+        if *rule == "KS-R000" {
+            continue;
+        }
+        for (part, wrap, condition) in WRAPS {
+            if *condition && status_rules.contains(rule) {
+                continue;
+            }
+            let p = wrap.replace("{}", planted);
+            assert!(
+                has(&p, rule, *sev),
+                "{rule} planted in the {part} of an `if`: {p:?} gave {:?}",
+                rules(&p)
+            );
+            let c = wrap.replace("{}", control);
+            let out = run(&c);
+            assert!(
+                findings(&out).iter().all(|f| f.rule != *rule),
+                "{rule} control in the {part} of an `if`: {c:?} gave {:?}",
+                findings(&out)
+            );
+        }
+    }
+}
+
+/// The status analysis sees through `if`: `|| if ...` whose every branch ends
+/// with 0 cannot fail (KS-R001), and one with a branch that can fail can.
+#[test]
+fn r001_judges_an_if_on_the_right_of_or() {
+    for (src, refused) in [
+        ("cat a || if test -f b; then true; fi", true),
+        ("cat a || if test -f b; then true; else :; fi", true),
+        (
+            "cat a || if test -f b; then true; elif test -f c; then :; fi",
+            true,
+        ),
+        ("cat a || if test -f b; then cat b; fi", false),
+        ("cat a || if test -f b; then true; else cat c; fi", false),
+        ("cat a || if exit 0; then cat b; fi", true),
+        ("cat a || if cat b; then true; else exit 1; fi", false),
+    ] {
+        let out = run(src);
+        let hit = findings(&out).iter().any(|f| f.rule == "KS-R001");
+        assert_eq!(hit, refused, "{src:?}: {:?}", findings(&out));
     }
 }
 
@@ -897,6 +962,25 @@ fn negation_and_and_or_shape() {
 /// (source, read, write, dynamic)
 const GRANTS: &[(&str, &[&str], &[&str], bool)] = &[
     ("echo hi", &[], &[], false),
+    // `test` looks up the literal operand of a file primary it supports, in
+    // operator position; a dynamic operand makes the grants dynamic.
+    ("test -f a.txt && echo y", &["a.txt"], &[], false),
+    ("[ -d out ] || echo no", &["out"], &[], false),
+    ("test a -nt b && echo n", &[], &[], false),
+    ("test -d = x && echo s", &[], &[], false),
+    (
+        "[ \"$m\" = -d -o \"$m\" = --debug ] && echo d",
+        &[],
+        &[],
+        false,
+    ),
+    ("[ -b dev ] && echo b", &[], &[], false),
+    ("test ! -f x && echo n", &["x"], &[], false),
+    ("test -f ] && echo r", &["]"], &[], false),
+    ("[ -f a -a -d b ] && echo ab", &["a", "b"], &[], false),
+    ("test -n x && test x = y", &[], &[], false),
+    ("test -f \"$F\" && echo y", &[], &[], true),
+    ("if test -e a; then cat b; fi", &["a", "b"], &[], false),
     ("cat < in", &["in"], &[], false),
     ("echo hi > out", &[], &["out"], false),
     ("echo hi >> log", &[], &["log"], false),

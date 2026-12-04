@@ -66,14 +66,14 @@ const R000: &str = "\
 KS-R000: construct outside kapsel's subset (refuse)
 
 kapsel parses a POSIX subset: pipes, redirection, `&&` and `||`, `;` and
-newlines, quoting, parameters, globs, heredocs, `$(...)`, and
-`for`/`while`/`until` loops. Anything else is refused before it can run, and
+newlines, quoting, parameters, globs, heredocs, `$(...)`, `for`/`while`/`until`
+loops and `if`/`elif`/`else`. Anything else is refused before it can run, and
 the error names the construct, for example:
 
     echo `date`          # backquote
     (cd sub && make)     # subshell
     f() { echo hi; }     # function-definition
-    if true; then :; fi  # if
+    case $x in a) :;; esac  # case
     echo ${X:-default}   # param-operator
 
 Malformed input (an unterminated quote, a `|` with nothing after it) is
@@ -93,7 +93,6 @@ What to do instead:
 - backquotes: use `$(...)`.
 - subshell `( ... )`: run the commands in sequence; use `cd` and `cd -` or
   absolute paths instead of a subshell's private directory.
-- `if`: use `&&` and `||` (`test -f a && cat a`).
 - `${X:-default}`: assign the default first (`X=${X}`, then test it), or
   pass the value explicitly.
 - syntax errors: the `expected ... found ...` note says what is missing.

@@ -175,6 +175,27 @@
       ],
       "type": "object"
     },
+    "PIfBranch": {
+      "properties": {
+        "body": {
+          "items": {
+            "$ref": "#/$defs/PAndOr"
+          },
+          "type": "array"
+        },
+        "condition": {
+          "items": {
+            "$ref": "#/$defs/PAndOr"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "condition",
+        "body"
+      ],
+      "type": "object"
+    },
     "PPart": {
       "oneOf": [
         {
@@ -427,6 +448,35 @@
             "until",
             "condition",
             "body"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`if`/`elif`/`else`: the first branch whose condition exits 0 runs its\nbody; otherwise `else_body`, if any. With no branch taken and no\n`else`, the status is 0.",
+          "properties": {
+            "branches": {
+              "items": {
+                "$ref": "#/$defs/PIfBranch"
+              },
+              "type": "array"
+            },
+            "else_body": {
+              "items": {
+                "$ref": "#/$defs/PAndOr"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "if",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "branches"
           ],
           "type": "object"
         }

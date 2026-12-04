@@ -1,1 +1,1 @@
-if true; then echo hi; fi
+case x in a) echo hi;; esac

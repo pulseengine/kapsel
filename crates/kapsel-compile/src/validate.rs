@@ -16,7 +16,9 @@
 
 use std::collections::BTreeMap;
 
-use kapsel_plan::{PAndOr, PPart, PPipeline, PRedirect, PRedirectTarget, PStage, PWord, Plan};
+use kapsel_plan::{
+    PAndOr, PIfBranch, PPart, PPipeline, PRedirect, PRedirectTarget, PStage, PWord, Plan,
+};
 use wasmparser::{
     ComponentExternalKind, DataKind, ExternalKind, Operator, Parser, Payload, TypeRef, Validator,
     WasmFeatures,
@@ -264,7 +266,35 @@ impl Expected {
                 self.list(body, stdin, stdout);
                 self.evs.extend([Ev::End, Ev::End]);
             }
+            PStage::If {
+                branches,
+                else_body,
+            } => self.if_chain(branches, else_body.as_deref(), stdin, stdout),
         }
+    }
+
+    /// Each branch: its condition, then `if` (status 0) its body, `else` the
+    /// rest of the chain or the `else` body.
+    fn if_chain(
+        &mut self,
+        branches: &[PIfBranch],
+        else_body: Option<&[PAndOr]>,
+        stdin: Io,
+        stdout: Io,
+    ) {
+        let Some((first, rest)) = branches.split_first() else {
+            return;
+        };
+        self.list(&first.condition, stdin, stdout);
+        self.evs.push(Ev::If);
+        self.list(&first.body, stdin, stdout);
+        self.evs.push(Ev::Else);
+        if !rest.is_empty() {
+            self.if_chain(rest, else_body, stdin, stdout);
+        } else if let Some(e) = else_body {
+            self.list(e, stdin, stdout);
+        }
+        self.evs.push(Ev::End);
     }
 }
 

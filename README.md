@@ -30,8 +30,8 @@ cargo build --release -p kapsel-cli
 
 | Part | State |
 |---|---|
-| Shell: parser, check stage, compiler, sigil sealing, wasmtime host | works for a POSIX subset: pipes, redirects, `&&`/`||`, quoting, variables, globs, heredocs, `$(...)`, `for`/`while`/`until` |
-| `if`, `case`, `{ }`, `${x:-y}`, `$(( ))` | refused today; planned for v0.4.0 |
+| Shell: parser, check stage, compiler, sigil sealing, wasmtime host | works for a POSIX subset: pipes, redirects, `&&`/`||`, quoting, variables, globs, heredocs, `$(...)`, `for`/`while`/`until`, `if`/`elif`/`else` |
+| `case`, `{ }`, `${x:-y}`, `$(( ))` | refused today; planned for v0.4.0 |
 | Built-ins | 38, including `edit`, `json`, `yaml`, `toml`, `field` and `lines`, which replace common python, perl or awk one-liners |
 | Native tools (`cargo`, `git`, …) | refused today; planned |
 | Grants handed over by zwinger, running on kiln | planned for v0.4.0 |

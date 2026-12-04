@@ -6,7 +6,8 @@
 //! of its source, so a refusal can quote exactly what it refuses.
 //!
 //! The subset: pipes, redirection, `&&` and `||`, `;` and newlines, quoting,
-//! parameters, globs, heredocs, `$(...)`, and `for`/`while`/`until` loops.
+//! parameters, globs, heredocs, `$(...)`, `for`/`while`/`until` loops and
+//! `if`/`elif`/`else`.
 //! Anything else is a [`ParseError`] naming the construct; it never reaches
 //! execution.
 
@@ -64,6 +65,8 @@ pub enum Command {
     For(ForLoop),
     /// `while` and `until`.
     While(WhileLoop),
+    /// `if ... then ... [elif ... then ...] [else ...] fi`.
+    If(IfCmd),
 }
 
 /// `NAME=value ... word ... redirect ...`. `words` may be empty when the
@@ -185,11 +188,43 @@ pub struct WhileLoop {
     pub span: Span,
 }
 
+/// `if c1; then b1; elif c2; then b2; else b3; fi`: `branches` holds each
+/// condition with its body, in order (the `if` branch first); `else_body` is
+/// `None` without `else`. With no branch taken and no `else`, the status is 0.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IfCmd {
+    pub branches: Vec<IfBranch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub else_body: Option<Vec<AndOrList>>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IfBranch {
+    pub condition: Vec<AndOrList>,
+    pub body: Vec<AndOrList>,
+}
+
+impl IfCmd {
+    /// Every condition and body, in source order, then the else body.
+    pub fn lists(&self) -> Vec<&[AndOrList]> {
+        let mut v: Vec<&[AndOrList]> = Vec::new();
+        for b in &self.branches {
+            v.push(&b.condition);
+            v.push(&b.body);
+        }
+        if let Some(e) = &self.else_body {
+            v.push(e);
+        }
+        v
+    }
+}
+
 /// A construct outside the subset, or malformed input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParseError {
     /// Stable short name of the construct, e.g. `"subshell"`, `"backquote"`,
-    /// `"function-definition"`, `"case"`, `"if"`, `"param-operator"`,
+    /// `"function-definition"`, `"case"`, `"param-operator"`,
     /// `"background"`, or `"syntax"` for malformed input.
     pub construct: String,
     pub message: String,

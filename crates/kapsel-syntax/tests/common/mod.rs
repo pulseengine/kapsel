@@ -105,6 +105,12 @@ impl Checker<'_> {
                         self.and_or(i, w.span, script);
                     }
                 }
+                Command::If(c) => {
+                    self.span("if", c.span, Some(p.span), false);
+                    for i in c.lists().into_iter().flatten() {
+                        self.and_or(i, c.span, script);
+                    }
+                }
             }
         }
     }

@@ -8,3 +8,5 @@ cc 84813e4e85a9a47c59bd291e2da3f9d6b1293ac34c4cd949495b9f34e9c98cb4 # shrinks to
 cc d1501cc938f6bc4ef3253387e0fc76b8c579a318ded339c74c29cb8af7bafa7a # shrinks to chars = ['[', ' ', '"', '"', '\\', '\n']
 cc 76e360f5ef5ea158a7798451be15d860ff11f7239a73ba798a3fa108803816ab # shrinks to toks = ["\"", "\\\n", "$\""]
 cc 3f45bddf44915894c6aa0b3f69c0a4ed6332dda78ae4902c75a75219b2e5945b # shrinks to toks = ["for", "=", "\\\n"]
+cc 5f3e7f161d590ca203a31471c87f488c031604f7ecea3cde7bd0b44ef23fd727 # shrinks to toks = ["$((", "é", "))"]
+cc ed44e31ae6ce9436158b8455a13ce9fff06159900e593ba2272b4aa0f7bb333a # shrinks to toks = ["$((", "é", "))"]

@@ -16,6 +16,7 @@
 
 pub use kapsel_ast as ast;
 
+pub mod arith;
 mod kinds;
 mod lower;
 mod parser;

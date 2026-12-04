@@ -100,6 +100,12 @@ kinds! {
     PARAM_RBRACE,
     /// The operator of `${name<op>word}`, or the `#` of `${#name}`.
     PARAM_OPERATOR,
+    /// `$((`
+    ARITH_OPEN,
+    /// The expression text of `$(( ))`, parsed by `arith::parse`.
+    ARITH_TEXT,
+    /// `))` closing `$((`.
+    ARITH_CLOSE,
     /// `$(`
     DOLLAR_LPAREN,
     /// Unquoted `*`.
@@ -134,6 +140,8 @@ kinds! {
     PARAM,
     /// `${name<op>word}` or `${#name}`.
     PARAM_OP,
+    /// `$(( ))`: ARITH_OPEN, ARITH_TEXT, ARITH_CLOSE.
+    ARITH,
     /// `$(...)`
     CMD_SUBST,
     /// `[fd]op target`

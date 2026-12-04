@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub use kapsel_ast::{AndOrOp, ParamOp, RedirectOp, Span};
+pub use kapsel_ast::{ARITH_MAX_DEPTH, AndOrOp, Arith, ArithOp, ParamOp, RedirectOp, Span};
 
 pub mod sem;
 
@@ -249,6 +249,12 @@ pub enum PPart {
         name: String,
         op: ParamOp,
         word: PWord,
+        quoted: bool,
+    },
+    /// `$(( ))` (POSIX 2.6.4): the compiled component evaluates `expr` in
+    /// signed 64-bit arithmetic and substitutes the decimal result.
+    Arith {
+        expr: Arith,
         quoted: bool,
     },
 }

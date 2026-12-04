@@ -1,0 +1,137 @@
+{
+  "items": [
+    {
+      "first": {
+        "negated": false,
+        "commands": [
+          {
+            "kind": "simple",
+            "assignments": [],
+            "words": [
+              {
+                "parts": [
+                  {
+                    "kind": "literal",
+                    "text": "echo"
+                  }
+                ],
+                "span": {
+                  "start": 0,
+                  "end": 4
+                }
+              },
+              {
+                "parts": [
+                  {
+                    "kind": "arith",
+                    "expr": {
+                      "kind": "binary",
+                      "op": "add",
+                      "lhs": {
+                        "kind": "num",
+                        "value": 1
+                      },
+                      "rhs": {
+                        "kind": "binary",
+                        "op": "mul",
+                        "lhs": {
+                          "kind": "num",
+                          "value": 2
+                        },
+                        "rhs": {
+                          "kind": "num",
+                          "value": 3
+                        }
+                      }
+                    }
+                  }
+                ],
+                "span": {
+                  "start": 5,
+                  "end": 19
+                }
+              },
+              {
+                "parts": [
+                  {
+                    "kind": "double_quoted",
+                    "parts": [
+                      {
+                        "kind": "arith",
+                        "expr": {
+                          "kind": "binary",
+                          "op": "shl",
+                          "lhs": {
+                            "kind": "var",
+                            "name": "a"
+                          },
+                          "rhs": {
+                            "kind": "num",
+                            "value": 2
+                          }
+                        }
+                      }
+                    ]
+                  }
+                ],
+                "span": {
+                  "start": 20,
+                  "end": 33
+                }
+              },
+              {
+                "parts": [
+                  {
+                    "kind": "arith",
+                    "expr": {
+                      "kind": "binary",
+                      "op": "rem",
+                      "lhs": {
+                        "kind": "binary",
+                        "op": "sub",
+                        "lhs": {
+                          "kind": "var",
+                          "name": "b"
+                        },
+                        "rhs": {
+                          "kind": "num",
+                          "value": 1
+                        }
+                      },
+                      "rhs": {
+                        "kind": "num",
+                        "value": 7
+                      }
+                    }
+                  }
+                ],
+                "span": {
+                  "start": 34,
+                  "end": 52
+                }
+              }
+            ],
+            "redirects": [],
+            "span": {
+              "start": 0,
+              "end": 52
+            }
+          }
+        ],
+        "span": {
+          "start": 0,
+          "end": 52
+        }
+      },
+      "rest": [],
+      "span": {
+        "start": 0,
+        "end": 52
+      }
+    }
+  ],
+  "span": {
+    "start": 0,
+    "end": 52
+  }
+}

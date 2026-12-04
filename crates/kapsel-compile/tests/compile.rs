@@ -235,6 +235,171 @@ fn param(name: &str, op: kapsel_plan::ParamOp, word: PWord) -> PWord {
         }],
     }
 }
+
+// `$(( ))` builders.
+use kapsel_plan::{Arith, ArithOp as AO};
+fn num(v: i64) -> Arith {
+    Arith::Num { value: v }
+}
+fn av(n: &str) -> Arith {
+    Arith::Var { name: n.into() }
+}
+fn bin(op: AO, l: Arith, r: Arith) -> Arith {
+    Arith::Binary {
+        op,
+        lhs: Box::new(l),
+        rhs: Box::new(r),
+    }
+}
+fn un(op: AO, a: Arith) -> Arith {
+    Arith::Unary {
+        op,
+        arg: Box::new(a),
+    }
+}
+fn asg(name: &str, op: Option<AO>, v: Arith) -> Arith {
+    Arith::Assign {
+        name: name.into(),
+        op,
+        value: Box::new(v),
+    }
+}
+fn ar(e: Arith) -> PWord {
+    PWord {
+        parts: vec![PPart::Arith {
+            expr: e,
+            quoted: false,
+        }],
+    }
+}
+fn set(name: &str, w: PWord) -> PStage {
+    PStage::Call(Call {
+        tool: None,
+        argv: vec![],
+        assignments: vec![(name.into(), w)],
+        redirects: vec![],
+        span: Span::new(0, 1),
+    })
+}
+/// The binary operators with an eager rhs, in the order `p_arith` prints them.
+const EAGER: [AO; 16] = [
+    AO::Add,
+    AO::Sub,
+    AO::Mul,
+    AO::Div,
+    AO::Rem,
+    AO::Shl,
+    AO::Shr,
+    AO::Lt,
+    AO::Le,
+    AO::Gt,
+    AO::Ge,
+    AO::Eq,
+    AO::Ne,
+    AO::BitAnd,
+    AO::BitXor,
+    AO::BitOr,
+];
+/// The KC-R28 proof fixture, small enough to prove: every operator once on
+/// constants, each applied to the result so far and a literal, left to right
+/// (the divisors and shift counts are literal, so their checks fold); then
+/// every check on variables; then short-circuit, `?:` and both assignment
+/// forms; last an error inside `$(...)`. The branching parts come last, as
+/// each multiplies the paths after it.
+/// `echo $((((7 + 2) * 3 ... | 8)) $((-~!+1)); echo $((x / y)) $((x % y)) $((x << y)) $((x >> y));
+/// echo $((p ? (q += 2) : p && (w = 1) || 4)); v=$(echo $((1 / z)))`
+fn p_arith() -> Plan {
+    let mut e = bin(AO::Add, num(7), num(2));
+    for (op, n) in [
+        (AO::Mul, 3),
+        (AO::Sub, 4),
+        (AO::Div, 2),
+        (AO::Rem, 5),
+        (AO::Shl, 1),
+        (AO::Shr, 1),
+        (AO::Lt, 9),
+        (AO::Le, 9),
+        (AO::Gt, 0),
+        (AO::Ge, 0),
+        (AO::Eq, 1),
+        (AO::Ne, 0),
+        (AO::BitAnd, 3),
+        (AO::BitXor, 5),
+        (AO::BitOr, 8),
+    ] {
+        e = bin(op, e, num(n));
+    }
+    let unary = un(AO::Neg, un(AO::BitNot, un(AO::Not, un(AO::Plus, num(1)))));
+    let branches = Arith::Cond {
+        cond: Box::new(av("p")),
+        then: Box::new(asg("q", Some(AO::Add), num(2))),
+        other: Box::new(bin(
+            AO::Or,
+            bin(AO::And, av("p"), asg("w", None, num(1))),
+            num(4),
+        )),
+    };
+    plan(seq(vec![
+        PStage::Call(callw(vec![lit("echo"), ar(e), ar(unary)])),
+        PStage::Call(callw(vec![
+            lit("echo"),
+            ar(bin(AO::Div, av("x"), av("y"))),
+            ar(bin(AO::Rem, av("x"), av("y"))),
+            ar(bin(AO::Shl, av("x"), av("y"))),
+            ar(bin(AO::Shr, av("x"), av("y"))),
+        ])),
+        PStage::Call(callw(vec![lit("echo"), ar(branches)])),
+        set(
+            "v",
+            cap(seq(vec![PStage::Call(callw(vec![
+                lit("echo"),
+                ar(bin(AO::Div, num(1), av("z"))),
+            ]))])),
+        ),
+    ]))
+}
+
+/// `a=-13; echo $((a OP 3))...; echo $((-a)) $((!a)) $((~a)) $((+a))
+/// $((a && 0)) $((0 || a)) $((a ? 4 : 5)); echo $((n = a * 2)) $((n -= 1));
+/// y=$(echo $((1 / z))); echo $y; s=64; echo $((5 >> s)); echo never`
+fn p_arith_dash() -> Plan {
+    let mut ops: Vec<PWord> = vec![lit("echo")];
+    ops.extend(EAGER.iter().map(|op| ar(bin(*op, av("a"), num(3)))));
+    plan(seq(vec![
+        set("a", lit("-13")),
+        PStage::Call(callw(ops)),
+        PStage::Call(callw(vec![
+            lit("echo"),
+            ar(un(AO::Neg, av("a"))),
+            ar(un(AO::Not, av("a"))),
+            ar(un(AO::BitNot, av("a"))),
+            ar(un(AO::Plus, av("a"))),
+            ar(bin(AO::And, av("a"), num(0))),
+            ar(bin(AO::Or, num(0), av("a"))),
+            ar(Arith::Cond {
+                cond: Box::new(av("a")),
+                then: Box::new(num(4)),
+                other: Box::new(num(5)),
+            }),
+        ])),
+        PStage::Call(callw(vec![
+            lit("echo"),
+            ar(asg("n", None, bin(AO::Mul, av("a"), num(2)))),
+            ar(asg("n", Some(AO::Sub), num(1))),
+        ])),
+        set(
+            "y",
+            cap(seq(vec![PStage::Call(callw(vec![
+                lit("echo"),
+                ar(bin(AO::Div, num(1), av("z"))),
+            ]))])),
+        ),
+        PStage::Call(callw(vec![lit("echo"), var("y")])),
+        set("s", lit("64")),
+        PStage::Call(callw(vec![lit("echo"), ar(bin(AO::Shr, num(5), av("s")))])),
+        c("echo never"),
+    ]))
+}
 /// `echo ${a:-x}; y=$(echo ${b:?m}); echo $y; echo ${c:?} | cat`
 fn p_param() -> Plan {
     use kapsel_plan::ParamOp;
@@ -438,6 +603,7 @@ fn all_plans() -> Vec<(&'static str, Plan)> {
         ("brace", p_brace()),
         ("case", p_case()),
         ("param", p_param()),
+        ("arith", p_arith()),
         ("capture", p_capture()),
         ("redirects", p_redirects()),
         ("nested_capture", p_nested_capture()),
@@ -640,6 +806,35 @@ impl wit::Host for Mock {
 
     fn site(&mut self, id: u32) {
         self.site = Some(id);
+    }
+
+    /// Logs the read; an unset or empty variable is 0, any other value
+    /// must parse as a decimal i64 (the real host also reads octal and hex).
+    fn arith_get(&mut self, name: String) -> Option<i64> {
+        self.log.push(format!("arith-get {name}"));
+        let v = self.state.vars.get(&name).cloned().unwrap_or_default();
+        if v.is_empty() {
+            Some(0)
+        } else {
+            v.trim().parse().ok()
+        }
+    }
+
+    fn arith_set(&mut self, name: String, value: i64) {
+        self.log.push(format!("arith-set {name}={value}"));
+        self.state.vars.insert(name, value.to_string());
+    }
+
+    fn arith_fail(&mut self, fault: wit::ArithFault) {
+        self.log.push(format!("arith-fail {fault:?}"));
+    }
+
+    fn arith_text(&mut self, value: i64) -> u32 {
+        self.pipes += 1;
+        self.log
+            .push(format!("arith-text {value} -> {}", self.pipes));
+        self.bufs.insert(self.pipes, value.to_string());
+        self.pipes
     }
 }
 
@@ -1343,7 +1538,7 @@ fn known_md_counts_are_pinned() {
     // Pinned: a change in either direction must update this test, KNOWN.md
     // and the tables in lib.rs together.
     assert_eq!(KNOWN_WRONG.len(), 0);
-    assert_eq!(DECLINED.len(), 10);
+    assert_eq!(DECLINED.len(), 11);
     assert_eq!(header("Known-wrong count:"), KNOWN_WRONG.len());
     assert_eq!(header("Declined count:"), DECLINED.len());
     assert_eq!(count("### KW-"), KNOWN_WRONG.len());
@@ -1749,6 +1944,7 @@ const RULE_TESTS: &[(&str, &str)] = &[
     ("KC-R25", "brace"),
     ("KC-R26", "case"),
     ("KC-R27", "param"),
+    ("KC-R28", "arith"),
 ];
 
 #[test]
@@ -2153,4 +2349,225 @@ fn case_with_no_match_is_status_zero() {
         ],
         0,
     );
+}
+
+// ---- `$(( ))` (KC-R28) --------------------------------------------------------
+
+/// Every operator's value reaches the call as dash computes it (the numbers
+/// are dash 0.5's output for the same script); a zero divisor inside `$(...)`
+/// ends only that subshell; a shift count of 64 ends the plan with status 2.
+#[test]
+fn arith_values_match_dash_and_errors_exit_two() {
+    let (mock, status) = run_mock(&p_arith_dash(), &[]);
+    assert_eq!(
+        mock.out, "-10 -16 -39 -4 -1 -104 -2 1 1 0 0 0 1 3 -16 -13\n13 0 12 -13 0 1 4\n-26 -27\n\n",
+        "{:#?}",
+        mock.log
+    );
+    assert_eq!(status, 2, "{:#?}", mock.log);
+    let has = |s: &str| mock.log.iter().any(|l| l == s);
+    assert!(
+        has("arith-fail ArithFault::DivisionByZero"),
+        "{:#?}",
+        mock.log
+    );
+    assert!(has("arith-fail ArithFault::ShiftRange"), "{:#?}", mock.log);
+    assert!(
+        has("arith-set n=-26") && has("arith-set n=-27"),
+        "{:#?}",
+        mock.log
+    );
+    assert!(
+        !mock.log.iter().any(|l| l.contains("never")),
+        "{:#?}",
+        mock.log
+    );
+}
+
+/// The proof fixture's constant expressions give dash's values (`12 1`); its
+/// `x / y` with x and y unset divides by zero and ends the plan with 2.
+#[test]
+fn arith_proof_fixture_values() {
+    let (mock, status) = run_mock(&p_arith(), &[]);
+    assert_eq!(
+        (status, mock.out.as_str()),
+        (2, "12 1\n"),
+        "{:#?}",
+        mock.log
+    );
+}
+
+/// `&&`, `||` and `?:` evaluate only the operand that decides: the untaken
+/// side's reads, assignments and errors never happen.
+#[test]
+fn arith_short_circuit_skips_the_other_operand() {
+    let p = plan(seq(vec![PStage::Call(callw(vec![
+        lit("echo"),
+        ar(bin(AO::And, num(0), asg("w", None, num(1)))),
+        ar(bin(AO::Or, num(2), bin(AO::Div, num(1), num(0)))),
+        ar(Arith::Cond {
+            cond: Box::new(num(0)),
+            then: Box::new(asg("w", None, num(3))),
+            other: Box::new(av("u")),
+        }),
+    ]))]));
+    let (mock, status) = run_mock(&p, &[]);
+    assert_eq!(
+        (status, mock.out.as_str()),
+        (0, "0 1 0\n"),
+        "{:#?}",
+        mock.log
+    );
+    assert!(
+        !mock
+            .log
+            .iter()
+            .any(|l| l.starts_with("arith-set") || l.starts_with("arith-fail")),
+        "{:#?}",
+        mock.log
+    );
+    assert!(
+        mock.log.contains(&"arith-get u".to_string()),
+        "{:#?}",
+        mock.log
+    );
+}
+
+/// A variable that is not a number: `arith-get` gives none, the plan exits 2
+/// before the call.
+#[test]
+fn arith_not_a_number_exits_two() {
+    let p = plan(seq(vec![
+        set("v", lit("abc")),
+        PStage::Call(callw(vec![lit("echo"), ar(bin(AO::Add, av("v"), num(1)))])),
+    ]));
+    let (mock, status) = run_mock(&p, &[]);
+    assert_eq!((status, mock.out.as_str()), (2, ""), "{:#?}", mock.log);
+}
+
+/// INT64_MIN / -1 and % -1 stop with status 2 (owner decision 2026-12-04);
+/// the neighbours compute.
+#[test]
+fn arith_division_overflow_exits_two() {
+    for op in [AO::Div, AO::Rem] {
+        let p = plan(seq(vec![PStage::Call(callw(vec![
+            lit("echo"),
+            ar(bin(op, num(i64::MIN), num(-1))),
+        ]))]));
+        let (mock, status) = run_mock(&p, &[]);
+        assert_eq!(status, 2, "{op:?}");
+        assert!(
+            mock.log
+                .contains(&"arith-fail ArithFault::DivisionOverflow".to_string())
+        );
+    }
+    let p = plan(seq(vec![PStage::Call(callw(vec![
+        lit("echo"),
+        ar(bin(AO::Div, num(i64::MIN), num(1))),
+        ar(bin(AO::Rem, num(i64::MIN), num(1))),
+        ar(bin(AO::Div, num(i64::MIN + 1), num(-1))),
+        ar(bin(AO::Shl, num(1), num(63))),
+        ar(bin(AO::Shr, num(-8), num(1))),
+    ]))]));
+    let (mock, status) = run_mock(&p, &[]);
+    assert_eq!(
+        (status, mock.out.as_str()),
+        (
+            0,
+            "-9223372036854775808 0 9223372036854775807 -9223372036854775808 -4\n"
+        )
+    );
+    // A negative shift count is outside 0..=63.
+    let p = plan(seq(vec![PStage::Call(callw(vec![
+        lit("echo"),
+        ar(bin(AO::Shl, num(1), num(-1))),
+    ]))]));
+    assert_eq!(run_mock(&p, &[]).1, 2);
+}
+
+/// A plan with no `$(( ))` imports none of the arithmetic functions and
+/// declares no i64 locals.
+#[test]
+fn arith_imports_only_when_used() {
+    let names = |p: &Plan| -> Vec<String> {
+        let core = kapsel_compile::compile_core(p).unwrap();
+        let mut v = Vec::new();
+        for pl in wasmparser::Parser::new(0).parse_all(&core) {
+            if let wasmparser::Payload::ImportSection(r) = pl.unwrap() {
+                for i in r.into_imports() {
+                    v.push(i.unwrap().name.to_owned());
+                }
+            }
+        }
+        v
+    };
+    for (name, p) in all_plans() {
+        let n = names(&p);
+        let uses = name == "arith";
+        for f in ["arith-get", "arith-set", "arith-fail", "arith-text"] {
+            assert_eq!(n.iter().any(|x| x == f), uses, "{name}: {f} in {n:?}");
+        }
+    }
+}
+
+#[test]
+fn kd12_arith_too_deep_or_misplaced_operator() {
+    let mut deep = num(1);
+    for _ in 0..64 {
+        deep = un(AO::Neg, deep);
+    }
+    let echo = |e: Arith| plan(seq(vec![PStage::Call(callw(vec![lit("echo"), ar(e)]))]));
+    assert_kc001(&echo(deep.clone()), "arithmetic", None);
+    // 64 levels is the limit itself and compiles.
+    let Arith::Unary { arg, .. } = deep else {
+        unreachable!()
+    };
+    compile(&echo(*arg)).unwrap();
+    assert_kc001(&echo(un(AO::Mul, num(1))), "arithmetic", None);
+    assert_kc001(&echo(bin(AO::Neg, num(1), num(2))), "arithmetic", None);
+    assert_kc001(&echo(asg("x", Some(AO::And), num(1))), "arithmetic", None);
+    assert_kc001(&echo(asg("x", Some(AO::Lt), num(1))), "arithmetic", None);
+}
+
+/// A component whose range or overflow check was changed no longer matches
+/// its plan: the checks' conditions are part of the validator's skeleton.
+#[test]
+fn kc900_validator_rejects_wrong_arith_checks() {
+    let p = plan(seq(vec![PStage::Call(callw(vec![
+        lit("echo"),
+        ar(bin(AO::Shl, av("a"), av("b"))),
+        ar(bin(AO::Div, av("a"), av("b"))),
+    ]))]));
+    let good = compile(&p).unwrap();
+    kapsel_compile::validate(&p, &good).unwrap();
+    let patch = |from: &[u8], to: &[u8]| -> Vec<u8> {
+        let at = good
+            .windows(from.len())
+            .position(|w| w == from)
+            .unwrap_or_else(|| panic!("{from:x?} not in the component"));
+        assert!(
+            good[at + 1..].windows(from.len()).all(|w| w != from),
+            "{from:x?} occurs twice"
+        );
+        let mut b = good.clone();
+        b[at..at + from.len()].copy_from_slice(to);
+        b
+    };
+    // i64.const 64; i64.ge_u  ->  i64.const 65; i64.ge_u
+    let bad = patch(&[0x42, 0xc0, 0x00, 0x5a], &[0x42, 0xc1, 0x00, 0x5a]);
+    let e = kapsel_compile::validate(&p, &bad).unwrap_err();
+    assert_eq!(e.code, code::VALIDATOR, "{e}");
+    // i64.ge_u -> i64.gt_u
+    let bad = patch(&[0x42, 0xc0, 0x00, 0x5a], &[0x42, 0xc0, 0x00, 0x56]);
+    let e = kapsel_compile::validate(&p, &bad).unwrap_err();
+    assert_eq!(e.code, code::VALIDATOR, "{e}");
+    // i64.const INT64_MIN -> INT64_MIN + 1
+    let mut min = vec![0x42];
+    min.extend([0x80; 9]);
+    min.push(0x7f);
+    let mut min1 = min.clone();
+    min1[1] = 0x81;
+    let bad = patch(&min, &min1);
+    let e = kapsel_compile::validate(&p, &bad).unwrap_err();
+    assert_eq!(e.code, code::VALIDATOR, "{e}");
 }

@@ -190,6 +190,28 @@ impl wit::Host for HostState {
         let h = self.shell.param(&name, op, &word(&w)).map_err(trap)?;
         Ok(h.unwrap_or(0))
     }
+
+    fn arith_get(&mut self, name: String) -> wasmtime::Result<Option<i64>> {
+        Ok(self.shell.arith_get(&name))
+    }
+
+    fn arith_set(&mut self, name: String, value: i64) -> wasmtime::Result<()> {
+        self.shell.arith_set(&name, value);
+        Ok(())
+    }
+
+    fn arith_fail(&mut self, fault: wit::ArithFault) -> wasmtime::Result<()> {
+        self.shell.arith_fail(match fault {
+            wit::ArithFault::DivisionByZero => 0,
+            wit::ArithFault::DivisionOverflow => 1,
+            wit::ArithFault::ShiftRange => 2,
+        });
+        Ok(())
+    }
+
+    fn arith_text(&mut self, value: i64) -> wasmtime::Result<u32> {
+        Ok(self.shell.text_pipe(&value.to_string()))
+    }
 }
 
 impl Session {

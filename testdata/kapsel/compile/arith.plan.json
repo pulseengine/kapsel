@@ -1,0 +1,491 @@
+{
+  "schema": "kapsel.plan.v0",
+  "source_sha256": "",
+  "body": [
+    {
+      "first": {
+        "negated": false,
+        "stages": [
+          {
+            "kind": "call",
+            "tool": {
+              "kind": "builtin",
+              "name": "echo"
+            },
+            "argv": [
+              {
+                "parts": [
+                  {
+                    "kind": "lit",
+                    "text": "echo",
+                    "quoted": false
+                  }
+                ]
+              },
+              {
+                "parts": [
+                  {
+                    "kind": "arith",
+                    "expr": {
+                      "kind": "binary",
+                      "op": "bit_or",
+                      "lhs": {
+                        "kind": "binary",
+                        "op": "bit_xor",
+                        "lhs": {
+                          "kind": "binary",
+                          "op": "bit_and",
+                          "lhs": {
+                            "kind": "binary",
+                            "op": "ne",
+                            "lhs": {
+                              "kind": "binary",
+                              "op": "eq",
+                              "lhs": {
+                                "kind": "binary",
+                                "op": "ge",
+                                "lhs": {
+                                  "kind": "binary",
+                                  "op": "gt",
+                                  "lhs": {
+                                    "kind": "binary",
+                                    "op": "le",
+                                    "lhs": {
+                                      "kind": "binary",
+                                      "op": "lt",
+                                      "lhs": {
+                                        "kind": "binary",
+                                        "op": "shr",
+                                        "lhs": {
+                                          "kind": "binary",
+                                          "op": "shl",
+                                          "lhs": {
+                                            "kind": "binary",
+                                            "op": "rem",
+                                            "lhs": {
+                                              "kind": "binary",
+                                              "op": "div",
+                                              "lhs": {
+                                                "kind": "binary",
+                                                "op": "sub",
+                                                "lhs": {
+                                                  "kind": "binary",
+                                                  "op": "mul",
+                                                  "lhs": {
+                                                    "kind": "binary",
+                                                    "op": "add",
+                                                    "lhs": {
+                                                      "kind": "num",
+                                                      "value": 7
+                                                    },
+                                                    "rhs": {
+                                                      "kind": "num",
+                                                      "value": 2
+                                                    }
+                                                  },
+                                                  "rhs": {
+                                                    "kind": "num",
+                                                    "value": 3
+                                                  }
+                                                },
+                                                "rhs": {
+                                                  "kind": "num",
+                                                  "value": 4
+                                                }
+                                              },
+                                              "rhs": {
+                                                "kind": "num",
+                                                "value": 2
+                                              }
+                                            },
+                                            "rhs": {
+                                              "kind": "num",
+                                              "value": 5
+                                            }
+                                          },
+                                          "rhs": {
+                                            "kind": "num",
+                                            "value": 1
+                                          }
+                                        },
+                                        "rhs": {
+                                          "kind": "num",
+                                          "value": 1
+                                        }
+                                      },
+                                      "rhs": {
+                                        "kind": "num",
+                                        "value": 9
+                                      }
+                                    },
+                                    "rhs": {
+                                      "kind": "num",
+                                      "value": 9
+                                    }
+                                  },
+                                  "rhs": {
+                                    "kind": "num",
+                                    "value": 0
+                                  }
+                                },
+                                "rhs": {
+                                  "kind": "num",
+                                  "value": 0
+                                }
+                              },
+                              "rhs": {
+                                "kind": "num",
+                                "value": 1
+                              }
+                            },
+                            "rhs": {
+                              "kind": "num",
+                              "value": 0
+                            }
+                          },
+                          "rhs": {
+                            "kind": "num",
+                            "value": 3
+                          }
+                        },
+                        "rhs": {
+                          "kind": "num",
+                          "value": 5
+                        }
+                      },
+                      "rhs": {
+                        "kind": "num",
+                        "value": 8
+                      }
+                    },
+                    "quoted": false
+                  }
+                ]
+              },
+              {
+                "parts": [
+                  {
+                    "kind": "arith",
+                    "expr": {
+                      "kind": "unary",
+                      "op": "neg",
+                      "arg": {
+                        "kind": "unary",
+                        "op": "bit_not",
+                        "arg": {
+                          "kind": "unary",
+                          "op": "not",
+                          "arg": {
+                            "kind": "unary",
+                            "op": "plus",
+                            "arg": {
+                              "kind": "num",
+                              "value": 1
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "quoted": false
+                  }
+                ]
+              }
+            ],
+            "assignments": [],
+            "redirects": [],
+            "span": {
+              "start": 0,
+              "end": 1
+            }
+          }
+        ]
+      },
+      "rest": []
+    },
+    {
+      "first": {
+        "negated": false,
+        "stages": [
+          {
+            "kind": "call",
+            "tool": {
+              "kind": "builtin",
+              "name": "echo"
+            },
+            "argv": [
+              {
+                "parts": [
+                  {
+                    "kind": "lit",
+                    "text": "echo",
+                    "quoted": false
+                  }
+                ]
+              },
+              {
+                "parts": [
+                  {
+                    "kind": "arith",
+                    "expr": {
+                      "kind": "binary",
+                      "op": "div",
+                      "lhs": {
+                        "kind": "var",
+                        "name": "x"
+                      },
+                      "rhs": {
+                        "kind": "var",
+                        "name": "y"
+                      }
+                    },
+                    "quoted": false
+                  }
+                ]
+              },
+              {
+                "parts": [
+                  {
+                    "kind": "arith",
+                    "expr": {
+                      "kind": "binary",
+                      "op": "rem",
+                      "lhs": {
+                        "kind": "var",
+                        "name": "x"
+                      },
+                      "rhs": {
+                        "kind": "var",
+                        "name": "y"
+                      }
+                    },
+                    "quoted": false
+                  }
+                ]
+              },
+              {
+                "parts": [
+                  {
+                    "kind": "arith",
+                    "expr": {
+                      "kind": "binary",
+                      "op": "shl",
+                      "lhs": {
+                        "kind": "var",
+                        "name": "x"
+                      },
+                      "rhs": {
+                        "kind": "var",
+                        "name": "y"
+                      }
+                    },
+                    "quoted": false
+                  }
+                ]
+              },
+              {
+                "parts": [
+                  {
+                    "kind": "arith",
+                    "expr": {
+                      "kind": "binary",
+                      "op": "shr",
+                      "lhs": {
+                        "kind": "var",
+                        "name": "x"
+                      },
+                      "rhs": {
+                        "kind": "var",
+                        "name": "y"
+                      }
+                    },
+                    "quoted": false
+                  }
+                ]
+              }
+            ],
+            "assignments": [],
+            "redirects": [],
+            "span": {
+              "start": 0,
+              "end": 1
+            }
+          }
+        ]
+      },
+      "rest": []
+    },
+    {
+      "first": {
+        "negated": false,
+        "stages": [
+          {
+            "kind": "call",
+            "tool": {
+              "kind": "builtin",
+              "name": "echo"
+            },
+            "argv": [
+              {
+                "parts": [
+                  {
+                    "kind": "lit",
+                    "text": "echo",
+                    "quoted": false
+                  }
+                ]
+              },
+              {
+                "parts": [
+                  {
+                    "kind": "arith",
+                    "expr": {
+                      "kind": "cond",
+                      "cond": {
+                        "kind": "var",
+                        "name": "p"
+                      },
+                      "then": {
+                        "kind": "assign",
+                        "name": "q",
+                        "op": "add",
+                        "value": {
+                          "kind": "num",
+                          "value": 2
+                        }
+                      },
+                      "other": {
+                        "kind": "binary",
+                        "op": "or",
+                        "lhs": {
+                          "kind": "binary",
+                          "op": "and",
+                          "lhs": {
+                            "kind": "var",
+                            "name": "p"
+                          },
+                          "rhs": {
+                            "kind": "assign",
+                            "name": "w",
+                            "op": null,
+                            "value": {
+                              "kind": "num",
+                              "value": 1
+                            }
+                          }
+                        },
+                        "rhs": {
+                          "kind": "num",
+                          "value": 4
+                        }
+                      }
+                    },
+                    "quoted": false
+                  }
+                ]
+              }
+            ],
+            "assignments": [],
+            "redirects": [],
+            "span": {
+              "start": 0,
+              "end": 1
+            }
+          }
+        ]
+      },
+      "rest": []
+    },
+    {
+      "first": {
+        "negated": false,
+        "stages": [
+          {
+            "kind": "call",
+            "tool": null,
+            "argv": [],
+            "assignments": [
+              [
+                "v",
+                {
+                  "parts": [
+                    {
+                      "kind": "capture",
+                      "body": [
+                        {
+                          "first": {
+                            "negated": false,
+                            "stages": [
+                              {
+                                "kind": "call",
+                                "tool": {
+                                  "kind": "builtin",
+                                  "name": "echo"
+                                },
+                                "argv": [
+                                  {
+                                    "parts": [
+                                      {
+                                        "kind": "lit",
+                                        "text": "echo",
+                                        "quoted": false
+                                      }
+                                    ]
+                                  },
+                                  {
+                                    "parts": [
+                                      {
+                                        "kind": "arith",
+                                        "expr": {
+                                          "kind": "binary",
+                                          "op": "div",
+                                          "lhs": {
+                                            "kind": "num",
+                                            "value": 1
+                                          },
+                                          "rhs": {
+                                            "kind": "var",
+                                            "name": "z"
+                                          }
+                                        },
+                                        "quoted": false
+                                      }
+                                    ]
+                                  }
+                                ],
+                                "assignments": [],
+                                "redirects": [],
+                                "span": {
+                                  "start": 0,
+                                  "end": 1
+                                }
+                              }
+                            ]
+                          },
+                          "rest": []
+                        }
+                      ],
+                      "quoted": false
+                    }
+                  ]
+                }
+              ]
+            ],
+            "redirects": [],
+            "span": {
+              "start": 0,
+              "end": 1
+            }
+          }
+        ]
+      },
+      "rest": []
+    }
+  ],
+  "grants": {
+    "read": [],
+    "write": [],
+    "dynamic": false,
+    "native": []
+  },
+  "warnings": []
+}

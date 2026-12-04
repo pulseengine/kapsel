@@ -137,8 +137,12 @@ fn refusal(construct: &str) -> (&'static str, &'static str) {
             "assign the word to a variable first, then use it inside the operator",
         ),
         "arithmetic" => (
-            "arithmetic `$(( ))` and `(( ))` is not in kapsel's shell subset",
-            "compute the value outside the command and pass it as a literal",
+            "the arithmetic command `(( ))` is not in kapsel's shell subset",
+            "use `$(( ))` in a word instead: `x=$((x + 1))`, or test it: `[ \"$((x % 2))\" -eq 0 ]`",
+        ),
+        "arithmetic-word" => (
+            "quotes, `$(...)`, parameter operators, special parameters, `++`, `--` and `,` are not accepted inside `$(( ))`",
+            "assign the value to a variable first, then use the name: `n=${n:-0}; echo $((n + 1))`",
         ),
         "process-substitution" => (
             "process substitution `<( )` and `>( )` is not in kapsel's shell subset",
@@ -2083,6 +2087,46 @@ impl<'a> Parser<'a> {
                 _ => {}
             }
             i += 1;
+        }
+        // `$(( expr ))`: the expression is parsed here, so a malformed or
+        // unsupported one is reported before anything runs.
+        if let Some(e) = end.filter(|e| prefix == 3 && b[e - 2] == b')' && *e >= s + 5) {
+            let inner = &self.src[s + 3..e - 2];
+            match crate::arith::parse(inner) {
+                Ok(_) => {
+                    self.b.start_node(ARITH.into());
+                    self.token(ARITH_OPEN, 3);
+                    self.token(ARITH_TEXT, inner.len());
+                    self.token(ARITH_CLOSE, 2);
+                    self.b.finish_node();
+                }
+                Err(err) => {
+                    self.error_token(ERROR_TEXT, e - s);
+                    // One character at `at`, which may be several bytes.
+                    let one = |at: usize| {
+                        let n = self.src[at..].chars().next().map_or(1, char::len_utf8);
+                        (at + n).min(e)
+                    };
+                    match err {
+                        crate::arith::ArithError::Syntax(m, at) => {
+                            let at = s + 3 + at;
+                            self.syntax(
+                                format!("in `$(( ))`: {m}"),
+                                at,
+                                one(at),
+                                &[],
+                                Some("write an arithmetic expression: `$((a + 1))`"),
+                            );
+                        }
+                        crate::arith::ArithError::Unsupported(m, at) => {
+                            let at = s + 3 + at;
+                            let to = one(at);
+                            self.refuse_help("arithmetic-word", at, to, &m);
+                        }
+                    }
+                }
+            }
+            return;
         }
         self.error_token(ERROR_TEXT, end.unwrap_or(self.src.len()) - s);
         self.refuse("arithmetic", s, self.pos);

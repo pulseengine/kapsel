@@ -511,6 +511,12 @@ pub fn rm_danger(w: &PWord) -> Option<String> {
                 "begins with `${{{shown}...}}`, a parameter expansion that may be empty or unexpected"
             ));
         }
+        Some(PPart::Arith { .. }) => {
+            return Some(
+                "begins with an arithmetic expansion `$(( ))`, whose value kapsel does not know"
+                    .to_string(),
+            );
+        }
         Some(PPart::Lit { .. } | PPart::Glob { .. }) | None => {}
     }
     if w.parts

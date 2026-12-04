@@ -900,8 +900,8 @@ fn update_known(known: &mut Vec<(String, String)>, item: &ast::AndOrList) {
             known.push((a.name.clone(), value));
         }
     }
-    // `${X:=v}` / `${X=v}` in a value assigns X while the line expands: X is
-    // no longer known.
+    // `${X:=v}` / `${X=v}`, or `$((X = v))` and its compound forms, in a
+    // value assigns X while the line expands: X is no longer known.
     fn assigned_by_operators(parts: &[ast::WordPart], out: &mut Vec<String>) {
         for p in parts {
             match p {
@@ -910,6 +910,23 @@ fn update_known(known: &mut Vec<(String, String)>, item: &ast::AndOrList) {
                         out.push(name.clone());
                     }
                     assigned_by_operators(word, out);
+                }
+                ast::WordPart::Arith { expr } => {
+                    let mut stack = vec![expr];
+                    while let Some(e) = stack.pop() {
+                        match e {
+                            ast::Arith::Num { .. } | ast::Arith::Var { .. } => {}
+                            ast::Arith::Unary { arg, .. } => stack.push(arg),
+                            ast::Arith::Binary { lhs, rhs, .. } => stack.extend([&**lhs, &**rhs]),
+                            ast::Arith::Cond { cond, then, other } => {
+                                stack.extend([&**cond, &**then, &**other])
+                            }
+                            ast::Arith::Assign { name, value, .. } => {
+                                out.push(name.clone());
+                                stack.push(value);
+                            }
+                        }
+                    }
                 }
                 ast::WordPart::DoubleQuoted { parts } => assigned_by_operators(parts, out),
                 _ => {}
@@ -1819,7 +1836,12 @@ mod known_tests {
     /// line expands, so a value of X known from before is forgotten.
     #[test]
     fn an_assigning_operator_forgets_the_known_value() {
-        for src in ["Y=${X:=0}", "Y=\"${X=1}\""] {
+        for src in [
+            "Y=${X:=0}",
+            "Y=\"${X=1}\"",
+            "Y=$((X = 2))",
+            "Y=\"$((1 + (X += 1)))\"",
+        ] {
             let script = kapsel_syntax::parse(src).unwrap();
             let mut known = vec![("X".to_string(), String::new())];
             update_known(&mut known, &script.items[0]);

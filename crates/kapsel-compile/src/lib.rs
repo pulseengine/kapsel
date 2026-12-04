@@ -174,6 +174,7 @@ pub mod rule {
         BRACE_GROUP  = "KC-R25", "brace-group",     "`{ list; }`: the list in the current shell; status: its last command's";
         CASE_CMD     = "KC-R26", "case",           "`case w in p|p) b ;; ... esac`: `case-match` per clause, in order; the first match runs its body; status 0 with no match or an empty body";
         PARAM_OP     = "KC-R27", "param-op",        "`${name<op>word}` part: `param` before the call, its pipe in the part's slot; a 0 handle (`:?` / `?`) exits with status 2 (KC-R20 / KC-R21)";
+        ARITH        = "KC-R28", "arith",           "`$(( ))` part: the expression on the i64 stack, `arith-text` before the call, its pipe in the part's slot; a variable that is not a number, a zero divisor, INT64_MIN / -1 or % -1, or a shift count outside 0..=63 exits with status 2 (KC-R20 / KC-R21)";
     }
 }
 pub use rule::RULES;
@@ -208,6 +209,10 @@ pub const DECLINED: &[(&str, &str)] = &[
     (
         "KD-11",
         "`case` clause with no pattern, or a pattern with a `$(...)`",
+    ),
+    (
+        "KD-12",
+        "`$(( ))` expression deeper than 64 levels, or with an operator in a position it cannot take",
     ),
 ];
 

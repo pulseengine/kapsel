@@ -7,8 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kapsel_plan::{
-    AndOrOp, Call, PAndOr, PCaseClause, PIfBranch, PPart, PPipeline, PRedirect, PRedirectTarget,
-    PStage, PWord, Plan, RedirectOp, Span,
+    ARITH_MAX_DEPTH, AndOrOp, Arith, ArithOp, Call, PAndOr, PCaseClause, PIfBranch, PPart,
+    PPipeline, PRedirect, PRedirectTarget, PStage, PWord, Plan, RedirectOp, Span,
 };
 use wasm_encoder::{
     BlockType, CodeSection, ConstExpr, DataSection, EntityType, ExportKind, ExportSection,
@@ -35,7 +35,11 @@ pub(crate) const F_SITE: u32 = 8;
 /// are placeholders that [`Cx::finish`] maps to the real ones.
 pub(crate) const F_CASE_MATCH: u32 = 9;
 pub(crate) const F_PARAM: u32 = 10;
-pub(crate) const IMPORTS: [&str; 11] = [
+pub(crate) const F_ARITH_GET: u32 = 11;
+pub(crate) const F_ARITH_SET: u32 = 12;
+pub(crate) const F_ARITH_FAIL: u32 = 13;
+pub(crate) const F_ARITH_TEXT: u32 = 14;
+pub(crate) const IMPORTS: [&str; 15] = [
     "pipe",
     "call",
     "set-var",
@@ -47,7 +51,15 @@ pub(crate) const IMPORTS: [&str; 11] = [
     "site",
     "case-match",
     "param",
+    "arith-get",
+    "arith-set",
+    "arith-fail",
+    "arith-text",
 ];
+
+/// i64 locals are numbered from here while lowering; [`Cx::finish`] maps them
+/// to the indices after the i32 locals.
+const I64_LOCAL: u32 = 0x4000_0000;
 
 /// wasmparser's limit on locals per function.
 const MAX_LOCALS: u32 = 50_000;
@@ -61,12 +73,18 @@ pub(crate) fn lower(plan: &Plan) -> Result<(Vec<u8>, Vec<&'static str>), Compile
     cx.emit_list(&plan.body, Handle::Session, Handle::Session, None)?;
     cx.emit(Instruction::LocalGet(cx.status));
     cx.emit(Instruction::End);
-    if cx.locals > MAX_LOCALS {
+    if let Some(why) = cx.arith_declined.take() {
+        return Err(decline("arithmetic", None, why));
+    }
+    if cx.locals + cx.locals64 > MAX_LOCALS {
         return Err(CompileError::new(
             code::LIMIT,
             "plan",
             None,
-            format!("needs {} locals, the limit is {MAX_LOCALS}", cx.locals),
+            format!(
+                "needs {} locals, the limit is {MAX_LOCALS}",
+                cx.locals + cx.locals64
+            ),
         ));
     }
     if let Some(n) = cx.data.too_long {
@@ -200,6 +218,66 @@ fn select_redirect(r: &PRedirect, span: Option<Span>) -> Result<Rule, CompileErr
     }
 }
 
+/// KD-12: an expression deeper than [`ARITH_MAX_DEPTH`], or an operator in a
+/// position it cannot take (a binary operator as unary, `&&=`, ...). The
+/// parser produces neither; a hand-written plan can. Iterative, so a deep
+/// tree is measured without recursing.
+pub(crate) fn arith_shape(e: &Arith) -> Result<(), String> {
+    use ArithOp as O;
+    let mut stack = vec![(e, 1usize)];
+    while let Some((e, d)) = stack.pop() {
+        if d > ARITH_MAX_DEPTH {
+            return Err(format!(
+                "`$(( ))` expression deeper than {ARITH_MAX_DEPTH} levels"
+            ));
+        }
+        let bad =
+            |op: ArithOp, place: &str| Err(format!("`$(( ))` with {op:?} as a {place} operator"));
+        match e {
+            Arith::Num { .. } | Arith::Var { .. } => {}
+            Arith::Unary { op, arg } => {
+                if !matches!(op, O::Neg | O::Plus | O::Not | O::BitNot) {
+                    return bad(*op, "unary");
+                }
+                stack.push((arg, d + 1));
+            }
+            Arith::Binary { op, lhs, rhs } => {
+                if matches!(op, O::Neg | O::Plus | O::Not | O::BitNot) {
+                    return bad(*op, "binary");
+                }
+                stack.push((lhs, d + 1));
+                stack.push((rhs, d + 1));
+            }
+            Arith::Cond { cond, then, other } => {
+                stack.push((cond, d + 1));
+                stack.push((then, d + 1));
+                stack.push((other, d + 1));
+            }
+            Arith::Assign { op, value, .. } => {
+                if let Some(op) = op
+                    && !matches!(
+                        op,
+                        O::Mul
+                            | O::Div
+                            | O::Rem
+                            | O::Add
+                            | O::Sub
+                            | O::Shl
+                            | O::Shr
+                            | O::BitAnd
+                            | O::BitXor
+                            | O::BitOr
+                    )
+                {
+                    return bad(*op, "compound-assignment");
+                }
+                stack.push((value, d + 1));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn select_part(p: &PPart) -> Rule {
     match p {
         PPart::Lit { .. } => PART_LIT,
@@ -207,6 +285,7 @@ fn select_part(p: &PPart) -> Rule {
         PPart::Glob { .. } => PART_GLOB,
         PPart::Capture { .. } => CAPTURE,
         PPart::Param { .. } => PARAM_OP,
+        PPart::Arith { .. } => ARITH,
     }
 }
 
@@ -286,7 +365,8 @@ impl Data {
 
 /// Work that must run before a call, in word order: a `$(...)` body whose
 /// output handle is stored into `slot` (KC-R12), or a parameter operator
-/// whose result handle is (KC-R27).
+/// whose result handle is (KC-R27), or an arithmetic expansion
+/// whose result handle is (KC-R28).
 enum Capture<'a> {
     Body {
         slot: u32,
@@ -297,6 +377,10 @@ enum Capture<'a> {
         name: (u32, u32),
         op: u32,
         word: (u32, u32),
+    },
+    Arith {
+        slot: u32,
+        expr: &'a Arith,
     },
 }
 
@@ -324,6 +408,17 @@ struct Cx {
     uses_case: bool,
     /// A parameter operator was lowered: the module imports `param`.
     uses_param: bool,
+    /// i64 locals, numbered from [`I64_LOCAL`].
+    locals64: u32,
+    /// Which arithmetic host functions the lowered `$(( ))` parts call.
+    uses_arith_get: bool,
+    uses_arith_set: bool,
+    uses_arith_fail: bool,
+    uses_arith_text: bool,
+    /// The `option<s64>` return area of `arith-get`, allocated once.
+    arith_ret: Option<u32>,
+    /// Why a `$(( ))` part is declined (KD-12), if one is.
+    arith_declined: Option<String>,
 }
 
 impl Cx {
@@ -411,6 +506,22 @@ impl Cx {
                         op: param_op_index(*op),
                         word,
                     });
+                }
+                PPart::Arith { expr, quoted } => {
+                    // The decimal result arrives as a pipe, passed as a
+                    // `captured` part. A tree the parser would not produce
+                    // is declined before anything walks it (KD-12).
+                    self.data.put_u8(at + PART_DISC, 3);
+                    self.data.put_u8(at + PART_CAP_QUOTED, *quoted as u8);
+                    match arith_shape(expr) {
+                        Ok(()) => caps.push(Capture::Arith {
+                            slot: at + PART_CAP_PIPE,
+                            expr,
+                        }),
+                        Err(why) => {
+                            self.arith_declined.get_or_insert(why);
+                        }
+                    }
                 }
             }
         }
@@ -612,6 +723,7 @@ impl Cx {
                     op,
                     word,
                 } => self.emit_param(*slot, *name, *op, *word),
+                Capture::Arith { slot, expr } => self.emit_arith(*slot, expr),
             }
         }
         Ok(())
@@ -640,6 +752,233 @@ impl Cx {
         self.i32(slot);
         self.emit(Instruction::LocalGet(h));
         self.emit(Instruction::I32Store(mem(0)));
+    }
+
+    /// KC-R28. Evaluates a `$(( ))` expression on the i64 operand stack and
+    /// stores `arith-text`'s handle into the part's slot. Every error (a
+    /// variable that is not a number, division by zero, a division that
+    /// overflows, a shift count outside 0..=63) ends the innermost scope, or
+    /// the plan, with status 2, as `exit 2` would; `&&`, `||` and `?:`
+    /// evaluate only the operand that decides. The status is otherwise
+    /// unchanged.
+    fn emit_arith(&mut self, slot: u32, e: &Arith) {
+        self.fire(ARITH);
+        self.arith_expr(e);
+        self.uses_arith_text = true;
+        self.emit(Instruction::Call(F_ARITH_TEXT));
+        let h = self.new_local();
+        self.emit(Instruction::LocalSet(h));
+        self.i32(slot);
+        self.emit(Instruction::LocalGet(h));
+        self.emit(Instruction::I32Store(mem(0)));
+    }
+
+    /// An i64 local; [`Cx::finish`] maps it after the i32 locals.
+    fn new_local64(&mut self) -> u32 {
+        self.locals64 += 1;
+        I64_LOCAL + self.locals64 - 1
+    }
+
+    /// `arith-fail(fault)`, then the exit path with status 2.
+    fn arith_fail(&mut self, fault: u32) {
+        self.uses_arith_fail = true;
+        self.i32(fault);
+        self.emit(Instruction::Call(F_ARITH_FAIL));
+        self.i32(2);
+        self.emit_exit_with_top();
+    }
+
+    /// Pushes `$name`'s value; a value that is not a number (`none`, which
+    /// the host has reported) exits with status 2.
+    fn arith_get(&mut self, name: &str) {
+        self.uses_arith_get = true;
+        let ret = match self.arith_ret {
+            Some(r) => r,
+            None => {
+                let r = self.data.alloc(ARITH_RET_SIZE, ARITH_RET_ALIGN);
+                self.arith_ret = Some(r);
+                r
+            }
+        };
+        let (np, nl) = self.data.string(name);
+        self.i32(np);
+        self.i32(nl);
+        self.i32(ret);
+        self.emit(Instruction::Call(F_ARITH_GET));
+        self.i32(ret);
+        self.emit(Instruction::I32Load8U(mem8(ARITH_RET_DISC as u64)));
+        self.emit(Instruction::I32Eqz);
+        self.emit(Instruction::If(BlockType::Empty));
+        self.i32(2);
+        self.emit_exit_with_top();
+        self.emit(Instruction::End);
+        self.i32(ret);
+        self.emit(Instruction::I64Load(mem64(ARITH_RET_VALUE as u64)));
+    }
+
+    /// Pushes the value of `e`. Recursion is bounded by [`ARITH_MAX_DEPTH`]
+    /// (`arith_shape` declines deeper trees before this runs).
+    fn arith_expr(&mut self, e: &Arith) {
+        use Instruction as I;
+        let i64r = BlockType::Result(ValType::I64);
+        match e {
+            Arith::Num { value } => self.emit(I::I64Const(*value)),
+            Arith::Var { name } => self.arith_get(name),
+            Arith::Unary { op, arg } => {
+                if *op == ArithOp::Neg {
+                    self.emit(I::I64Const(0));
+                }
+                self.arith_expr(arg);
+                match op {
+                    ArithOp::Neg => self.emit(I::I64Sub),
+                    ArithOp::Not => {
+                        self.emit(I::I64Eqz);
+                        self.emit(I::I64ExtendI32U);
+                    }
+                    ArithOp::BitNot => {
+                        self.emit(I::I64Const(-1));
+                        self.emit(I::I64Xor);
+                    }
+                    // `+a`; `arith_shape` allows no other unary operator.
+                    _ => {}
+                }
+            }
+            Arith::Binary {
+                op: op @ (ArithOp::And | ArithOp::Or),
+                lhs,
+                rhs,
+            } => {
+                // `a && b`: 0 when a is 0, else (b != 0); `a || b`: 1 when
+                // a is not 0, else (b != 0). b runs only in the else arm.
+                self.arith_expr(lhs);
+                self.emit(I::I64Eqz);
+                if *op == ArithOp::Or {
+                    self.emit(I::I32Eqz);
+                }
+                self.emit(I::If(i64r));
+                self.emit(I::I64Const(if *op == ArithOp::And { 0 } else { 1 }));
+                self.emit(I::Else);
+                self.arith_expr(rhs);
+                self.emit(I::I64Const(0));
+                self.emit(I::I64Ne);
+                self.emit(I::I64ExtendI32U);
+                self.emit(I::End);
+            }
+            Arith::Binary { op, lhs, rhs } => {
+                self.arith_expr(lhs);
+                self.arith_expr(rhs);
+                self.arith_binop(*op);
+            }
+            Arith::Cond { cond, then, other } => {
+                self.arith_expr(cond);
+                self.emit(I::I64Const(0));
+                self.emit(I::I64Ne);
+                self.emit(I::If(i64r));
+                self.arith_expr(then);
+                self.emit(I::Else);
+                self.arith_expr(other);
+                self.emit(I::End);
+            }
+            Arith::Assign { name, op, value } => {
+                match op {
+                    Some(op) => {
+                        self.arith_get(name);
+                        self.arith_expr(value);
+                        self.arith_binop(*op);
+                    }
+                    None => self.arith_expr(value),
+                }
+                self.uses_arith_set = true;
+                let t = self.new_local64();
+                let (np, nl) = self.data.string(name);
+                self.emit(I::LocalSet(t));
+                self.i32(np);
+                self.i32(nl);
+                self.emit(I::LocalGet(t));
+                self.emit(I::Call(F_ARITH_SET));
+                self.emit(I::LocalGet(t));
+            }
+        }
+    }
+
+    /// A binary operator on the two i64 values on the stack (lhs below).
+    /// `/` and `%` check for a zero divisor and for INT64_MIN by -1; `<<`
+    /// and `>>` check that the count is in 0..=63 (an unsigned compare, so a
+    /// negative count fails too).
+    fn arith_binop(&mut self, op: ArithOp) {
+        use Instruction as I;
+        let cmp = |cx: &mut Self, i: Instruction<'static>| {
+            cx.emit(i);
+            cx.emit(I::I64ExtendI32U);
+        };
+        match op {
+            ArithOp::Add => self.emit(I::I64Add),
+            ArithOp::Sub => self.emit(I::I64Sub),
+            ArithOp::Mul => self.emit(I::I64Mul),
+            ArithOp::Div | ArithOp::Rem => {
+                let (l, r) = (self.new_local64(), self.new_local64());
+                self.emit(I::LocalSet(r));
+                self.emit(I::LocalSet(l));
+                self.emit(I::LocalGet(r));
+                self.emit(I::I64Eqz);
+                self.emit(I::If(BlockType::Empty));
+                self.arith_fail(ARITH_FAULT_DIV_ZERO);
+                self.emit(I::End);
+                self.emit(I::LocalGet(l));
+                self.emit(I::I64Const(i64::MIN));
+                self.emit(I::I64Eq);
+                self.emit(I::LocalGet(r));
+                self.emit(I::I64Const(-1));
+                self.emit(I::I64Eq);
+                self.emit(I::I32And);
+                self.emit(I::If(BlockType::Empty));
+                self.arith_fail(ARITH_FAULT_DIV_OVERFLOW);
+                self.emit(I::End);
+                self.emit(I::LocalGet(l));
+                self.emit(I::LocalGet(r));
+                self.emit(if op == ArithOp::Div {
+                    I::I64DivS
+                } else {
+                    I::I64RemS
+                });
+            }
+            ArithOp::Shl | ArithOp::Shr => {
+                let (l, r) = (self.new_local64(), self.new_local64());
+                self.emit(I::LocalSet(r));
+                self.emit(I::LocalSet(l));
+                self.emit(I::LocalGet(r));
+                self.emit(I::I64Const(64));
+                self.emit(I::I64GeU);
+                self.emit(I::If(BlockType::Empty));
+                self.arith_fail(ARITH_FAULT_SHIFT);
+                self.emit(I::End);
+                self.emit(I::LocalGet(l));
+                self.emit(I::LocalGet(r));
+                self.emit(if op == ArithOp::Shl {
+                    I::I64Shl
+                } else {
+                    I::I64ShrS
+                });
+            }
+            ArithOp::Lt => cmp(self, I::I64LtS),
+            ArithOp::Le => cmp(self, I::I64LeS),
+            ArithOp::Gt => cmp(self, I::I64GtS),
+            ArithOp::Ge => cmp(self, I::I64GeS),
+            ArithOp::Eq => cmp(self, I::I64Eq),
+            ArithOp::Ne => cmp(self, I::I64Ne),
+            ArithOp::BitAnd => self.emit(I::I64And),
+            ArithOp::BitXor => self.emit(I::I64Xor),
+            ArithOp::BitOr => self.emit(I::I64Or),
+            // Unary operators and the lazy `&&` / `||` never reach here:
+            // `arith_shape` declines them as binary or compound-assignment
+            // operators, and `arith_expr` lowers `&&` / `||` itself.
+            ArithOp::Neg
+            | ArithOp::Plus
+            | ArithOp::Not
+            | ArithOp::BitNot
+            | ArithOp::And
+            | ArithOp::Or => unreachable!("arith_shape declines {op:?} here"),
+        }
     }
 
     /// The exit path for a status on the value stack: it becomes `status`
@@ -1025,9 +1364,19 @@ impl Cx {
         // The optional imports in use, in IMPORTS order, each with its own
         // type; a placeholder index maps to its place among them. A plan that
         // uses none of them gives the same module as before they existed.
-        let optional: [(bool, u32, usize, Vec<ValType>); 2] = [
-            (self.uses_case, F_CASE_MATCH, 4, vec![ValType::I32]),
-            (self.uses_param, F_PARAM, 5, vec![ValType::I32]),
+        use ValType::{I32, I64};
+        let optional: [(bool, u32, Vec<ValType>, Vec<ValType>); 6] = [
+            (self.uses_case, F_CASE_MATCH, i32s(4), vec![I32]),
+            (self.uses_param, F_PARAM, i32s(5), vec![I32]),
+            (self.uses_arith_get, F_ARITH_GET, i32s(3), vec![]),
+            (
+                self.uses_arith_set,
+                F_ARITH_SET,
+                vec![I32, I32, I64],
+                vec![],
+            ),
+            (self.uses_arith_fail, F_ARITH_FAIL, i32s(1), vec![]),
+            (self.uses_arith_text, F_ARITH_TEXT, vec![I64], vec![I32]),
         ];
         let mut next_ty = 6;
         let mut next_fn = 9;
@@ -1036,7 +1385,7 @@ impl Cx {
             if !used {
                 continue;
             }
-            types.ty().function(i32s(params), results);
+            types.ty().function(params, results);
             imports.import(
                 HOST_INTERFACE,
                 IMPORTS[placeholder as usize],
@@ -1066,11 +1415,33 @@ impl Cx {
         exports.export("run", ExportKind::Func, f_run);
 
         let mut code = CodeSection::new();
-        let mut f = Function::new([(self.locals, ValType::I32)]);
+        // A plan without `$(( ))` declares no i64 locals, so its module is
+        // the same as before arithmetic existed.
+        let mut groups = vec![(self.locals, ValType::I32)];
+        if self.locals64 > 0 {
+            groups.push((self.locals64, ValType::I64));
+        }
+        let mut f = Function::new(groups);
+        let local = |l: u32| {
+            if l >= I64_LOCAL {
+                self.locals + (l - I64_LOCAL)
+            } else {
+                l
+            }
+        };
         for i in &self.code {
             match i {
                 Instruction::Call(p) if *p >= F_CASE_MATCH => {
                     f.instruction(&Instruction::Call(remap[p]));
+                }
+                Instruction::LocalGet(l) => {
+                    f.instruction(&Instruction::LocalGet(local(*l)));
+                }
+                Instruction::LocalSet(l) => {
+                    f.instruction(&Instruction::LocalSet(local(*l)));
+                }
+                Instruction::LocalTee(l) => {
+                    f.instruction(&Instruction::LocalTee(local(*l)));
                 }
                 _ => {
                     f.instruction(i);
@@ -1115,6 +1486,20 @@ fn mem(offset: u64) -> MemArg {
         align: 2,
         target: MemArgTarget::Memory(0),
         ordering: None,
+    }
+}
+
+fn mem8(offset: u64) -> MemArg {
+    MemArg {
+        align: 0,
+        ..mem(offset)
+    }
+}
+
+fn mem64(offset: u64) -> MemArg {
+    MemArg {
+        align: 3,
+        ..mem(offset)
     }
 }
 

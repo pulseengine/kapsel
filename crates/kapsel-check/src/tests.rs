@@ -52,7 +52,7 @@ const CASES: &[(&str, Severity, &str, &str)] = &[
     (
         "KS-R000",
         Severity::Refuse,
-        "echo $((1 + 2))",
+        "echo ${X/a/b}",
         "true && echo hi",
     ),
     (
@@ -768,9 +768,10 @@ fn r016_does_not_name_stdin() {
 
 #[test]
 fn the_help_example_check_can_fail() {
-    // A help example with arithmetic, refused with KS-R000. (The pre-review
-    // KS-R011 help used a brace group, which v0.4 accepts.)
-    let src = "cmd || exit $((1 + 2))";
+    // A help example with a construct outside the subset, refused with
+    // KS-R000. (The pre-review KS-R011 help used a brace group, and later
+    // arithmetic; v0.4 accepts both.)
+    let src = "cmd || exit ${X/a/b}";
     assert!(
         rules(src).contains(&"KS-R000".to_string()),
         "{:?}",
@@ -1584,11 +1585,18 @@ fn rm_danger_names_every_kind_of_word_part() {
             word: PWord { parts: vec![] },
             quoted: false,
         },
+        PPart::Arith {
+            expr: kapsel_plan::Arith::Var { name: "X".into() },
+            quoted: false,
+        },
     ];
     for p in &all {
         let kind = match p {
             PPart::Lit { .. } | PPart::Glob { .. } => "literal-like",
-            PPart::Var { .. } | PPart::Capture { .. } | PPart::Param { .. } => "expansion",
+            PPart::Var { .. }
+            | PPart::Capture { .. }
+            | PPart::Param { .. }
+            | PPart::Arith { .. } => "expansion",
         };
         let danger = crate::args::rm_danger(&PWord {
             parts: vec![p.clone()],

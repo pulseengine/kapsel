@@ -2,13 +2,13 @@
   {
     "rule": "KS-R000",
     "severity": "refuse",
-    "message": "`arithmetic` is outside kapsel's shell subset and is refused: arithmetic: arithmetic `$(( ))` and `(( ))` is not in kapsel's shell subset",
+    "message": "`param-operator` is outside kapsel's shell subset and is refused: param-operator: this parameter operator is not in kapsel's shell subset",
     "span": {
       "start": 5,
-      "end": 15
+      "end": 13
     },
-    "excerpt": "$((1 + 2))",
-    "help": "compute the value outside the command and pass it as a literal",
+    "excerpt": "${X/a/b}",
+    "help": "use sed to replace text in the value",
     "notes": [
       "kapsel runs a small, fully parsed subset of POSIX sh; anything outside it is refused instead of guessed at (REQ-KS-010)"
     ]

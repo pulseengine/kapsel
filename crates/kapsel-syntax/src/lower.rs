@@ -500,6 +500,18 @@ impl Lower {
                         .unwrap_or_default();
                     parts.push(WordPart::Param { name });
                 }
+                ARITH => {
+                    let text = n
+                        .children_with_tokens()
+                        .filter_map(NodeOrToken::into_token)
+                        .find(|t| t.kind() == ARITH_TEXT)
+                        .map(|t| t.text().to_string())
+                        .unwrap_or_default();
+                    match crate::arith::parse(&text) {
+                        Ok(expr) => parts.push(WordPart::Arith { expr }),
+                        Err(e) => self.bug(&n, &format!("arithmetic the parser accepted: {e:?}")),
+                    }
+                }
                 PARAM_OP => {
                     let mut name = String::new();
                     let mut op = None;

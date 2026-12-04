@@ -882,8 +882,12 @@ impl Cx {
             Arith::Assign { name, op, value } => {
                 match op {
                     Some(op) => {
-                        self.arith_get(name);
+                        // As dash: the value first, then the name is read.
                         self.arith_expr(value);
+                        let v = self.new_local64();
+                        self.emit(I::LocalSet(v));
+                        self.arith_get(name);
+                        self.emit(I::LocalGet(v));
                         self.arith_binop(*op);
                     }
                     None => self.arith_expr(value),

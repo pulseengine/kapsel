@@ -988,7 +988,8 @@ fn number_sites(plan: &Plan) -> BTreeMap<usize, u32> {
         }
     }
     /// `$(( ))`: one site per variable read, in evaluation order (left
-    /// operand first; a compound assignment reads its name before its value).
+    /// operand first; a compound assignment evaluates its value, then reads its
+    /// name, as dash does).
     fn arith_sites(e: &Arith, m: &mut BTreeMap<usize, u32>) {
         match e {
             Arith::Num { .. } => {}
@@ -1007,11 +1008,11 @@ fn number_sites(plan: &Plan) -> BTreeMap<usize, u32> {
                 arith_sites(other, m);
             }
             Arith::Assign { op, value, .. } => {
+                arith_sites(value, m);
                 if op.is_some() {
                     let k = m.len() as u32;
                     m.insert(e as *const _ as usize, k);
                 }
-                arith_sites(value, m);
             }
         }
     }
@@ -1089,6 +1090,9 @@ impl SState {
 
 struct Spec<'p> {
     sites: BTreeMap<usize, u32>,
+    /// Negative control only: a compound assignment reads its name before
+    /// its value, the order dash does not use.
+    read_first: bool,
     _plan: &'p Plan,
 }
 
@@ -1358,23 +1362,34 @@ impl Spec<'_> {
                 }
                 out
             }),
+            // dash (arith_yacc.c, assignment()): the value is evaluated
+            // first; a compound assignment then reads the name.
+            // `read_first` is the negative control's wrong order.
             Arith::Assign { op, value, .. } => {
-                let old = match op {
-                    Some(_) => self.arith_read(s, self.sites[&(e as *const _ as usize)]),
-                    None => vec![(s, k64(0))],
+                let site = self.sites.get(&(e as *const _ as usize)).copied();
+                let read = |s: SState| match (op, site) {
+                    (Some(_), Some(k)) => self.arith_read(s, k),
+                    _ => vec![(s, k64(0))],
                 };
-                then(old, &|s, old| {
-                    then(self.arith(s, value), &|s, v| {
-                        let assigned = match op {
-                            Some(op) => Self::arith_op(s, *op, old.clone(), v),
-                            None => vec![(s, v)],
-                        };
-                        then(assigned, &|mut s, v| {
-                            s.trace.push(Ev::ArithSet(v.clone()));
-                            vec![(s, v)]
-                        })
+                let combine = |s: SState, old: T, v: T| {
+                    let assigned = match op {
+                        Some(op) => Self::arith_op(s, *op, old, v),
+                        None => vec![(s, v)],
+                    };
+                    then(assigned, &|mut s, v| {
+                        s.trace.push(Ev::ArithSet(v.clone()));
+                        vec![(s, v)]
                     })
-                })
+                };
+                if self.read_first {
+                    then(read(s), &|s, old| {
+                        then(self.arith(s, value), &|s, v| combine(s, old.clone(), v))
+                    })
+                } else {
+                    then(self.arith(s, value), &|s, v| {
+                        then(read(s), &|s, old| combine(s, old, v.clone()))
+                    })
+                }
             }
         }
     }
@@ -1677,9 +1692,10 @@ impl Spec<'_> {
     }
 }
 
-fn exec_spec(plan: &Plan) -> Vec<(Run, bool)> {
+fn exec_spec_with(plan: &Plan, read_first: bool) -> Vec<(Run, bool)> {
     let spec = Spec {
         sites: number_sites(plan),
+        read_first,
         _plan: plan,
     };
     let start = SState {
@@ -1737,8 +1753,12 @@ fn differ(a: &[Ev], b: &[Ev]) -> P {
 /// The status-logic obligation for one plan: some implementation path and
 /// some in-bound specification path, both possible, with different traces.
 fn status_obligation(plan: &Plan, ops: &[Op]) -> (P, usize, usize) {
+    status_obligation_with(plan, ops, false)
+}
+
+fn status_obligation_with(plan: &Plan, ops: &[Op], read_first: bool) -> (P, usize, usize) {
     let imp = exec_wasm(ops);
-    let spec = exec_spec(plan);
+    let spec = exec_spec_with(plan, read_first);
     let mut disj = Vec::new();
     for i in &imp {
         for (s, bounded) in &spec {
@@ -2605,5 +2625,17 @@ fn negative_control_arith_checks_are_refuted() {
             Verdict::Unsat { .. } => panic!("a wrong `$(( ))` lowering ({name}) was proven"),
             Verdict::Other(e) => panic!("no verdict: {e}"),
         }
+    }
+    // The order of a compound assignment: against the emitted code, a
+    // specification that reads `q` before evaluating `q += (q = r)`'s value
+    // must be refuted, so the proof tells the two orders apart.
+    let (p, _, _) = status_obligation_with(&plan, &base, true);
+    let text = script(&["negative control: compound read first".to_string()], &p);
+    match solve(&text, "negative control") {
+        Verdict::Sat(model) => {
+            eprintln!("negative control compound read first: SAT, counterexample {model:?}");
+        }
+        Verdict::Unsat { .. } => panic!("the read-first compound order was proven equal"),
+        Verdict::Other(e) => panic!("no verdict: {e}"),
     }
 }

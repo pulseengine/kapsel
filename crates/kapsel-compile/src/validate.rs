@@ -417,8 +417,9 @@ impl Expected {
             Arith::Assign { name, op, value } => {
                 let v = match op {
                     Some(op) => {
-                        let old = self.arith_var(name);
+                        // sh evaluates the value, then reads the name.
                         let v = self.arith(value);
+                        let old = self.arith_var(name);
                         self.arith_op(*op, old, v)
                     }
                     None => self.arith(value),

@@ -349,8 +349,13 @@
                         "name": "q",
                         "op": "add",
                         "value": {
-                          "kind": "num",
-                          "value": 2
+                          "kind": "assign",
+                          "name": "q",
+                          "op": null,
+                          "value": {
+                            "kind": "var",
+                            "name": "r"
+                          }
                         }
                       },
                       "other": {

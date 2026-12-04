@@ -408,6 +408,7 @@ fn binop(o: &str) -> Option<(ArithOp, u8)> {
 /// Parses the text between `$((` and `))`.
 pub fn parse(text: &str) -> Result<Arith, ArithError> {
     let toks = lex(text)?;
+    same_name_dollar_and_assign(&toks)?;
     let mut p = P { toks, pos: 0 };
     let (e, _) = p.assign(0)?;
     match p.peek() {
@@ -417,4 +418,34 @@ pub fn parse(text: &str) -> Result<Arith, ArithError> {
             p.at(),
         )),
     }
+}
+
+/// sh substitutes `$x` and `${x}` as text when the expression is expanded,
+/// before any assignment in it runs, so `(x = 5) + $x` reads the old `x`
+/// where a plain `x` would read 5. kapsel evaluates `$x` like `x`, at its
+/// place, so an expression that both assigns a name and reads it through
+/// `$` is refused.
+fn same_name_dollar_and_assign(toks: &[(Tok, usize)]) -> Result<(), ArithError> {
+    for (i, (t, _)) in toks.iter().enumerate() {
+        let Tok::Name(name) = t else { continue };
+        let Some((Tok::Op(o), _)) = toks.get(i + 1) else {
+            continue;
+        };
+        if !ASSIGN_OPS.contains(o) {
+            continue;
+        }
+        if let Some((_, at)) = toks
+            .iter()
+            .find(|(t, _)| matches!(t, Tok::Dollar(n) if n == name))
+        {
+            return Err(ArithError::Unsupported(
+                format!(
+                    "`${name}` is read in an expression that also assigns `{name}`; \
+                     sh reads `${name}` before the assignment runs: write `{name}` without `$`"
+                ),
+                *at,
+            ));
+        }
+    }
+    Ok(())
 }

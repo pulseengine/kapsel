@@ -445,15 +445,21 @@ impl Shell {
     /// surrounding blanks. Anything else is reported and gives `None`.
     pub fn arith_get(&mut self, name: &str) -> Option<i64> {
         let value = self.var_value(name);
-        let v = parse_arith_int(&value);
-        if v.is_none() {
-            let mut err = self.stderr.clone();
-            err_line(
-                &mut err,
-                &format!("kapsel: arithmetic: `{name}` is not a number: `{value}`"),
-            );
+        match parse_arith_int(&value) {
+            Ok(v) => Some(v),
+            Err(e) => {
+                let why = match e {
+                    ArithValueError::NotANumber => "is not a number",
+                    ArithValueError::OutOfRange => "is out of the signed 64-bit range",
+                };
+                let mut err = self.stderr.clone();
+                err_line(
+                    &mut err,
+                    &format!("kapsel: arithmetic: `{name}` {why}: `{value}`"),
+                );
+                None
+            }
         }
-        v
     }
 
     pub fn arith_set(&mut self, name: &str, value: i64) {
@@ -1000,14 +1006,27 @@ fn one(t: &Tok, c: char) -> bool {
 /// it tries, of (candidate length + 1) * (pattern length + 1).
 pub const TRIM_BUDGET: u64 = 20_000_000;
 
+/// Why a variable's value is not an integer for `$(( ))`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArithValueError {
+    /// Not a decimal, octal or hex constant.
+    NotANumber,
+    /// A constant outside the signed 64-bit range.
+    OutOfRange,
+}
+
 /// A variable's value as `$(( ))` reads it (dash: strtoimax with base 0,
-/// then nothing but blanks): empty or blank is 0; otherwise an optional
-/// sign and a decimal, octal (leading 0) or hex (0x) constant. Too large a
-/// magnitude gives the largest (or smallest) value, as strtoimax does.
-pub fn parse_arith_int(s: &str) -> Option<i64> {
-    let t = s.trim_matches(|c| matches!(c, ' ' | '\t' | '\n'));
+/// then nothing but blanks, through atomax): empty or blank is 0; otherwise
+/// an optional sign and a decimal, octal (leading 0) or hex (0x) constant,
+/// with leading and trailing white space (space, tab, newline, vertical
+/// tab, form feed, carriage return) ignored. A magnitude outside the signed
+/// 64-bit range is an error, as dash's "Illegal number"; only a constant
+/// written in the expression saturates.
+pub fn parse_arith_int(s: &str) -> Result<i64, ArithValueError> {
+    use ArithValueError::*;
+    let t = s.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r'));
     if t.is_empty() {
-        return Some(0);
+        return Ok(0);
     }
     let (neg, body) = match t.as_bytes()[0] {
         b'-' => (true, &t[1..]),
@@ -1022,22 +1041,25 @@ pub fn parse_arith_int(s: &str) -> Option<i64> {
         (10, body)
     };
     if digits.is_empty() {
-        return None;
+        return Err(NotANumber);
     }
     let mut mag: u128 = 0;
     for c in digits.chars() {
-        let d = c.to_digit(radix)?;
+        let d = c.to_digit(radix).ok_or(NotANumber)?;
+        // Capped above every in-range magnitude, so it cannot overflow.
         mag = (mag * radix as u128 + d as u128).min(1u128 << 64);
     }
-    Some(if neg {
-        if mag > i64::MAX as u128 {
-            i64::MIN
-        } else {
-            -(mag as i64)
+    if neg {
+        match mag {
+            m if m <= i64::MAX as u128 => Ok(-(m as i64)),
+            m if m == 1u128 << 63 => Ok(i64::MIN),
+            _ => Err(OutOfRange),
         }
+    } else if mag <= i64::MAX as u128 {
+        Ok(mag as i64)
     } else {
-        mag.min(i64::MAX as u128) as i64
-    })
+        Err(OutOfRange)
+    }
 }
 
 /// `${x%p}`, `${x%%p}`, `${x#p}`, `${x##p}`: the value with the shortest or

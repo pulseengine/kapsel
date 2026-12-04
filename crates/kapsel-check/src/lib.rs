@@ -623,6 +623,24 @@ impl Cx<'_> {
                             "assign the command's output to a variable first (`v=$(cmd)`), \
                              then use `\"$v\"` as the pattern",
                         );
+                    } else if let Some(what) = pattern_side_effect(&p.parts) {
+                        // sh expands a clause's patterns one at a time and
+                        // stops at the first match; kapsel expands them all
+                        // first, so one that can fail or assign would run
+                        // where sh skips it.
+                        self.refuse(
+                            R000,
+                            format!(
+                                "`{}`: {what} in a `case` pattern runs even when an earlier \
+                                 pattern of the clause matches, where sh skips it",
+                                excerpt(self.source, p.span).trim()
+                            ),
+                            p.span,
+                        );
+                        self.help(
+                            "compute the value into a variable first (`v=$((n + 1))`), \
+                             then use `\"$v\"` as the pattern",
+                        );
                     }
                 }
                 let words: Vec<&ast::Word> = std::iter::once(&k.word)
@@ -663,6 +681,7 @@ impl Cx<'_> {
                 .collect();
             let assigned: Vec<&str> = s.assignments.iter().map(|a| a.name.as_str()).collect();
             self.check_assigning_operators(&words, &assigned);
+            self.check_assignment_order(s);
         }
         let assignments: Vec<(String, PWord)> = s
             .assignments
@@ -1006,6 +1025,105 @@ impl Cx<'_> {
             }
         }
     }
+    /// sh expands a command's assignments left to right, each seeing the
+    /// ones before it (`X=1 Y=$((X+1))` gives Y=2, with or without a command
+    /// word). kapsel runs every `$(( ))`, parameter operator and `$(...)`
+    /// of the command before it sets any of the assignments, so one of them
+    /// in a later value that reads a name an earlier assignment sets would
+    /// see the old value: that is refused. A plain `$X` in a later value is
+    /// expanded in order and stays accepted. For `$(...)` the body's source
+    /// text is searched for `$X` / `${X`, which can refuse a body that only
+    /// quotes the name; that errs on the side of refusing.
+    fn check_assignment_order(&mut self, s: &ast::SimpleCommand) {
+        fn reads(
+            parts: &[ast::WordPart],
+            earlier: &[&str],
+            source: &str,
+            span: ast::Span,
+        ) -> Option<String> {
+            for p in parts {
+                let found = match p {
+                    ast::WordPart::ParamOp { name, word, .. } => {
+                        if earlier.contains(&name.as_str()) {
+                            Some(name.clone())
+                        } else {
+                            // The operator's word expands when the operator
+                            // runs, also before the assignments.
+                            word.iter().find_map(|w| match w {
+                                ast::WordPart::Param { name }
+                                    if earlier.contains(&name.as_str()) =>
+                                {
+                                    Some(name.clone())
+                                }
+                                _ => None,
+                            })
+                        }
+                    }
+                    ast::WordPart::Arith { expr } => {
+                        let mut stack = vec![expr];
+                        let mut hit = None;
+                        while let Some(e) = stack.pop() {
+                            match e {
+                                ast::Arith::Num { .. } => {}
+                                ast::Arith::Var { name } | ast::Arith::Assign { name, .. }
+                                    if earlier.contains(&name.as_str()) =>
+                                {
+                                    hit = Some(name.clone());
+                                    break;
+                                }
+                                ast::Arith::Var { .. } => {}
+                                ast::Arith::Assign { value, .. } => stack.push(value),
+                                ast::Arith::Unary { arg, .. } => stack.push(arg),
+                                ast::Arith::Binary { lhs, rhs, .. } => {
+                                    stack.push(rhs);
+                                    stack.push(lhs);
+                                }
+                                ast::Arith::Cond { cond, then, other } => {
+                                    stack.push(other);
+                                    stack.push(then);
+                                    stack.push(cond);
+                                }
+                            }
+                        }
+                        hit
+                    }
+                    ast::WordPart::CommandSubst { .. } => {
+                        let text = excerpt(source, span);
+                        earlier
+                            .iter()
+                            .find(|n| mentions_param(&text, n))
+                            .map(|n| n.to_string())
+                    }
+                    ast::WordPart::DoubleQuoted { parts } => reads(parts, earlier, source, span),
+                    _ => None,
+                };
+                if found.is_some() {
+                    return found;
+                }
+            }
+            None
+        }
+        let names: Vec<&str> = s.assignments.iter().map(|a| a.name.as_str()).collect();
+        for (i, a) in s.assignments.iter().enumerate().skip(1) {
+            let earlier = &names[..i];
+            if let Some(name) = reads(&a.value.parts, earlier, self.source, a.value.span) {
+                self.refuse(
+                    R000,
+                    format!(
+                        "`{}={}` reads `{name}`, which an earlier assignment in the same command sets; kapsel expands `$(( ))`, parameter operators and `$(...)` before it sets the assignments, so the value would differ from sh",
+                        a.name,
+                        excerpt(self.source, a.value.span).trim()
+                    ),
+                    a.value.span,
+                );
+                self.help(format!(
+                    "put the assignments on separate lines: `{name}=...; {}=...`",
+                    a.name
+                ));
+            }
+        }
+    }
+
     fn lower_redirect(&mut self, r: &ast::Redirect, handled: bool) -> PRedirect {
         use ast::RedirectOp as Op;
         let fd = r.fd.unwrap_or(match r.op {
@@ -1678,3 +1796,35 @@ fn glob_text(g: &ast::GlobPart) -> String {
 
 #[cfg(test)]
 mod tests;
+
+/// Whether `text` holds `$name` (not followed by more of a name) or
+/// `${name` followed by `}` or an operator character.
+fn mentions_param(text: &str, name: &str) -> bool {
+    let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let plain = format!("${name}");
+    let braced = format!("${{{name}");
+    text.match_indices(&plain)
+        .any(|(i, m)| !text[i + m.len()..].starts_with(ident))
+        || text
+            .match_indices(&braced)
+            .any(|(i, m)| !text[i + m.len()..].starts_with(ident))
+}
+
+/// A `case` pattern part that can stop the script or assign while it
+/// expands: `$(( ))` (an error or an assignment), `${x:=w}`, `${x=w}`,
+/// `${x:?w}` and `${x?w}`.
+fn pattern_side_effect(parts: &[ast::WordPart]) -> Option<&'static str> {
+    parts.iter().find_map(|p| match p {
+        ast::WordPart::Arith { .. } => Some("`$(( ))`"),
+        ast::WordPart::ParamOp {
+            op:
+                ast::ParamOp::Assign
+                | ast::ParamOp::AssignUnset
+                | ast::ParamOp::Error
+                | ast::ParamOp::ErrorUnset,
+            ..
+        } => Some("a parameter operator that assigns or stops"),
+        ast::WordPart::DoubleQuoted { parts } => pattern_side_effect(parts),
+        _ => None,
+    })
+}

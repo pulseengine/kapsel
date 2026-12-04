@@ -1945,7 +1945,12 @@ impl<'a> Parser<'a> {
                             .count();
                     }
                     Some(d) if d.is_ascii_digit() => i += 2,
-                    _ => return Err((i, 2.min(z - i).max(1), assign_first.to_string())),
+                    _ => {
+                        // `$` and the character after it, which may be several
+                        // bytes long: a span must end on a character boundary.
+                        let next = self.char_at(i + 1).map_or(0, char::len_utf8);
+                        return Err((i, (1 + next).min(z - i).max(1), assign_first.to_string()));
+                    }
                 },
                 '*' | '?' | '[' if !op.is_trim() && !message && ctx == Ctx::Word => {
                     return Err((

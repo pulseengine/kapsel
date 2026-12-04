@@ -134,3 +134,13 @@ fn truncated_goldens() {
     }
     assert!(n > 1000);
 }
+
+/// Found by `shell_char_soup` in CI: the refusal of `$` followed by a
+/// character that is not a name inside `${name<op>word}` spanned two bytes,
+/// which split a multi-byte character. Each span must end on a boundary.
+#[test]
+fn param_word_refusal_span_ends_on_a_char_boundary() {
+    for src in ["${0##$é}", "${x:-$π}", "${x%$é}", "${x:-$\u{1F600}}"] {
+        check(src).unwrap_or_else(|e| panic!("{src:?}: {e}"));
+    }
+}

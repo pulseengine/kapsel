@@ -452,7 +452,7 @@ artifacts:
   - id: REQ-KS-027
     type: requirement
     title: "The subset widens to if, parameter operators, brace groups, arithmetic and case"
-    status: approved
+    status: verified
     release: v0.4.0
     description: >
       The v0.3.0 workflow scan read 2,977 run: blocks across the fleet with no parser crash, and
@@ -461,7 +461,8 @@ artifacts:
       (94). v0.4.0 adds all five to the parser, check stage and compiler (owner, 2026-11-28).
       `${x:?message}` becomes the fix KS-R017 suggests, and arithmetic is 64-bit, proven with
       ordeal against shell semantics as the compiler's other rules are. Refusal rules that apply
-      inside the new constructs keep their planted tests.
+      inside the new constructs keep their planted tests. On the same snapshot, the scanner at
+      15d625f plans 89 fleet blocks where 058e1b3 plans 56, with 0 crashes (docs/scanner-phase0.md).
     fields:
       priority: must
       category: functional

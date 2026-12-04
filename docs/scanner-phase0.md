@@ -99,6 +99,30 @@ brace groups are outside the first shell. The rules the plan names as the point 
 scanner are KS-R001 (64 findings), KS-R003 (5) and KS-R011 (22 warnings). Rerun after each
 parser addition to watch the plan count rise.
 
+## Fleet result after the v0.4 subset (REQ-KS-027)
+
+The same snapshot of 26 repositories, scanned on 2026-12-04 by `kapsel-scan` built at
+058e1b3 (main before v0.4) and at 15d625f (main with `if`, `{ }`, `case`, the POSIX
+parameter operators and `$(( ))`). The 058e1b3 build plans 56 fleet blocks where the table
+above, from 533534a, has 53.
+
+| Build | run: blocks | plan | refused | not-shell | crash |
+|---|---:|---:|---:|---:|---:|
+| 058e1b3 | 2913 | 56 | 2852 | 5 | **0** |
+| 15d625f | 2913 | **89** | 2819 | 5 | **0** |
+
+- `if`, `brace-group`, `arithmetic` and `case` no longer appear among the refused
+  constructs.
+- `param-operator` still appears 110 times. These are bash forms outside POSIX, not one of
+  the 13 POSIX operators. A sample of 43 distinct sites found three kinds: array subscripts
+  (`${a[@]}`, `${a[0]}`, `${a[*]}`, 27 sites), substrings (`${x:0:7}`, 10) and pattern
+  replacement (`${x//a/b}`, 6).
+- Most refusals are now rules, not syntax. KS-R009 (a native tool such as `cargo`)
+  accounts for 4129 findings. It counts more than before, because the checker now reaches
+  commands inside `if` and `{ }` bodies. KS-R005 (`set -euo pipefail`) accounts for 706.
+- KS-R000 fell from 2976 to 755 findings. Its leading constructs are `syntax` (185),
+  `param-operator` (110), `compound-redirect` (98) and `param-word` (74).
+
 Reproduce with `kapsel-scan --rule run-blocks --repos-in <dir of repository checkouts> --json`.
 The snapshots are not committed.
 

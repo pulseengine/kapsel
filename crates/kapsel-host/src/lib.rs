@@ -160,6 +160,15 @@ impl wit::Host for HostState {
     fn bind_item(&mut self, name: String, list: u32, index: u32) -> wasmtime::Result<()> {
         self.shell.bind_item(&name, list, index).map_err(trap)
     }
+
+    fn case_match(
+        &mut self,
+        subject: wit::Word,
+        patterns: Vec<wit::Word>,
+    ) -> wasmtime::Result<bool> {
+        let ps: Vec<WWord> = patterns.iter().map(|w| word(w)).collect();
+        self.shell.case_match(&word(&subject), &ps).map_err(trap)
+    }
 }
 
 impl Session {

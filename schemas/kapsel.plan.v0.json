@@ -175,6 +175,27 @@
       ],
       "type": "object"
     },
+    "PCaseClause": {
+      "properties": {
+        "body": {
+          "items": {
+            "$ref": "#/$defs/PAndOr"
+          },
+          "type": "array"
+        },
+        "patterns": {
+          "items": {
+            "$ref": "#/$defs/PWord"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "patterns",
+        "body"
+      ],
+      "type": "object"
+    },
     "PIfBranch": {
       "properties": {
         "body": {
@@ -477,6 +498,50 @@
           "required": [
             "kind",
             "branches"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`{ list; }`: the list in the current shell; its status is the last\ncommand's.",
+          "properties": {
+            "body": {
+              "items": {
+                "$ref": "#/$defs/PAndOr"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "brace",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "body"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "`case word in pattern|pattern) list ;; ... esac`: the word is expanded\nonce, without field splitting or pathname expansion; the first clause\nwith a matching pattern runs its body. With no match, or an empty\nbody, the status is 0.",
+          "properties": {
+            "clauses": {
+              "items": {
+                "$ref": "#/$defs/PCaseClause"
+              },
+              "type": "array"
+            },
+            "kind": {
+              "const": "case",
+              "type": "string"
+            },
+            "word": {
+              "$ref": "#/$defs/PWord"
+            }
+          },
+          "required": [
+            "kind",
+            "word",
+            "clauses"
           ],
           "type": "object"
         }

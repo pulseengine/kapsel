@@ -108,9 +108,9 @@ fn is_name_char(c: char) -> bool {
 /// Message and help for each refused construct.
 fn refusal(construct: &str) -> (&'static str, &'static str) {
     match construct {
-        "case" => (
-            "`case` statements are not in kapsel's shell subset",
-            "compare with test: `[ \"$x\" = value ] && cmd`",
+        "case-fallthrough" => (
+            "`;&` and `;;&` (run on into the next `case` branch) are not in kapsel's shell subset",
+            "end each branch with `;;` and repeat in it the commands the next branch would run",
         ),
         "function-definition" => (
             "function definitions are not in kapsel's shell subset",
@@ -119,10 +119,6 @@ fn refusal(construct: &str) -> (&'static str, &'static str) {
         "subshell" => (
             "subshells `( ... )` are not in kapsel's shell subset",
             "write the commands without the parentheses; `cd dir && cmd` keeps a cd scoped to one line",
-        ),
-        "brace-group" => (
-            "brace groups `{ ...; }` are not in kapsel's shell subset",
-            "write the commands without the braces and redirect each one",
         ),
         "backquote" => (
             "backquote command substitution is not in kapsel's shell subset",
@@ -192,7 +188,7 @@ fn refusal(construct: &str) -> (&'static str, &'static str) {
             "redirect to /dev/null instead: 2>/dev/null",
         ),
         "compound-redirect" => (
-            "redirections on a whole loop or `if` are not in kapsel's shell subset yet",
+            "redirections on a whole loop, `if`, `case` or `{ }` group are not in kapsel's shell subset yet",
             "pipe into it (`cat file | while read l; do ...; done`) or redirect the commands inside it",
         ),
         "array-assignment" => (
@@ -566,6 +562,10 @@ impl<'a> Parser<'a> {
                 }
                 break;
             }
+            // `;&` ends a `case` branch (refused there), even an empty one.
+            if !top && self.at(";&") {
+                break;
+            }
             if !self.can_start_command() {
                 self.unexpected(&["command"]);
                 continue;
@@ -579,7 +579,7 @@ impl<'a> Parser<'a> {
             }
             let p = self.past_blanks();
             let r = &self.src[p..];
-            if r.starts_with(";;") || r.starts_with(')') {
+            if r.starts_with(";;") || r.starts_with(')') || (!top && r.starts_with(";&")) {
                 if top {
                     self.skip_blanks();
                     self.unexpected(&[]);
@@ -741,11 +741,11 @@ impl<'a> Parser<'a> {
             }
             Some("case") => {
                 self.case_cmd();
-                false
+                true
             }
             Some("{") => {
                 self.brace_group(true);
-                false
+                true
             }
             Some("function") => {
                 self.function_kw();
@@ -1213,16 +1213,25 @@ impl<'a> Parser<'a> {
         self.refuse("subshell", s, self.pos);
     }
 
+    /// `{ list; }`. With `record` it is a command in the subset (BRACE_GROUP);
+    /// without, the body of an already refused function definition.
     fn brace_group(&mut self, record: bool) {
         let s = self.pos;
-        self.b.start_node(ERROR.into());
+        self.b
+            .start_node(if record { BRACE_GROUP } else { ERROR }.into());
         self.kw("{");
-        self.sub_list();
+        let n = self.sub_list();
+        if record && n == 0 && !self.eof() {
+            self.syntax(
+                "`{` needs at least one command before `}`",
+                s,
+                s + 1,
+                &["command"],
+                None,
+            );
+        }
         self.expect_kw("}", (s, s + 1), "{");
         self.b.finish_node();
-        if record {
-            self.refuse("brace-group", s, self.pos);
-        }
     }
 
     /// Consumes reserved word `k` or reports it missing.
@@ -1296,7 +1305,7 @@ impl<'a> Parser<'a> {
     fn case_cmd(&mut self) {
         let s = self.pos;
         let op = (s, s + 4);
-        self.b.start_node(ERROR.into());
+        self.b.start_node(CASE_CMD.into());
         self.kw("case");
         self.skip_blanks();
         if self.at_word_start() {
@@ -1316,40 +1325,75 @@ impl<'a> Parser<'a> {
                     self.kw("esac");
                     break;
                 }
+                self.b.start_node(CASE_CLAUSE.into());
                 if self.at("(") {
                     self.token(LPAREN, 1);
                 }
+                let mut patterns = 0;
+                let mut pipe_at = None;
                 loop {
                     self.skip_blanks();
                     if !self.at_word_start() {
                         break;
                     }
                     self.word();
+                    patterns += 1;
+                    pipe_at = None;
                     self.skip_blanks();
                     if self.at("|") && !self.at("||") {
+                        pipe_at = Some(self.pos);
                         self.token(PIPE, 1);
                     } else {
                         break;
                     }
                 }
+                if let Some(p) = pipe_at {
+                    self.syntax(
+                        "expected a pattern after `|` in `case`",
+                        p,
+                        p + 1,
+                        &["pattern"],
+                        Some("a `|` separates two patterns: `a|b) cmd ;;`"),
+                    );
+                }
                 self.skip_blanks();
+                if patterns == 0 && !self.eof() {
+                    let found = self.found();
+                    let p = self.pos;
+                    self.syntax(
+                        format!("expected a pattern in `case`, found {found}"),
+                        p,
+                        p + self.op_len().max(1),
+                        &["pattern"],
+                        Some("a branch starts with a pattern and `)`: `a|b) cmd ;;`"),
+                    );
+                }
                 if self.at(")") {
                     self.token(RPAREN, 1);
                 } else {
                     self.expected_here(&[")"], op, "case");
+                    self.b.finish_node();
                     break;
                 }
                 self.sub_list();
-                if self.at(";;") {
+                self.linebreak();
+                self.skip_blanks();
+                if self.at(";;&") || self.at(";&") {
+                    let f = self.pos;
+                    let n = if self.at(";;&") { 3 } else { 2 };
+                    self.error_token(ERROR_TEXT, n);
+                    self.refuse("case-fallthrough", f, f + n);
+                } else if self.at(";;") {
                     self.token(DSEMI, 2);
                 } else if self.peek_reserved() != Some("esac") {
                     self.expected_here(&[";;", "esac"], op, "case");
+                    self.b.finish_node();
                     break;
                 }
+                self.b.finish_node();
             }
         }
         self.b.finish_node();
-        self.refuse("case", s, self.pos);
     }
 
     fn double_bracket(&mut self) {

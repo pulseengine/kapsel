@@ -10,8 +10,8 @@
 
 use kapsel_ast as ast;
 use kapsel_plan::{
-    Call, CheckOutcome, Finding, Grants, PAndOr, PIfBranch, PLAN_SCHEMA, PPart, PPipeline,
-    PRedirect, PRedirectTarget, PStage, PWord, Plan, Refusal, Severity, Tool,
+    Call, CheckOutcome, Finding, Grants, PAndOr, PCaseClause, PIfBranch, PLAN_SCHEMA, PPart,
+    PPipeline, PRedirect, PRedirectTarget, PStage, PWord, Plan, Refusal, Severity, Tool,
 };
 use sha2::{Digest, Sha256};
 
@@ -588,6 +588,49 @@ impl Cx<'_> {
                     branches,
                     else_body,
                 }
+            }
+            ast::Command::Brace(g) => {
+                if contains_cd(&g.body) {
+                    self.cd_seen = true;
+                }
+                PStage::Brace {
+                    body: self.lower_list(&g.body, false),
+                }
+            }
+            ast::Command::Case(k) => {
+                if k.clauses.iter().any(|c| contains_cd(&c.body)) {
+                    self.cd_seen = true;
+                }
+                // A `$(...)` in a pattern runs only when the clauses before
+                // it do not match; the compiler does not lower that (KD-11),
+                // so it is refused here, before anything runs.
+                for p in k.clauses.iter().flat_map(|c| &c.patterns) {
+                    if has_command_subst(p) {
+                        self.refuse(
+                            R000,
+                            format!(
+                                "`{}`: a `$(...)` in a `case` pattern is not in kapsel's shell \
+                                 subset",
+                                excerpt(self.source, p.span).trim()
+                            ),
+                            p.span,
+                        );
+                        self.help(
+                            "assign the command's output to a variable first (`v=$(cmd)`), \
+                             then use `\"$v\"` as the pattern",
+                        );
+                    }
+                }
+                let word = self.lower_word(&k.word);
+                let clauses = k
+                    .clauses
+                    .iter()
+                    .map(|c| PCaseClause {
+                        patterns: c.patterns.iter().map(|p| self.lower_word(p)).collect(),
+                        body: self.lower_list(&c.body, false),
+                    })
+                    .collect();
+                PStage::Case { word, clauses }
             }
         }
     }
@@ -1372,6 +1415,8 @@ fn contains_cd(items: &[ast::AndOrList]) -> bool {
             ast::Command::For(f) => contains_cd(&f.body),
             ast::Command::While(w) => contains_cd(&w.condition) || contains_cd(&w.body),
             ast::Command::If(i) => i.lists().into_iter().any(contains_cd),
+            ast::Command::Brace(g) => contains_cd(&g.body),
+            ast::Command::Case(k) => k.clauses.iter().any(|c| contains_cd(&c.body)),
         }
     }
     items.iter().any(|i| {
@@ -1396,6 +1441,18 @@ fn ends_with_cd(item: &ast::AndOrList) -> Option<ast::Span> {
         }
         _ => None,
     }
+}
+
+/// True when the word has a `$(...)`, quoted or not.
+fn has_command_subst(w: &ast::Word) -> bool {
+    fn part(p: &ast::WordPart) -> bool {
+        match p {
+            ast::WordPart::CommandSubst { .. } => true,
+            ast::WordPart::DoubleQuoted { parts } => parts.iter().any(part),
+            _ => false,
+        }
+    }
+    w.parts.iter().any(part)
 }
 
 /// True when the word has an unquoted expansion that may be empty or split.

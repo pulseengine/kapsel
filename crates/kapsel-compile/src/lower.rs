@@ -7,8 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kapsel_plan::{
-    AndOrOp, Call, PAndOr, PIfBranch, PPart, PPipeline, PRedirect, PRedirectTarget, PStage, PWord,
-    Plan, RedirectOp, Span,
+    AndOrOp, Call, PAndOr, PCaseClause, PIfBranch, PPart, PPipeline, PRedirect, PRedirectTarget,
+    PStage, PWord, Plan, RedirectOp, Span,
 };
 use wasm_encoder::{
     BlockType, CodeSection, ConstExpr, DataSection, EntityType, ExportKind, ExportSection,
@@ -30,8 +30,9 @@ pub(crate) const F_BIND_ITEM: u32 = 5;
 pub(crate) const F_SCOPE_PUSH: u32 = 6;
 pub(crate) const F_SCOPE_POP: u32 = 7;
 pub(crate) const F_SITE: u32 = 8;
-const F_RUN: u32 = 9;
-pub(crate) const IMPORTS: [&str; 9] = [
+/// Imported only by a plan with a `case`; `run` follows the imports.
+pub(crate) const F_CASE_MATCH: u32 = 9;
+pub(crate) const IMPORTS: [&str; 10] = [
     "pipe",
     "call",
     "set-var",
@@ -41,6 +42,7 @@ pub(crate) const IMPORTS: [&str; 9] = [
     "scope-push",
     "scope-pop",
     "site",
+    "case-match",
 ];
 
 /// wasmparser's limit on locals per function.
@@ -125,6 +127,24 @@ fn select_stage(s: &PStage) -> Result<Rule, CompileError> {
             ))
         }
         PStage::If { .. } => Ok(IF_CMD),
+        PStage::Brace { body } if body.is_empty() => Err(decline(
+            "brace-group",
+            None,
+            "`{ }` group with an empty body",
+        )),
+        PStage::Brace { .. } => Ok(BRACE_GROUP),
+        PStage::Case { clauses, .. }
+            if clauses
+                .iter()
+                .flat_map(|c| &c.patterns)
+                .any(|p| p.parts.iter().any(|x| matches!(x, PPart::Capture { .. }))) =>
+        {
+            Err(decline("case", None, "`case` pattern with a `$(...)`"))
+        }
+        PStage::Case { clauses, .. } if clauses.iter().any(|c| c.patterns.is_empty()) => {
+            Err(decline("case", None, "`case` clause with no pattern"))
+        }
+        PStage::Case { .. } => Ok(CASE_CMD),
     }
 }
 
@@ -279,6 +299,8 @@ struct Cx {
     /// The next command's `site` id: commands are numbered in the pre-order
     /// walk of `kapsel_plan::Plan::commands`.
     next_site: u32,
+    /// A `case` was lowered: the module imports `case-match`.
+    uses_case: bool,
 }
 
 impl Cx {
@@ -514,6 +536,9 @@ impl Cx {
                 branches,
                 else_body,
             } => self.emit_if(branches, else_body.as_deref(), stdin, stdout, span),
+            // KC-R25: the body in the current scope; its last status stands.
+            PStage::Brace { body } => self.emit_list(body, stdin, stdout, span),
+            PStage::Case { word, clauses } => self.emit_case(word, clauses, stdin, stdout, span),
         }
     }
 
@@ -825,6 +850,62 @@ impl Cx {
         Ok(())
     }
 
+    /// KC-R26. The word's `$(...)` bodies run once (KC-R12); then each
+    /// clause calls `case-match` with the word and its patterns, and the
+    /// first that matches runs its body. With no match, or an empty body,
+    /// the status is 0.
+    fn emit_case(
+        &mut self,
+        word: &PWord,
+        clauses: &[PCaseClause],
+        stdin: Handle,
+        stdout: Handle,
+        span: Option<Span>,
+    ) -> Result<(), CompileError> {
+        self.uses_case = true;
+        let mut caps = Vec::new();
+        let (sp, sl) = self.word(word, &mut caps);
+        self.emit_captures(&caps, stdin, span)?;
+        self.case_chain(sp, sl, clauses, stdin, stdout, span)
+    }
+
+    fn case_chain(
+        &mut self,
+        sp: u32,
+        sl: u32,
+        clauses: &[PCaseClause],
+        stdin: Handle,
+        stdout: Handle,
+        span: Option<Span>,
+    ) -> Result<(), CompileError> {
+        let Some((first, rest)) = clauses.split_first() else {
+            self.i32(0);
+            self.emit(Instruction::LocalSet(self.status));
+            return Ok(());
+        };
+        let mut caps = Vec::new();
+        let (pp, pl) = self.word_list(&first.patterns, &mut caps);
+        if !caps.is_empty() {
+            return Err(decline("case", span, "`case` pattern with a `$(...)`"));
+        }
+        self.i32(sp);
+        self.i32(sl);
+        self.i32(pp);
+        self.i32(pl);
+        self.emit(Instruction::Call(F_CASE_MATCH));
+        self.emit(Instruction::If(BlockType::Empty));
+        if first.body.is_empty() {
+            self.i32(0);
+            self.emit(Instruction::LocalSet(self.status));
+        } else {
+            self.emit_list(&first.body, stdin, stdout, span)?;
+        }
+        self.emit(Instruction::Else);
+        self.case_chain(sp, sl, rest, stdin, stdout, span)?;
+        self.emit(Instruction::End);
+        Ok(())
+    }
+
     // ---- module assembly ---------------------------------------------------
 
     fn finish(self) -> Vec<u8> {
@@ -838,9 +919,14 @@ impl Cx {
         types.ty().function([], []); // 5: scope-push, scope-pop
 
         let mut imports = ImportSection::new();
-        for (name, ty) in IMPORTS.iter().zip([0, 1, 2, 3, 4, 2, 5, 5, 3]) {
+        if self.uses_case {
+            types.ty().function(i32s(4), [ValType::I32]); // 6: case-match
+        }
+        let n = if self.uses_case { 10 } else { 9 };
+        for (name, ty) in IMPORTS.iter().zip([0, 1, 2, 3, 4, 2, 5, 5, 3, 6]).take(n) {
             imports.import(HOST_INTERFACE, name, EntityType::Function(ty));
         }
+        let f_run = n as u32;
 
         let mut funcs = FunctionSection::new();
         funcs.function(0);
@@ -857,7 +943,7 @@ impl Cx {
 
         let mut exports = ExportSection::new();
         exports.export("memory", ExportKind::Memory, 0);
-        exports.export("run", ExportKind::Func, F_RUN);
+        exports.export("run", ExportKind::Func, f_run);
 
         let mut code = CodeSection::new();
         let mut f = Function::new([(self.locals, ValType::I32)]);

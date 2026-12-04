@@ -299,6 +299,47 @@ impl Shell {
         })
     }
 
+    /// One `case` clause test (POSIX 2.9.4.3, 2.13): the subject and each
+    /// pattern are expanded without field splitting or pathname expansion.
+    /// In a pattern, unquoted text (glob parts, unquoted literals, the values
+    /// of unquoted parameters and captures) is pattern text, in which a
+    /// backslash makes the next character literal; quoted text matches
+    /// itself. So a bracket expression split by quotes (`[a"-"c]`) keeps its
+    /// quoted members literal.
+    pub fn case_match(&self, subject: &WWord, patterns: &[WWord]) -> R<bool> {
+        let s: Vec<char> = self.expand_nosplit(subject)?.chars().collect();
+        for p in patterns {
+            let mut pat: Vec<(char, bool)> = Vec::new();
+            for part in p {
+                match part {
+                    WPart::Lit(t, quoted) => pat.extend(t.chars().map(|c| (c, !quoted))),
+                    WPart::Glob(g) => pat.extend(g.chars().map(|c| (c, true))),
+                    other => {
+                        let (val, quoted) = self.part_value(other)?.unwrap();
+                        if quoted {
+                            pat.extend(val.chars().map(|c| (c, false)));
+                        } else {
+                            let mut it = val.chars();
+                            while let Some(c) = it.next() {
+                                match (c, it.clone().next()) {
+                                    ('\\', Some(n)) => {
+                                        it.next();
+                                        pat.push((n, false));
+                                    }
+                                    _ => pat.push((c, true)),
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if fnmatch(&pat, &s) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Concatenates the parts; no field splitting, no globbing.
     pub fn expand_nosplit(&self, w: &WWord) -> R<String> {
         let mut out = String::new();
@@ -702,75 +743,152 @@ pub fn errstr(e: &io::Error) -> String {
     }
 }
 
-/// fnmatch over (char, active) pattern elements; `active` marks unquoted glob chars.
-pub fn fnmatch(p: &[(char, bool)], s: &[char]) -> bool {
-    match p.first() {
-        None => s.is_empty(),
-        Some(&('*', true)) => (0..=s.len()).any(|i| fnmatch(&p[1..], &s[i..])),
-        Some(&('?', true)) => !s.is_empty() && fnmatch(&p[1..], &s[1..]),
-        Some(&('[', true)) => {
-            if s.is_empty() {
-                return false;
-            }
-            // find the end of the bracket expression
-            let mut i = 1;
-            let neg = matches!(p.get(i), Some(&('!', _)) | Some(&('^', _)));
-            if neg {
-                i += 1;
-            }
-            let start = i;
-            let mut end = None;
-            let mut j = i;
-            while j < p.len() {
-                if p[j].0 == '[' && p.get(j + 1).map(|x| x.0) == Some(':') {
-                    // skip a class
-                    let mut k = j + 2;
-                    while k + 1 < p.len() && !(p[k].0 == ':' && p[k + 1].0 == ']') {
-                        k += 1;
-                    }
-                    j = k + 2;
+/// One element of a parsed pattern. Every element but `Star` matches exactly
+/// one character.
+#[derive(Debug)]
+enum Tok {
+    Char(char),
+    Any,
+    Star,
+    /// A bracket expression: `neg` for `[!...]` / `[^...]`.
+    Class {
+        neg: bool,
+        items: Vec<Item>,
+    },
+}
+
+#[derive(Debug)]
+enum Item {
+    Char(char),
+    Range(char, char),
+    Named(String),
+}
+
+/// Parses (char, active) pattern elements; `active` marks pattern characters
+/// (unquoted), the others match themselves. Inside a bracket expression the
+/// closing `]`, a leading `!` or `^`, a range `-` and a `[:class:]` must be
+/// active; an inactive character is a literal member. A `[` with no closing
+/// `]` matches itself.
+fn tokens(p: &[(char, bool)]) -> Vec<Tok> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < p.len() {
+        match p[i] {
+            ('*', true) => out.push(Tok::Star),
+            ('?', true) => out.push(Tok::Any),
+            ('[', true) => {
+                if let Some((tok, next)) = bracket(p, i) {
+                    out.push(tok);
+                    i = next;
                     continue;
                 }
-                if p[j].0 == ']' && j > start {
-                    end = Some(j);
-                    break;
-                }
-                j += 1;
+                out.push(Tok::Char('['));
             }
-            let Some(end) = end else {
-                return s[0] == '[' && fnmatch(&p[1..], &s[1..]);
-            };
-            let set: Vec<char> = p[start..end].iter().map(|x| x.0).collect();
-            let c = s[0];
-            let mut matched = false;
-            let mut k = 0;
-            while k < set.len() {
-                if set[k] == '['
-                    && set.get(k + 1) == Some(&':')
-                    && let Some(close) = (k + 2..set.len().saturating_sub(1))
-                        .find(|&m| set[m] == ':' && set[m + 1] == ']')
-                {
-                    let name: String = set[k + 2..close].iter().collect();
-                    matched |= class_match(&name, c);
-                    k = close + 2;
-                    continue;
-                }
-                if k + 2 < set.len() && set[k + 1] == '-' {
-                    if set[k] <= c && c <= set[k + 2] {
-                        matched = true;
-                    }
-                    k += 3;
-                } else {
-                    if set[k] == c {
-                        matched = true;
-                    }
-                    k += 1;
-                }
-            }
-            matched != neg && fnmatch(&p[end + 1..], &s[1..])
+            (c, _) => out.push(Tok::Char(c)),
         }
-        Some(&(c, _)) => !s.is_empty() && s[0] == c && fnmatch(&p[1..], &s[1..]),
+        i += 1;
     }
+    out
+}
+
+/// The bracket expression starting at `p[at]` (an active `[`), and the index
+/// after its closing `]`; `None` when it is not closed.
+fn bracket(p: &[(char, bool)], at: usize) -> Option<(Tok, usize)> {
+    let mut i = at + 1;
+    let neg = matches!(p.get(i), Some(&('!', true)) | Some(&('^', true)));
+    if neg {
+        i += 1;
+    }
+    let start = i;
+    let class_end = |k: usize| -> Option<usize> {
+        if p[k] == ('[', true) && p.get(k + 1).map(|x| x.0) == Some(':') {
+            (k + 2..p.len().saturating_sub(1)).find(|&m| p[m].0 == ':' && p[m + 1].0 == ']')
+        } else {
+            None
+        }
+    };
+    let mut j = start;
+    let end = loop {
+        if j >= p.len() {
+            return None;
+        }
+        if let Some(close) = class_end(j) {
+            j = close + 2;
+            continue;
+        }
+        if p[j] == (']', true) && j > start {
+            break j;
+        }
+        j += 1;
+    };
+    let mut items = Vec::new();
+    let mut k = start;
+    while k < end {
+        if let Some(close) = class_end(k).filter(|&c| c < end) {
+            items.push(Item::Named(p[k + 2..close].iter().map(|x| x.0).collect()));
+            k = close + 2;
+            continue;
+        }
+        if k + 2 < end && p[k + 1] == ('-', true) {
+            items.push(Item::Range(p[k].0, p[k + 2].0));
+            k += 3;
+        } else {
+            items.push(Item::Char(p[k].0));
+            k += 1;
+        }
+    }
+    Some((Tok::Class { neg, items }, end + 1))
+}
+
+fn one(t: &Tok, c: char) -> bool {
+    match t {
+        Tok::Char(x) => *x == c,
+        Tok::Any => true,
+        Tok::Star => false,
+        Tok::Class { neg, items } => {
+            let hit = items.iter().any(|it| match it {
+                Item::Char(x) => *x == c,
+                Item::Range(a, b) => *a <= c && c <= *b,
+                Item::Named(n) => class_match(n, c),
+            });
+            hit != *neg
+        }
+    }
+}
+
+/// fnmatch over (char, active) pattern elements; `active` marks pattern
+/// characters. Iterative: every element but `*` matches one character, so on
+/// a mismatch it is enough to retry from the last `*` one character further
+/// on. Time is at most len(pattern) * len(subject), with no recursion.
+pub fn fnmatch(p: &[(char, bool)], s: &[char]) -> bool {
+    let toks = tokens(p);
+    let (mut ti, mut si) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while si < s.len() {
+        if let Some(t) = toks.get(ti) {
+            if matches!(t, Tok::Star) {
+                star = Some((ti, si));
+                ti += 1;
+                continue;
+            }
+            if one(t, s[si]) {
+                ti += 1;
+                si += 1;
+                continue;
+            }
+        }
+        match star {
+            Some((st, ss)) => {
+                star = Some((st, ss + 1));
+                ti = st + 1;
+                si = ss + 1;
+            }
+            None => return false,
+        }
+    }
+    toks[ti.min(toks.len())..]
+        .iter()
+        .all(|t| matches!(t, Tok::Star))
 }
 
 pub fn class_match(name: &str, c: char) -> bool {
@@ -790,3 +908,6 @@ pub fn class_match(name: &str, c: char) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod fnmatch_tests;

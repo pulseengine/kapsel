@@ -1,1 +1,1 @@
-case x in a) echo hi;; esac
+echo $((1 + 2))

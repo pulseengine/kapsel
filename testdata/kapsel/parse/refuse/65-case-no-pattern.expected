@@ -1,0 +1,4 @@
+error[syntax] 10..11 ")"
+  message: syntax: expected a pattern in `case`, found `)`
+  expected: pattern
+  help: a branch starts with a pattern and `)`: `a|b) cmd ;;`

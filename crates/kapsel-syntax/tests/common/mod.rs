@@ -111,6 +111,25 @@ impl Checker<'_> {
                         self.and_or(i, c.span, script);
                     }
                 }
+                Command::Brace(g) => {
+                    self.span("brace", g.span, Some(p.span), false);
+                    for i in &g.body {
+                        self.and_or(i, g.span, script);
+                    }
+                }
+                Command::Case(k) => {
+                    self.span("case", k.span, Some(p.span), false);
+                    self.word(&k.word, k.span, script, false);
+                    for c in &k.clauses {
+                        self.span("case-clause", c.span, Some(k.span), false);
+                        for w in &c.patterns {
+                            self.word(w, c.span, script, false);
+                        }
+                        for i in &c.body {
+                            self.and_or(i, c.span, script);
+                        }
+                    }
+                }
             }
         }
     }

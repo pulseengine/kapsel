@@ -67,13 +67,13 @@ KS-R000: construct outside kapsel's subset (refuse)
 
 kapsel parses a POSIX subset: pipes, redirection, `&&` and `||`, `;` and
 newlines, quoting, parameters, globs, heredocs, `$(...)`, `for`/`while`/`until`
-loops and `if`/`elif`/`else`. Anything else is refused before it can run, and
-the error names the construct, for example:
+loops, `if`/`elif`/`else`, `{ }` groups and `case`. Anything else is refused
+before it can run, and the error names the construct, for example:
 
     echo `date`          # backquote
     (cd sub && make)     # subshell
     f() { echo hi; }     # function-definition
-    case $x in a) :;; esac  # case
+    echo $((1 + 2))      # arithmetic
     echo ${X:-default}   # param-operator
 
 Malformed input (an unterminated quote, a `|` with nothing after it) is

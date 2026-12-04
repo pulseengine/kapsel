@@ -142,6 +142,12 @@ kinds! {
     WHILE_LOOP,
     /// `if list; then list; [elif list; then list;] [else list;] fi`
     IF_CMD,
+    /// `{ list; }`
+    BRACE_GROUP,
+    /// `case word in pattern) list ;; ... esac`
+    CASE_CMD,
+    /// One `pattern|pattern) list ;;` branch of a `case`.
+    CASE_CLAUSE,
     /// A loop condition or body.
     LIST,
     /// A refused construct or malformed input; see the parse errors.

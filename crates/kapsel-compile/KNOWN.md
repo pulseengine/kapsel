@@ -5,7 +5,7 @@ moves, in either direction, until this file, the `KNOWN_WRONG` / `DECLINED` tabl
 `src/lib.rs` and the pinned numbers in the test change together.
 
 Known-wrong count: 0
-Declined count: 8
+Declined count: 10
 
 ## Known wrong (compiled, differs from POSIX `sh`)
 
@@ -48,6 +48,12 @@ Construct `while`. Test `kd8_while_empty_condition`.
 
 ### KD-9: `if` with no branch, or a branch with an empty condition
 Construct `if`. Test `kd9_if_empty_condition`.
+
+### KD-10: `{ }` group with an empty body
+Construct `brace-group`. Test `kd10_brace_empty_body`.
+
+### KD-11: `case` clause with no pattern, or a pattern with a `$(...)`
+Construct `case`. Test `kd11_case_without_pattern_or_with_capture_pattern`.
 
 ## Other failure codes
 

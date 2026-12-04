@@ -133,6 +133,26 @@ pub enum PStage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         else_body: Option<Vec<PAndOr>>,
     },
+    /// `{ list; }`: the list in the current shell; its status is the last
+    /// command's.
+    Brace {
+        body: Vec<PAndOr>,
+    },
+    /// `case word in pattern|pattern) list ;; ... esac`: the word is expanded
+    /// once, without field splitting or pathname expansion; the first clause
+    /// with a matching pattern runs its body. With no match, or an empty
+    /// body, the status is 0.
+    Case {
+        word: PWord,
+        clauses: Vec<PCaseClause>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PCaseClause {
+    pub patterns: Vec<PWord>,
+    pub body: Vec<PAndOr>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -279,7 +299,8 @@ impl Plan {
     /// WIT `site` ids (REQ-KS-060): and-or lists in order, pipeline stages in
     /// order, a command before the `$(...)` bodies in its words (command
     /// words, then redirections, then assignments), a `for`'s item words
-    /// before its body, a `while`/`until` condition before its body.
+    /// before its body, a `while`/`until` condition before its body, a `case`
+    /// word, then each clause's patterns and body in order.
     /// Assignment-only commands are included. The compiled component passes
     /// index `i` to `site` before running `commands()[i]`; the same walk over
     /// the normalized plan gives the same indices.
@@ -339,6 +360,14 @@ fn walk_pipeline<'a>(p: &'a PPipeline, out: &mut Vec<&'a Call>) {
                 }
                 if let Some(e) = else_body {
                     walk_list(e, out);
+                }
+            }
+            PStage::Brace { body } => walk_list(body, out),
+            PStage::Case { word, clauses } => {
+                walk_word(word, out);
+                for c in clauses {
+                    c.patterns.iter().for_each(|w| walk_word(w, out));
+                    walk_list(&c.body, out);
                 }
             }
         }
@@ -426,6 +455,14 @@ fn normalize_pipeline(p: &mut PPipeline) {
                 }
                 if let Some(e) = else_body {
                     e.iter_mut().for_each(normalize_and_or);
+                }
+            }
+            PStage::Brace { body } => body.iter_mut().for_each(normalize_and_or),
+            PStage::Case { word, clauses } => {
+                normalize_word(word);
+                for c in clauses {
+                    c.patterns.iter_mut().for_each(normalize_word);
+                    c.body.iter_mut().for_each(normalize_and_or);
                 }
             }
         }

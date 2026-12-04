@@ -1,0 +1,231 @@
+{
+  "items": [
+    {
+      "first": {
+        "negated": false,
+        "commands": [
+          {
+            "kind": "case",
+            "word": {
+              "parts": [
+                {
+                  "kind": "double_quoted",
+                  "parts": [
+                    {
+                      "kind": "param",
+                      "name": "mode"
+                    }
+                  ]
+                }
+              ],
+              "span": {
+                "start": 5,
+                "end": 12
+              }
+            },
+            "clauses": [
+              {
+                "patterns": [
+                  {
+                    "parts": [
+                      {
+                        "kind": "literal",
+                        "text": "build"
+                      }
+                    ],
+                    "span": {
+                      "start": 19,
+                      "end": 24
+                    }
+                  },
+                  {
+                    "parts": [
+                      {
+                        "kind": "literal",
+                        "text": "test"
+                      }
+                    ],
+                    "span": {
+                      "start": 27,
+                      "end": 31
+                    }
+                  }
+                ],
+                "body": [
+                  {
+                    "first": {
+                      "negated": false,
+                      "commands": [
+                        {
+                          "kind": "simple",
+                          "assignments": [],
+                          "words": [
+                            {
+                              "parts": [
+                                {
+                                  "kind": "literal",
+                                  "text": "echo"
+                                }
+                              ],
+                              "span": {
+                                "start": 37,
+                                "end": 41
+                              }
+                            },
+                            {
+                              "parts": [
+                                {
+                                  "kind": "literal",
+                                  "text": "run"
+                                }
+                              ],
+                              "span": {
+                                "start": 42,
+                                "end": 45
+                              }
+                            }
+                          ],
+                          "redirects": [],
+                          "span": {
+                            "start": 37,
+                            "end": 45
+                          }
+                        }
+                      ],
+                      "span": {
+                        "start": 37,
+                        "end": 45
+                      }
+                    },
+                    "rest": [],
+                    "span": {
+                      "start": 37,
+                      "end": 45
+                    }
+                  }
+                ],
+                "span": {
+                  "start": 18,
+                  "end": 52
+                }
+              },
+              {
+                "patterns": [
+                  {
+                    "parts": [
+                      {
+                        "kind": "single_quoted",
+                        "text": ""
+                      }
+                    ],
+                    "span": {
+                      "start": 55,
+                      "end": 57
+                    }
+                  }
+                ],
+                "body": [],
+                "span": {
+                  "start": 55,
+                  "end": 65
+                }
+              },
+              {
+                "patterns": [
+                  {
+                    "parts": [
+                      {
+                        "kind": "glob",
+                        "glob": {
+                          "kind": "star"
+                        }
+                      }
+                    ],
+                    "span": {
+                      "start": 68,
+                      "end": 69
+                    }
+                  }
+                ],
+                "body": [
+                  {
+                    "first": {
+                      "negated": false,
+                      "commands": [
+                        {
+                          "kind": "simple",
+                          "assignments": [],
+                          "words": [
+                            {
+                              "parts": [
+                                {
+                                  "kind": "literal",
+                                  "text": "echo"
+                                }
+                              ],
+                              "span": {
+                                "start": 75,
+                                "end": 79
+                              }
+                            },
+                            {
+                              "parts": [
+                                {
+                                  "kind": "literal",
+                                  "text": "other"
+                                }
+                              ],
+                              "span": {
+                                "start": 80,
+                                "end": 85
+                              }
+                            }
+                          ],
+                          "redirects": [],
+                          "span": {
+                            "start": 75,
+                            "end": 85
+                          }
+                        }
+                      ],
+                      "span": {
+                        "start": 75,
+                        "end": 85
+                      }
+                    },
+                    "rest": [],
+                    "span": {
+                      "start": 75,
+                      "end": 85
+                    }
+                  }
+                ],
+                "span": {
+                  "start": 68,
+                  "end": 85
+                }
+              }
+            ],
+            "span": {
+              "start": 0,
+              "end": 90
+            }
+          }
+        ],
+        "span": {
+          "start": 0,
+          "end": 90
+        }
+      },
+      "rest": [],
+      "span": {
+        "start": 0,
+        "end": 90
+      }
+    }
+  ],
+  "span": {
+    "start": 0,
+    "end": 90
+  }
+}

@@ -192,15 +192,25 @@ fn review4_bypasses_are_refused_and_its_false_refusals_are_not() {
     }
     // REQ-KS-029: `echo` / `printf` return 1 when writing fails (the status
     // model's M18 / M20), and a bare `exit` after them passes it on, so none
-    // of these is 0 in every outcome (v0.3.0 refused the first five;
+    // of these is 0 in every outcome (v0.3.0 refused the first four;
     // kapsel-cli's `tests/r001_search.rs` shows them exiting 1 on a broken
-    // pipe).
+    // pipe). Ones that write no byte, or onto `/dev/null`, cannot fail (M28,
+    // M29) and stay refused.
+    for rhs in [
+        "for i in a; do echo -n; exit; done",
+        "for i in a; do printf '%s'; exit; done",
+        "for i in a; do printf ''; exit; done",
+        "for i in a; do echo hi > /dev/null; exit; done",
+        "for i in a; do printf '%s\\n' x >> /dev/null; exit; done",
+    ] {
+        assert!(r001_refused(rhs), "{rhs:?}");
+    }
     for rhs in [
         "for i in a; do echo hi; exit; done",
-        "for i in a; do echo -n; exit; done",
+        "for i in a; do echo hi > /dev/null >&2; exit; done",
+        "for i in a; do printf %d x > /dev/null; exit; done",
         "for i in a; do printf x; exit; done",
         "for i in a; do printf -- '%-5.2s|%b|%c|%%\\c' x 'y\\n' z; exit; done",
-        "for i in a; do printf '%s'; exit; done",
         "for i in a; do printf '%*s' x y; exit; done",
         "for i in a; do printf '%.*s' x y; exit; done",
         "for i in a; do printf '%i' 1; exit; done",

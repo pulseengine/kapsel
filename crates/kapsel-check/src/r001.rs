@@ -144,14 +144,16 @@ pub struct Form {
 /// these. Two v0.3.0 examples moved to the near misses with REQ-KS-029
 /// (`echo hi; exit` and `printf '%s\n' x; exit` in a loop): the model gives
 /// `echo` and `printf` status 1 on a write error, and the bare `exit` passes
-/// it on (a broken pipe makes them exit 1).
+/// it on (a broken pipe makes them exit 1). `echo -n` and `printf '%s'` write
+/// nothing, and `> /dev/null` cannot fail (M28, M29): those stay refused.
 pub const FORMS: &[Form] = &[
     Form {
         id: "F01",
-        construct: "`true` or `:`, with any arguments, and only redirects that cannot fail (fd 1 \
+        construct: "`true` or `:`, with any arguments whose expansion cannot fail (a trim of a \
+                    long value can: KS-R001 model entry M27), and only redirects that cannot fail (fd 1 \
                     onto 2 or 2 onto 1, a heredoc, `/dev/null`)",
         refused: &["true", ":", "true x y", "true > /dev/null", ": 2>&1"],
-        kept: &[": > out.txt"],
+        kept: &[": > out.txt", "true \"${V%x}\""],
     },
     Form {
         id: "F02",
@@ -192,12 +194,16 @@ pub const FORMS: &[Form] = &[
         id: "F04",
         construct: "a bare `exit`, or one whose operand expands to nothing (an unquoted \
                     `$(true)`, or `$X` just after `X=`), after a command whose status is 0 \
-                    (`echo` and `printf` are not: a write error makes them 1)",
+                    (`echo` and `printf` are 0 only when they write nothing, or onto `/dev/null`: \
+                    a write error makes them 1)",
         refused: &[
             "for i in a; do X=1; exit; done",
             "for i in a; do X=; exit $X; done",
             "for i in a; do true; exit $(true); done",
             "for i in a; do true; exit $(false); done",
+            "for i in a; do echo -n; exit; done",
+            "for i in a; do printf '%s'; exit; done",
+            "for i in a; do echo hi > /dev/null; exit; done",
         ],
         kept: &[
             "exit",
@@ -278,12 +284,19 @@ pub const FORMS: &[Form] = &[
             "! for i in b; do cat a | exit; done",
             "! cat a | for i in a; do X=1; exit \"$X\"; done",
         ],
-        kept: &["! cat a", "! test -e a", "! test \"$V\"", "! export X"],
+        kept: &[
+            "! cat a",
+            "! test -e a",
+            "! test \"$V\"",
+            "! export X",
+            "! test x \"$@\"",
+        ],
     },
     Form {
         id: "F07",
         construct: "assignments with no command name and no `$(...)`, or whose last `$(...)` \
-                    always ends with 0, with only redirects that cannot fail",
+                    always ends with 0, with no expansion that can fail (M27) and only redirects that cannot \
+                    fail",
         refused: &[
             "X=1",
             "X=1 Y=2",
@@ -299,6 +312,7 @@ pub const FORMS: &[Form] = &[
             "X=$(cat a)",
             "X=1 > out.txt",
             "X=$(false) 2>&1",
+            "X=${V#x}",
         ],
     },
     Form {

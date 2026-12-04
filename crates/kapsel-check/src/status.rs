@@ -135,6 +135,92 @@ fn quiet_redirect(r: &ast::Redirect) -> bool {
     }
 }
 
+/// True when the command's standard output ends up on `/dev/null`, which
+/// the host opens as `Sink::null()` (a write there never fails): the last
+/// redirect of fd 1 is `> /dev/null` or `>> /dev/null`, and no later `>&2`
+/// moves it.
+pub(crate) fn stdout_null(s: &ast::SimpleCommand) -> bool {
+    use ast::{RedirectOp as O, RedirectTarget as T};
+    let mut null = false;
+    for r in &s.redirects {
+        match (r.op, &r.target) {
+            (O::Write | O::Append, T::Word { word }) if r.fd.unwrap_or(1) == 1 => {
+                null = literal_of(word).as_deref() == Some("/dev/null");
+            }
+            (O::DupOut, T::Fd { fd }) if r.fd.unwrap_or(1) == 1 && *fd != 1 => null = false,
+            _ => {}
+        }
+    }
+    null
+}
+
+/// `echo -n` with no other operand: it writes no byte, and the host fails
+/// a built-in only on an actual write or flush error (`builtins::run`).
+pub(crate) fn echo_writes_nothing(s: &ast::SimpleCommand) -> bool {
+    literal_words(s).is_some_and(|w| w == ["-n"])
+}
+
+/// `printf` with literal operands whose only way to fail is a write: a
+/// format (after an optional `--`) whose directives are `%s`, `%b`, `%c` or
+/// `%%`, with flags, a width and a precision written as digits. Returns
+/// Some(true) when it also writes no byte: an empty format, or one made of
+/// `%s` / `%b` only, with no operand after it.
+pub(crate) fn printf_only_write_fails(s: &ast::SimpleCommand) -> Option<bool> {
+    let words = literal_words(s)?;
+    let ops = match words.first().map(String::as_str) {
+        Some("--") => &words[1..],
+        _ => &words[..],
+    };
+    let f = ops.first()?;
+    if (f.starts_with('-') && f.len() > 1) || !printf_format_ok(f) {
+        return None;
+    }
+    let only_strings = f
+        .split("%s")
+        .flat_map(|x| x.split("%b"))
+        .all(|x| x.is_empty());
+    Some(ops.len() == 1 && only_strings)
+}
+
+/// True when every `%` directive of a `printf` format is one the host's
+/// `printf` accepts with any argument (or none): flags `-+ 0#`, a width and
+/// a precision of digits only, length letters, and the conversion `s`, `b`,
+/// `c` or `%`. Backslash escapes in the format never fail.
+fn printf_format_ok(f: &str) -> bool {
+    let c: Vec<char> = f.chars().collect();
+    let mut i = 0;
+    while i < c.len() {
+        match c[i] {
+            // An escape's character is never a directive (`\%`).
+            '\\' => i += 2,
+            '%' => {
+                i += 1;
+                while i < c.len() && matches!(c[i], '-' | '+' | ' ' | '0' | '#') {
+                    i += 1;
+                }
+                while i < c.len() && c[i].is_ascii_digit() {
+                    i += 1;
+                }
+                if c.get(i) == Some(&'.') {
+                    i += 1;
+                    while i < c.len() && c[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                }
+                while i < c.len() && matches!(c[i], 'l' | 'h' | 'L' | 'q' | 'j' | 'z' | 't') {
+                    i += 1;
+                }
+                if !matches!(c.get(i), Some('s' | 'b' | 'c' | '%')) {
+                    return false;
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    true
+}
+
 pub(crate) fn quiet(s: &ast::SimpleCommand) -> bool {
     s.redirects.iter().all(quiet_redirect)
 }
@@ -252,6 +338,16 @@ pub(crate) fn shape(w: &ast::Word) -> Option<Shape> {
                             sh.pure = false;
                             let id = &**script as *const ast::Script as usize;
                             sh.segs.push(Seg::Slot(Slot::Subst(id)));
+                        }
+                        // `"$@"` is one field per positional parameter (zero
+                        // or more), not one word: its shape is the run's.
+                        ast::WordPart::Param { name } if name == "@" => {
+                            #[cfg(test)]
+                            if crate::model::planted() == crate::model::Plant::DollarAtOneField {
+                                sh.segs.push(Seg::Slot(Slot::Param(name.clone())));
+                                continue;
+                            }
+                            return None;
                         }
                         ast::WordPart::Param { name } => {
                             sh.segs.push(Seg::Slot(Slot::Param(name.clone())))
@@ -747,7 +843,16 @@ pub(crate) fn word_may_fail(w: &ast::Word) -> bool {
 fn parts_may_fail(parts: &[ast::WordPart]) -> bool {
     parts.iter().any(|p| match p {
         ast::WordPart::ParamOp { op, word, .. } => {
-            matches!(op, ast::ParamOp::Error | ast::ParamOp::ErrorUnset) || parts_may_fail(word)
+            // `Shell::param`: `:?` / `?` on an unset or empty value, and a
+            // trim (`%`, `%%`, `#`, `##`) whose matching work passes
+            // `TRIM_BUDGET` (a long value), end with status 2.
+            let trim_fails = op.is_trim();
+            #[cfg(test)]
+            let trim_fails =
+                trim_fails && crate::model::planted() != crate::model::Plant::TrimCannotFail;
+            matches!(op, ast::ParamOp::Error | ast::ParamOp::ErrorUnset)
+                || trim_fails
+                || parts_may_fail(word)
         }
         ast::WordPart::Arith { expr } => arith_value(expr).is_none(),
         ast::WordPart::DoubleQuoted { parts } => parts_may_fail(parts),

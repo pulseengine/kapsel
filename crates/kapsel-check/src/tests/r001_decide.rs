@@ -317,6 +317,49 @@ fn a_planted_composition_bug_keeps_an_example() {
     assert!(wrong.contains(&("! false".to_string(), false)), "{wrong:?}");
 }
 
+/// Negative controls for the three model bugs of the PR #175 review, each
+/// planted back and caught by the regression suite:
+/// - `"$@"` read as one word refuses F06's near miss `! test x "$@"`;
+/// - a trim that cannot fail refuses F01's near miss `true "${V%x}"` and
+///   F07's `X=${V#x}`;
+/// - `echo -n` / `printf '%s'` / `> /dev/null` able to fail keeps F04's
+///   examples.
+#[test]
+fn the_review_model_bugs_planted_back_are_caught() {
+    let wrong = suite_mismatches(Plant::DollarAtOneField);
+    assert!(
+        wrong.contains(&("! test x \"$@\"".to_string(), true)),
+        "{wrong:?}"
+    );
+    let wrong = suite_mismatches(Plant::TrimCannotFail);
+    for rhs in ["true \"${V%x}\"", "X=${V#x}"] {
+        assert!(wrong.contains(&(rhs.to_string(), true)), "{wrong:?}");
+    }
+    let wrong = suite_mismatches(Plant::NothingWrittenCanFail);
+    for rhs in [
+        "for i in a; do echo -n; exit; done",
+        "for i in a; do printf '%s'; exit; done",
+        "for i in a; do echo hi > /dev/null; exit; done",
+    ] {
+        assert!(wrong.contains(&(rhs.to_string(), false)), "{wrong:?}");
+    }
+}
+
+/// `"$@"` is zero or more words: no `test` with it is decided, so both of
+/// the review's cases get past KS-R001 (the host gives no positional
+/// parameters, so `test x "$@"` is `test x`; the model does not claim it).
+#[test]
+fn quoted_dollar_at_is_not_one_word() {
+    for rhs in ["! test x \"$@\"", "test x \"$@\"", "! test \"${@}\" = x"] {
+        let (d, _) = decide_rhs(rhs);
+        assert!(
+            matches!(d.verdict, Verdict::CanFail { .. }),
+            "{rhs:?}: {:?}",
+            d.verdict
+        );
+    }
+}
+
 /// The query is linear in nesting depth: doubling the depth of a nest
 /// (loops, conditions, groups) at most a little more than doubles it.
 #[test]

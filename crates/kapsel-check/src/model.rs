@@ -229,6 +229,9 @@ pub const MODEL: &[Entry] = &[
             "test -n \"$V\"",
             "test \"$X\" = \"$X\"",
             "[ -d d ]",
+            // `"$@"` is zero or more words (none in kapsel): not one word.
+            "test x \"$@\"",
+            "test \"$@\" = x",
         ],
     },
     Entry {
@@ -335,7 +338,7 @@ pub const MODEL: &[Entry] = &[
         shape: "any operands",
         kind: Kind::Returns(RET_01),
         doc: "`basic::echo` returns 0; a write error on standard output makes it 1 \
-              (`builtins::run`)",
+              (`builtins::run`); M28 when it writes nothing that can fail",
         probes: &["echo hi", "echo", "echo -n x"],
     },
     Entry {
@@ -354,6 +357,25 @@ pub const MODEL: &[Entry] = &[
         kind: Kind::Returns(RET_012),
         doc: "a number it cannot read is 1, a write error 1, a usage error 2",
         probes: &["printf x", "printf %d x", "printf '%s\\n' \"$V\""],
+    },
+    Entry {
+        id: "M28",
+        builtins: "`echo`",
+        shape: "`-n` and no other operand, or standard output redirected to `/dev/null`",
+        kind: Kind::Returns(RET_0),
+        doc: "no byte reaches a stream that can fail: `builtins::run` fails a built-in only on \
+              an actual write or flush error, and `/dev/null` is `Sink::null()`",
+        probes: &["echo -n", "echo hi > /dev/null", "echo hi >> /dev/null"],
+    },
+    Entry {
+        id: "M29",
+        builtins: "`printf`",
+        shape: "literal operands, a format whose directives are only `%s`, `%b`, `%c`, `%%` \
+                (flags, width, precision as digits), and no byte to write (an empty format, or \
+                only `%s` / `%b` with no operand) or standard output redirected to `/dev/null`",
+        kind: Kind::Returns(RET_0),
+        doc: "such a format fails only on a write, and there is none that can fail",
+        probes: &["printf ''", "printf '%s'", "printf '%s\\n' x > /dev/null"],
     },
     Entry {
         id: "M21",
@@ -438,12 +460,21 @@ pub const MODEL: &[Entry] = &[
     Entry {
         id: "M27",
         builtins: "modifier",
-        shape: "an expansion that can fail: `${X:?}`, `${X?}`, a `$(( ))` that reads a \
-                variable or divides, takes a remainder or shifts by what is not a constant \
-                in range",
+        shape: "an expansion that can fail: `${X:?}`, `${X?}`, a trim (`${X%p}`, `${X%%p}`, \
+                `${X#p}`, `${X##p}`), a `$(( ))` that reads a variable or divides, takes a \
+                remainder or shifts by what is not a constant in range",
         kind: Kind::AlsoExits(RET_2),
-        doc: "KC-R27 / KC-R28: exits 2 while expanding the words",
-        probes: &["true ${U:?}", "true $((1/0))", "X=$((V+1))"],
+        doc: "KC-R27 / KC-R28: exits 2 while expanding the words; `Shell::param` stops a trim \
+              whose matching work passes `TRIM_BUDGET` (a long value) with status 2",
+        probes: &[
+            "true ${U:?}",
+            "true $((1/0))",
+            "X=$((V+1))",
+            "true \"${V%x}\"",
+            "X=${V#x}",
+            "true ${V%%x}",
+            "true \"${V##x}\"",
+        ],
     },
 ];
 
@@ -523,6 +554,13 @@ pub(crate) enum Plant {
     SolverError,
     /// The "some outcome exists" query gives no verdict.
     SolverErrorOnOutcome,
+    /// A quoted `"$@"` read as exactly one word.
+    DollarAtOneField,
+    /// A trim operator (`${X%p}`, ...) modelled as unable to fail.
+    TrimCannotFail,
+    /// `echo` / `printf` that write nothing, or onto `/dev/null`, modelled
+    /// as able to fail on a write.
+    NothingWrittenCanFail,
 }
 
 #[cfg(test)]
@@ -533,6 +571,16 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn planted() -> Plant {
     PLANT.get()
+}
+
+/// `echo` / `printf` that write no byte, or write onto `/dev/null`
+/// (M28 / M29), except under the planted bug that forgets it.
+fn writes_nothing(nothing: bool) -> bool {
+    #[cfg(test)]
+    if planted() == Plant::NothingWrittenCanFail {
+        return false;
+    }
+    nothing
 }
 
 /// Reads a simple command into the model. `known`: variables the list just
@@ -585,10 +633,18 @@ pub(crate) fn classify<'a>(s: &'a ast::SimpleCommand, known: &[(String, String)]
             Some(Export::List) => "M16",
             None => "M17",
         }),
+        Some("echo")
+            if writes_nothing(status::echo_writes_nothing(s) || status::stdout_null(s)) =>
+        {
+            leaf.add("M28")
+        }
         Some("echo") => leaf.add("M18"),
         Some("printf") => leaf.add(match status::literal_words(s) {
             Some(ops) if status::printf_always_fails(&ops) => "M19",
-            _ => "M20",
+            _ => match status::printf_only_write_fails(s) {
+                Some(nothing) if writes_nothing(nothing || status::stdout_null(s)) => "M29",
+                _ => "M20",
+            },
         }),
         Some("sleep") if status::builtin_zero(s) => leaf.add("M21"),
         Some("seq") if status::builtin_zero(s) => leaf.add("M22"),

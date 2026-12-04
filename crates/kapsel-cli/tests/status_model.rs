@@ -27,6 +27,9 @@ struct Env {
     dirs: &'static [&'static str],
     vars: &'static [(&'static str, &'static str)],
     broken_pipe: bool,
+    /// `V` is 6,000 characters: a trim of it (`${V%x}`) passes the host's
+    /// `TRIM_BUDGET` and exits 2.
+    long_v: bool,
 }
 
 const ENVS: &[Env] = &[
@@ -35,36 +38,49 @@ const ENVS: &[Env] = &[
         dirs: &[],
         vars: &[],
         broken_pipe: false,
+        long_v: false,
     },
     Env {
         files: &[("a", "a\nx\n"), ("f", "")],
         dirs: &["d", "out.txt"],
         vars: &[("V", "o"), ("N", "3"), ("U", "u")],
         broken_pipe: false,
+        long_v: false,
     },
     Env {
         files: &[("a", "a\nx\n"), ("out.txt", "")],
         dirs: &["d"],
         vars: &[("V", "x y"), ("N", "300")],
         broken_pipe: true,
+        long_v: false,
     },
     Env {
         files: &[],
         dirs: &["out.txt"],
         vars: &[("V", ""), ("N", "-1")],
         broken_pipe: true,
+        long_v: false,
     },
     Env {
         files: &[("a", "")],
         dirs: &[],
         vars: &[("V", "("), ("N", "x")],
         broken_pipe: false,
+        long_v: false,
     },
     Env {
         files: &[("a", "1\n")],
         dirs: &["d"],
         vars: &[("V", "-n"), ("N", "256")],
         broken_pipe: false,
+        long_v: false,
+    },
+    Env {
+        files: &[("a", "x\n")],
+        dirs: &[],
+        vars: &[("N", "1")],
+        broken_pipe: true,
+        long_v: true,
     },
 ];
 
@@ -87,6 +103,9 @@ fn run(script: &str, env: &Env, dir: &Path) -> Option<i32> {
         .stderr(Stdio::null());
     for (k, v) in env.vars {
         cmd.env(k, v);
+    }
+    if env.long_v {
+        cmd.env("V", "a".repeat(6000));
     }
     if env.broken_pipe {
         let (reader, writer) = std::io::pipe().unwrap();
@@ -174,14 +193,23 @@ fn every_model_entry_holds_against_the_host() {
 /// Negative control: the same runs catch an entry that claims too little.
 /// Planted: `echo` as {0} (it is 1 on a broken pipe), `test` with an
 /// expansion as {0} (`test -n "$V"` is 1 with V empty), a failing redirect
-/// left out (`true > out.txt` is 1 when out.txt is a directory).
+/// left out (`true > out.txt` is 1 when out.txt is a directory); and the
+/// three model bugs of the PR #175 review: a trim that cannot fail (`${V%x}`
+/// of a long value exits 2), `"$@"` read as one word (`test x "$@"` was
+/// never true; the host gives 0), and the `/dev/null` sink (none planted:
+/// M28 claims {0}, and the real runs below hold it on a broken pipe).
 #[test]
 fn the_differential_test_catches_a_model_that_claims_too_little() {
     let root = tempfile::tempdir().unwrap();
-    for (probe, entry) in [
-        ("echo hi", "M18"),
-        ("test -n \"$V\"", "M07"),
-        ("true > out.txt", "M26"),
+    let zero = Set::of(&[0]);
+    let never_true = Set::of(&[1, 2]);
+    for (probe, entry, planted) in [
+        ("echo hi", "M18", zero),
+        ("test -n \"$V\"", "M07", zero),
+        ("true > out.txt", "M26", zero),
+        ("true \"${V%x}\"", "M27", zero),
+        ("X=${V#x}", "M27", zero),
+        ("test x \"$@\"", "M07", never_true),
     ] {
         let (s, _) = last_simple(probe);
         let mut o = outcomes(&s);
@@ -190,9 +218,24 @@ fn the_differential_test_catches_a_model_that_claims_too_little() {
         let (_, v) = violations(probe, &o, &root.path().join("real"));
         assert!(v.is_empty(), "{v:?}");
         // The planted one does not.
-        o.returns = Set::of(&[0]);
+        o.returns = planted;
+        o.exits = Set::EMPTY;
         let (_, v) = violations(probe, &o, &root.path().join("planted"));
-        assert!(!v.is_empty(), "{probe:?}: a model of {{0}} went unnoticed");
+        assert!(
+            !v.is_empty(),
+            "{probe:?}: a model of returns {planted} went unnoticed"
+        );
+    }
+    // M28 / M29 hold where a write would fail: a broken pipe.
+    for probe in ["echo -n", "echo hi > /dev/null", "printf '%s'", "printf ''"] {
+        let (s, _) = last_simple(probe);
+        let o = outcomes(&s);
+        assert_eq!(o.returns, zero, "{probe:?}: {:?}", o.entries);
+        assert_eq!(
+            run(probe, &ENVS[2], &root.path().join("null")),
+            Some(0),
+            "{probe:?}"
+        );
     }
 }
 

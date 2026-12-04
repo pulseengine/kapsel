@@ -1,0 +1,11 @@
+name: ci
+# Not on pull_request_target: a fork run would get this repository's secrets.
+on:
+  push:
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: pull_request_target is not a trigger here
+        run: echo "this text says pull_request_target and is not a trigger"

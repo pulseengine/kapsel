@@ -1,0 +1,9 @@
+# Both entries are stale: gone.yml does not exist, and ci.yml no longer
+# triggers on pull_request_target.
+[[pull-request-target.allow]]
+workflow = "gone.yml"
+justification = "the workflow was deleted; the entry stayed"
+
+[[pull-request-target.allow]]
+workflow = ".github/workflows/ci.yml"
+justification = "ci.yml moved to pull_request"

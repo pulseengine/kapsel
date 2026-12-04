@@ -1,0 +1,8 @@
+name: label
+on: [push, "pull_request_target"]
+jobs:
+  label:
+    if: github.actor == 'dependabot[bot]'
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo label

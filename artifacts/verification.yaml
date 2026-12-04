@@ -562,3 +562,18 @@ artifacts:
     links:
       - type: verifies
         target: REQ-KS-027
+
+  - id: VER-KS-035
+    type: verification
+    title: "Rule pull-request-target over the synth reference and its broken copies"
+    status: implemented
+    release: v0.4.0
+    description: "testdata/kapsel/scan/pull-request-target holds a verbatim copy of pulseengine/synth's .github/workflows/dependabot-auto-merge.yml (commit e7fbbea, sha256 pinned in the test and in SOURCE.txt) with an allow entry: it passes (exit 0, ok at line 68). The planted cases are four copies, each the reference with exactly one stated edit (checked by the test), each with the same allow entry, and each reported once with its property, job and line: broken-actor (guard 1, line 74), broken-checkout (guard 2, ref: head.sha, line 82), broken-run (guard 3, line 101), broken-secrets (guard 4, secrets.AUTOMERGE_PAT, line 104). The reference without an allow entry fails at line 68; on-scalar, on-list and on-map without an allow entry fail at the trigger's line (2, 2, 5); comment-only (pull_request_target in a comment, a step name and a run: string) and no-workflows pass with no allow file; stale-allow fails at both entries' lines (a missing file and a file that no longer triggers). Inline cases cover a job unreachable from the trigger, if: with text around ${{ }}, a checkout ref of refs/pull/N/merge, repository: of the head, a reusable-workflow call, secrets: inherit, a workflow-level env secret, a secret in a step if:, steps that are not a list, a step that is not a mapping, an unreadable file, and a bad allow file. Review 1 of PR #170 added a planted case and a control each for: checkout inputs named in any case (REF:, Repository:), INPUT_REF and INPUT_REPOSITORY env keys at workflow, job and checkout-step level in a job with checkout, `secrets` inside a string literal, the `.*` object filter in a job if:, and every root scanned under --repos-in and a repeated --root (fork-guard and pull-request-target), with the worst exit code and a TOTAL line. The CLI gives the library's text and exit code on every fixture."
+    fields:
+      method: automated-test
+      steps: "cmd: cargo test --locked -p kapsel-scan --no-fail-fast (tests/pull_request_target.rs and the prt unit tests); kapsel-scan --rule pull-request-target --root testdata/kapsel/scan/pull-request-target/<case>; ci: to be cited from rust.yml after merge"
+      test-location: crates/kapsel-scan/tests/pull_request_target.rs; crates/kapsel-scan/src/prt.rs; testdata/kapsel/scan/pull-request-target
+      test-name: every_fixture_is_classified, each_case_reports_exactly_its_sites_and_exit_code, reference_is_the_synth_file_verbatim, each_broken_case_is_the_reference_with_one_edit, the_trigger_is_read_from_the_yaml_not_the_text, a_job_the_trigger_cannot_reach_is_not_checked, guard_details_fail_closed, a_bad_allow_file_fails_the_rule, cli_runs_the_rule_with_the_same_exit_codes, checkout_input_names_are_case_insensitive, input_env_keys_fail_closed_in_a_job_with_checkout, secrets_in_a_string_literal_is_not_the_context, a_label_filter_in_the_job_if_is_read, every_root_is_scanned_and_the_worst_exit_wins; prt::tests::secrets_other_than_github_token_are_found, actor_restriction_and_reachability, checkout_inputs_must_name_the_base, config_entries_are_validated, the_object_filter_is_a_path_segment_only
+    links:
+      - type: verifies
+        target: REQ-KS-066

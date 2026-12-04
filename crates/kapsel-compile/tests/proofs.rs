@@ -2020,3 +2020,37 @@ fn negative_control_wrong_negation_is_refuted() {
         Verdict::Other(e) => panic!("no verdict: {e}"),
     }
 }
+
+/// KC-R27's negative controls: in the emitted code for `param.plan.json`,
+/// a `:?` error that exits with 1 instead of 2, or that does not exit at
+/// all, must be refuted.
+#[test]
+fn negative_control_param_error_status_is_refuted() {
+    let plan = fixture("param");
+    let base = decode_run(&compile_core(&plan).unwrap());
+    let param = base
+        .iter()
+        .position(|o| *o == Op::Host("param"))
+        .expect("a param call");
+    // [param, local.set h, local.get h, i32.eqz, if, i32.const 2, ...]
+    let two = param + 5;
+    assert_eq!(base[two], Op::Const(2), "{:?}", &base[param..two + 2]);
+    let mut exit_one = base.clone();
+    exit_one[two] = Op::Const(1);
+    // The `if` that tests the handle never taken: no exit at all.
+    let mut no_exit = base.clone();
+    no_exit[param + 3] = Op::Const(0);
+    no_exit.remove(param + 2);
+    for (name, ops) in [("exit 1", exit_one), ("no exit", no_exit)] {
+        let (p, _, _) = status_obligation(&plan, &ops);
+        let text = script(&[format!("negative control: {name}")], &p);
+        match solve(&text, "negative control") {
+            Verdict::Sat(model) => {
+                eprintln!("negative control {name}: SAT, counterexample {model:?}");
+                assert!(model.iter().any(|(v, _)| v.starts_with('p')), "{model:?}");
+            }
+            Verdict::Unsat { .. } => panic!("a wrong `:?` lowering ({name}) was proven"),
+            Verdict::Other(e) => panic!("no verdict: {e}"),
+        }
+    }
+}

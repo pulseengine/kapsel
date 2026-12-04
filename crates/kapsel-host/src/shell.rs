@@ -419,7 +419,22 @@ impl Shell {
             | ParamOp::TrimPrefixLong => {
                 let pat = self.pattern(word)?;
                 let v: Vec<char> = value.chars().collect();
-                trim(&v, &pat, op)
+                match trim(&v, &pat, op) {
+                    Some(t) => t,
+                    None => {
+                        let mut err = self.stderr.clone();
+                        err_line(
+                            &mut err,
+                            &format!(
+                                "kapsel: {name}: removing `{}` from a value of {} characters is \
+                                 more matching work than kapsel allows; cut it with sed or cut",
+                                op.text(),
+                                v.len()
+                            ),
+                        );
+                        return Ok(None);
+                    }
+                }
             }
         };
         Ok(Some(self.text_pipe(&result)))
@@ -949,26 +964,36 @@ fn one(t: &Tok, c: char) -> bool {
     }
 }
 
+/// The most matching work one trim may do: the sum, over the split points
+/// it tries, of (candidate length + 1) * (pattern length + 1).
+pub const TRIM_BUDGET: u64 = 20_000_000;
+
 /// `${x%p}`, `${x%%p}`, `${x#p}`, `${x##p}`: the value with the shortest or
 /// longest suffix or prefix that matches `pat` removed; the value unchanged
-/// when none matches. One `fnmatch` per split point, so time is at most
-/// len(value) * len(pattern) * len(value), with no recursion.
-fn trim(v: &[char], pat: &[(char, bool)], op: ParamOp) -> String {
+/// when none matches. One `fnmatch` per split point, each at most
+/// len(candidate) * len(pattern) steps; `None` once the work would exceed
+/// [`TRIM_BUDGET`], so a long value cannot hold the host for minutes.
+fn trim(v: &[char], pat: &[(char, bool)], op: ParamOp) -> Option<String> {
     let n = v.len();
+    let m = pat.len() as u64 + 1;
     let text = |r: std::ops::Range<usize>| v[r].iter().collect::<String>();
-    let cut = match op {
-        ParamOp::TrimPrefix => (0..=n).find(|&k| fnmatch(pat, &v[..k])).map(|k| text(k..n)),
-        ParamOp::TrimPrefixLong => (0..=n)
-            .rev()
-            .find(|&k| fnmatch(pat, &v[..k]))
-            .map(|k| text(k..n)),
-        ParamOp::TrimSuffix => (0..=n)
-            .rev()
-            .find(|&k| fnmatch(pat, &v[k..]))
-            .map(|k| text(0..k)),
-        _ => (0..=n).find(|&k| fnmatch(pat, &v[k..])).map(|k| text(0..k)),
+    let order: Box<dyn Iterator<Item = usize>> = match op {
+        ParamOp::TrimPrefix | ParamOp::TrimSuffixLong => Box::new(0..=n),
+        _ => Box::new((0..=n).rev()),
     };
-    cut.unwrap_or_else(|| text(0..n))
+    let prefix = matches!(op, ParamOp::TrimPrefix | ParamOp::TrimPrefixLong);
+    let mut work = 0u64;
+    for k in order {
+        let cand = if prefix { &v[..k] } else { &v[k..] };
+        work += (cand.len() as u64 + 1) * m;
+        if work > TRIM_BUDGET {
+            return None;
+        }
+        if fnmatch(pat, cand) {
+            return Some(if prefix { text(k..n) } else { text(0..k) });
+        }
+    }
+    Some(text(0..n))
 }
 
 /// fnmatch over (char, active) pattern elements; `active` marks pattern

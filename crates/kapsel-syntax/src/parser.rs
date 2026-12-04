@@ -133,7 +133,7 @@ fn refusal(construct: &str) -> (&'static str, &'static str) {
             "use one of the POSIX operators :- - := = :? ? :+ + % %% # ##",
         ),
         "param-word" => (
-            "quotes, escapes, `$(...)`, nested operators and unquoted globs are not accepted inside the word of `${name<op>word}`",
+            "quotes, escapes, `$(...)`, nested operators, a leading `~` and unquoted globs are not accepted inside the word of `${name<op>word}`",
             "assign the word to a variable first, then use it inside the operator",
         ),
         "arithmetic" => (
@@ -1907,6 +1907,15 @@ impl<'a> Parser<'a> {
         let assign_first =
             "assign the word to a variable first (`d=...`), then use it inside: `${x:-$d}`";
         let message = matches!(op, ParamOp::Error | ParamOp::ErrorUnset);
+        // sh expands a leading `~` in the word to the home directory, and a
+        // bare `~` is refused (KS-R000 tilde): refuse it here the same way.
+        if self.char_at(a) == Some('~') {
+            return Err((
+                a,
+                1,
+                "write `$HOME` instead of `~`: `${x:-$HOME/dir}`".to_string(),
+            ));
+        }
         let mut i = a;
         while i < z {
             let c = self.char_at(i).unwrap_or(' ');

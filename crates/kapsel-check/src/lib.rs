@@ -553,6 +553,8 @@ impl Cx<'_> {
                 if contains_cd(&f.body) {
                     self.cd_seen = true;
                 }
+                let words: Vec<&ast::Word> = f.items.iter().collect();
+                self.check_assigning_operators(&words, &[]);
                 let items = f.items.iter().map(|w| self.lower_word(w)).collect();
                 let body = self.lower_list(&f.body, false);
                 PStage::For {
@@ -623,6 +625,10 @@ impl Cx<'_> {
                         );
                     }
                 }
+                let words: Vec<&ast::Word> = std::iter::once(&k.word)
+                    .chain(k.clauses.iter().flat_map(|c| &c.patterns))
+                    .collect();
+                self.check_assigning_operators(&words, &[]);
                 let word = self.lower_word(&k.word);
                 let clauses = k
                     .clauses
@@ -644,6 +650,20 @@ impl Cx<'_> {
         claimed: bool,
         last: bool,
     ) -> Call {
+        {
+            let words: Vec<&ast::Word> = s
+                .words
+                .iter()
+                .chain(s.redirects.iter().filter_map(|r| match &r.target {
+                    ast::RedirectTarget::Word { word } => Some(word),
+                    ast::RedirectTarget::Heredoc { body, .. } => Some(body),
+                    ast::RedirectTarget::Fd { .. } => None,
+                }))
+                .chain(s.assignments.iter().map(|a| &a.value))
+                .collect();
+            let assigned: Vec<&str> = s.assignments.iter().map(|a| a.name.as_str()).collect();
+            self.check_assigning_operators(&words, &assigned);
+        }
         let assignments: Vec<(String, PWord)> = s
             .assignments
             .iter()
@@ -879,6 +899,70 @@ impl Cx<'_> {
         }
     }
 
+    /// `${x:=w}` and `${x=w}` assign while the command's words expand. The
+    /// compiler runs every operator before the command, while plain `$x` is
+    /// expanded later, so a name that an assigning operator sets and that
+    /// the same command (or `for` list, or `case` word and patterns) also
+    /// reads or assigns would see the wrong value: that is refused, and so
+    /// is assigning to a positional or special parameter (dash: "bad
+    /// variable name", status 2).
+    fn check_assigning_operators(&mut self, words: &[&ast::Word], assigned: &[&str]) {
+        fn walk<'w>(
+            parts: &'w [ast::WordPart],
+            span: ast::Span,
+            refs: &mut Vec<(&'w str, bool, ast::Span)>,
+        ) {
+            for p in parts {
+                match p {
+                    ast::WordPart::Param { name } => refs.push((name, false, span)),
+                    ast::WordPart::ParamOp { name, op, word } => {
+                        let assigns =
+                            matches!(op, ast::ParamOp::Assign | ast::ParamOp::AssignUnset);
+                        refs.push((name, assigns, span));
+                        walk(word, span, refs);
+                    }
+                    ast::WordPart::DoubleQuoted { parts } => walk(parts, span, refs),
+                    _ => {}
+                }
+            }
+        }
+        let mut refs = Vec::new();
+        for w in words {
+            walk(&w.parts, w.span, &mut refs);
+        }
+        for (i, (name, assigns, span)) in refs.iter().enumerate() {
+            if !assigns {
+                continue;
+            }
+            if !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+                self.refuse(
+                    R000,
+                    format!("`${{{name}:=...}}` assigns to the positional parameter `{name}`, which is not a variable name"),
+                    *span,
+                );
+                self.help("assign to a named variable: `${dir:=out}`");
+                continue;
+            }
+            let others = refs
+                .iter()
+                .enumerate()
+                .any(|(j, (n, _, _))| j != i && n == name)
+                || assigned.contains(name);
+            if others {
+                self.refuse(
+                    R000,
+                    format!(
+                        "`{}` assigns `{name}` while the same command also uses `{name}`; kapsel runs the operator before the command's other expansions, so the order would differ from sh",
+                        excerpt(self.source, *span).trim()
+                    ),
+                    *span,
+                );
+                self.help(format!(
+                    "assign it as its own command first: `: \"${{{name}:=value}}\"`, then use `${name}`"
+                ));
+            }
+        }
+    }
     fn lower_redirect(&mut self, r: &ast::Redirect, handled: bool) -> PRedirect {
         use ast::RedirectOp as Op;
         let fd = r.fd.unwrap_or(match r.op {

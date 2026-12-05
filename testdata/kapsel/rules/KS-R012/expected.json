@@ -2,7 +2,7 @@
   {
     "rule": "KS-R012",
     "severity": "warn",
-    "message": "an unquoted expansion as a redirect target splits into several words or expands as a glob if the value has spaces or wildcards",
+    "message": "an unquoted expansion as a redirect target: kapsel, like dash, neither splits nor globs it, but bash does when the value has spaces or wildcards; quote it so the script means the same in every shell",
     "span": {
       "start": 11,
       "end": 15
@@ -10,7 +10,7 @@
     "excerpt": "$OUT",
     "help": "quote the target: `> \"$FILE\"`",
     "notes": [
-      "an unquoted expansion in a redirect target splits or globs when the value has spaces or wildcards, and shells differ on whether that is an error"
+      "an unquoted expansion in a redirect target is split and globbed by bash (a value with spaces or wildcards becomes an ambiguous redirect or another file); kapsel, like dash, does neither, so the same script behaves differently across shells"
     ]
   },
   {

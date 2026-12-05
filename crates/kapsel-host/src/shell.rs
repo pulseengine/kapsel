@@ -159,7 +159,10 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(grants: Grants, cwd: PathBuf) -> Self {
+    pub fn new(mut grants: Grants, cwd: PathBuf) -> Self {
+        // The starting directory's identity, kept for the whole session:
+        // `rm` never removes it, even after a move.
+        grants.set_cwd(&cwd);
         Shell {
             grants,
             vars: BTreeMap::new(),
@@ -219,6 +222,7 @@ impl Shell {
         self.vars = s.vars;
         self.exported = s.exported;
         self.cwd = s.cwd;
+        self.grants.set_cwd(&self.cwd);
         self.status = s.status;
         Ok(())
     }
@@ -499,7 +503,14 @@ impl Shell {
         Ok(out)
     }
 
-    /// Full expansion of one word into fields.
+    /// Full expansion of one word into fields. Pathname expansion reads the
+    /// word as `case_match` reads a pattern: unquoted text (glob parts,
+    /// unquoted literals, the values of unquoted parameters and captures) is
+    /// pattern text, in which a backslash from a value makes the next
+    /// character literal; quoted text matches itself. So a bracket split by
+    /// quotes, escapes or a variable (`[a"-"c]`, `[\*]`, `[$r]`) is still a
+    /// bracket expression with literal quoted members. A field with no
+    /// pattern element, or with no match, is used as written.
     pub fn expand_fields(&self, w: &WWord) -> R<Vec<String>> {
         let ifs = self
             .vars
@@ -515,7 +526,9 @@ impl Shell {
                     if *q || !t.is_empty() {
                         exists = true;
                     }
-                    cur.extend(t.chars().map(|c| (c, false)));
+                    // An escape arrives as quoted text, so an unquoted
+                    // literal's backslash is never an escape.
+                    cur.extend(t.chars().map(|c| (c, !*q && c != '\\')));
                 }
                 WPart::Glob(g) => {
                     exists = true;
@@ -541,7 +554,7 @@ impl Shell {
                                     exists = false;
                                 }
                             } else {
-                                cur.push((c, false));
+                                cur.push((c, true));
                                 exists = true;
                             }
                         }
@@ -554,17 +567,17 @@ impl Shell {
         }
         let mut out = Vec::new();
         for f in fields {
-            if f.iter()
-                .any(|(c, active)| *active && matches!(c, '*' | '?' | '['))
-            {
-                let m = self.glob_expand(&f);
-                if m.is_empty() {
-                    out.push(f.iter().map(|(c, _)| *c).collect());
-                } else {
-                    out.extend(m);
-                }
+            let written: String = f.iter().map(|(c, _)| *c).collect();
+            let pat = unescape(&f);
+            let m = if has_pattern(&pat) {
+                self.glob_expand(&pat)
             } else {
-                out.push(f.iter().map(|(c, _)| *c).collect());
+                Vec::new()
+            };
+            if m.is_empty() {
+                out.push(written);
+            } else {
+                out.extend(m);
             }
         }
         Ok(out)
@@ -587,7 +600,7 @@ impl Shell {
                 }
                 continue;
             }
-            let has_glob = seg.iter().any(|(c, a)| *a && matches!(c, '*' | '?' | '['));
+            let has_glob = has_pattern(seg);
             let mut next = Vec::new();
             for cand in &cands {
                 if !has_glob {
@@ -788,17 +801,11 @@ impl Shell {
                 }
             }
             ROp::Read | ROp::Write | ROp::Append => {
-                let fields = self
-                    .expand_fields(&r.target)
+                // As dash: a redirect target is neither field-split nor
+                // pathname-expanded (`> *.txt` names the file `*.txt`).
+                let path = &self
+                    .expand_nosplit(&r.target)
                     .map_err(|e| other(ErrorClass::Failed, e.0))?;
-                if fields.len() != 1 {
-                    let text = self.expand_nosplit(&r.target).unwrap_or_default();
-                    return Err(other(
-                        ErrorClass::Failed,
-                        format!("kapsel: {text}: ambiguous redirect"),
-                    ));
-                }
-                let path = &fields[0];
                 // An empty path names no file, never the current directory.
                 if path.is_empty() {
                     return Err((
@@ -934,6 +941,40 @@ fn tokens(p: &[(char, bool)]) -> Vec<Tok> {
             (c, _) => out.push(Tok::Char(c)),
         }
         i += 1;
+    }
+    out
+}
+
+/// Whether the pattern holds anything but literal characters: an active
+/// `*`, `?` or a closed bracket expression. A lone `[` is not a pattern. The
+/// check stage decides with the same function whether a word may glob.
+fn has_pattern(p: &[(char, bool)]) -> bool {
+    kapsel_plan::sem::has_pattern(p)
+}
+
+/// What the matcher makes of the pattern: anything but literal characters.
+/// `has_pattern` must agree (fnmatch_tests).
+#[cfg(test)]
+fn matcher_sees_pattern(p: &[(char, bool)]) -> bool {
+    tokens(p).iter().any(|t| !matches!(t, Tok::Char(_)))
+}
+
+/// An active backslash (from an unquoted value) makes the next character a
+/// literal, as in `case_match`'s patterns.
+fn unescape(f: &[(char, bool)]) -> Vec<(char, bool)> {
+    let mut out = Vec::with_capacity(f.len());
+    let mut i = 0;
+    while i < f.len() {
+        match (f[i], f.get(i + 1)) {
+            (('\\', true), Some(&(n, _))) => {
+                out.push((n, false));
+                i += 2;
+            }
+            (x, _) => {
+                out.push(x);
+                i += 1;
+            }
+        }
     }
     out
 }

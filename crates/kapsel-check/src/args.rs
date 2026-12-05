@@ -267,6 +267,9 @@ pub struct Split<'a> {
     /// An option-looking word has an expansion that is not consumed as an
     /// option value (`-$X`): it may be any flag, so operands cannot be told.
     pub opaque: bool,
+    /// A long option that takes no value written with one (`--recursive=1`):
+    /// the host refuses it as a usage error, so the check refuses it too.
+    pub value_on_flag: Option<String>,
 }
 
 /// The leading literal text of a word (adjacent literal parts joined, quoted
@@ -321,6 +324,7 @@ pub fn split_args<'a>(spec: &Spec, args: &'a [PWord], spans: &[Span]) -> Split<'
         values: Vec::new(),
         unknown: false,
         opaque: false,
+        value_on_flag: None,
     };
     let mut after_dd = false;
     let mut i = 0;
@@ -370,6 +374,12 @@ pub fn split_args<'a>(spec: &Spec, args: &'a [PWord], spans: &[Span]) -> Split<'
                 if *key != '_' {
                     sp.values.push((*key, value, span_of(at)));
                 }
+            } else if spec.lb.contains(&name) && eq && name != "in-place" {
+                // `--in-place=SUFFIX` takes an optional value; every other
+                // listed long flag takes none.
+                sp.unknown = true;
+                sp.opaque = true;
+                sp.value_on_flag.get_or_insert_with(|| head.clone());
             } else if !(spec.lb.contains(&name) && !eq) {
                 sp.unknown = true;
             }
@@ -466,6 +476,10 @@ fn normalize(path: &str) -> (Anchor, Vec<&str>) {
     (anchor, comps)
 }
 
+/// After lexical normalisation: the root, the home directory, the current
+/// directory, or any path that climbs out of the home or the current
+/// directory (a leading `..`, which can name the current directory or a
+/// grant root again: `../cwd`).
 fn danger_of(path: &str) -> Option<&'static str> {
     let (anchor, comps) = normalize(path);
     let all_dotdot = comps.iter().all(|c| *c == "..");
@@ -475,6 +489,7 @@ fn danger_of(path: &str) -> Option<&'static str> {
         Anchor::Home if comps[0] == ".." => Some("climbs out of the home directory `~`"),
         Anchor::Rel if comps.is_empty() => Some("is the current directory `.`"),
         Anchor::Rel if all_dotdot => Some("is the parent directory `..` or above"),
+        Anchor::Rel if comps[0] == ".." => Some("climbs out of the current directory with `..`"),
         _ => None,
     }
 }
@@ -525,36 +540,119 @@ pub fn rm_danger(w: &PWord) -> Option<String> {
     {
         return Some("is empty".to_string());
     }
-    // Flatten with a marker for globs and for other expansions.
-    let mut flat = String::new();
-    let mut has_glob = false;
+    // An unquoted expansion anywhere, a number included (`$?`, `$#`,
+    // `${#X}`, `$(( ))` split on IFS like any value), may split the operand
+    // into several paths, each without the operand's prefix.
+    if let Some(what) = w.parts.iter().find_map(|p| match p {
+        PPart::Var {
+            name,
+            quoted: false,
+        } => Some(format!("`${name}`")),
+        // `"$@"` is one field per positional parameter, quoted or not.
+        PPart::Var { name, quoted: true } if name == "@" => Some("`\"$@\"`".to_string()),
+        PPart::Param {
+            name,
+            op,
+            quoted: false,
+            ..
+        } => Some(if *op == kapsel_plan::ParamOp::Length {
+            format!("`${{#{name}}}`")
+        } else {
+            format!("`${{{name}{}...}}`", op.text())
+        }),
+        PPart::Capture { quoted: false, .. } => Some("a command substitution".to_string()),
+        PPart::Arith { quoted: false, .. } => Some("an arithmetic expansion".to_string()),
+        _ => None,
+    }) {
+        return Some(format!(
+            "holds the unquoted expansion {what}, which may split into several paths that do \
+             not keep the operand's prefix"
+        ));
+    }
+    // Flatten into (character, kind) as the host expands the word: quoted
+    // text is literal, unquoted literal text and glob parts are pattern
+    // text, and each quoted expansion is one marker.
+    #[derive(Clone, Copy, PartialEq)]
+    enum K {
+        Lit(bool),
+        Quoted,
+    }
+    let mut flat: Vec<(char, K)> = Vec::new();
     for p in &w.parts {
         match p {
-            PPart::Lit { text, .. } => flat.push_str(text),
-            PPart::Glob { .. } => {
-                has_glob = true;
-                flat.push('\u{1}');
+            PPart::Lit { text, quoted } => {
+                flat.extend(text.chars().map(|c| (c, K::Lit(!*quoted && c != '\\'))))
             }
-            _ => flat.push('\u{2}'),
+            PPart::Glob { pattern } => flat.extend(pattern.chars().map(|c| (c, K::Lit(true)))),
+            // A quoted number: one literal character, neither `.` nor `/`.
+            PPart::Arith { .. }
+            | PPart::Param {
+                op: kapsel_plan::ParamOp::Length,
+                ..
+            } => flat.push(('0', K::Lit(false))),
+            PPart::Var { name, .. } if name == "?" || name == "#" => {
+                flat.push(('0', K::Lit(false)))
+            }
+            // Quoted (the unquoted ones were refused above).
+            PPart::Var { .. } | PPart::Capture { .. } | PPart::Param { .. } => {
+                flat.push(('\u{3}', K::Quoted))
+            }
         }
     }
-    if !has_glob {
-        return danger_of(&flat).map(str::to_string);
-    }
-    // A glob: the directory it expands in is everything before the first
-    // component that holds a glob character.
-    let comps: Vec<&str> = flat.split('/').collect();
-    let at = comps.iter().position(|c| c.contains('\u{1}')).unwrap_or(0);
-    let prefix_raw = comps[..at].join("/");
-    let prefix = if flat.starts_with('/') && prefix_raw.is_empty() {
+    let comps: Vec<&[(char, K)]> = flat.split(|(c, _)| *c == '/').collect();
+    // The first component whose name is not known before the run: one that
+    // may glob (a glob part, or unquoted literal text that forms a
+    // pattern), or one made only of quoted expansions and dots (it may be
+    // `..`). A quoted value that climbs further (`../..`) is refused by the
+    // host, which never removes the working directory, a grant root or a
+    // directory holding one.
+    let uncertain = |c: &[(char, K)]| -> Option<&'static str> {
+        let pattern: Vec<(char, bool)> = c
+            .iter()
+            .map(|&(ch, k)| (ch, matches!(k, K::Lit(true))))
+            .collect();
+        if kapsel_plan::sem::has_pattern(&pattern) {
+            Some("a glob")
+        } else if c.iter().any(|(_, k)| *k == K::Quoted)
+            && c.iter().all(|&(ch, k)| k == K::Quoted || ch == '.')
+        {
+            Some("an expansion, which may be `..`,")
+        } else {
+            None
+        }
+    };
+    let Some((at, what)) = comps
+        .iter()
+        .enumerate()
+        .find_map(|(i, c)| uncertain(c).map(|what| (i, what)))
+    else {
+        let text: String = flat.iter().map(|(c, _)| *c).collect();
+        return danger_of(&text).map(str::to_string);
+    };
+    // The directory it lands in is everything before that component.
+    let prefix_raw: String = comps[..at]
+        .iter()
+        .map(|c| c.iter().map(|(ch, _)| *ch).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("/");
+    let prefix = if flat.first().map(|x| x.0) == Some('/') && prefix_raw.is_empty() {
         "/".to_string()
     } else {
         prefix_raw
     };
     if prefix.is_empty() {
-        return Some("starts with a glob, which expands in the current directory".to_string());
+        return Some(format!(
+            "starts with {}, which expands in the current directory",
+            what.trim_end_matches(',')
+        ));
     }
-    danger_of(&prefix).map(|why| format!("is a glob directly under a path that {why}"))
+    danger_of(&prefix).map(|why| {
+        if what == "a glob" {
+            format!("is a glob directly under a path that {why}")
+        } else {
+            format!("has {what} directly under a path that {why}")
+        }
+    })
 }
 
 /// A sed script with a `w`/`W`/`e` command or an `s` flag of `w` or `e`: it
@@ -650,6 +748,7 @@ pub fn xsplit<'a>(table: &[XFlag], args: &'a [PWord], spans: &[Span]) -> Split<'
         values: Vec::new(),
         unknown: false,
         opaque: false,
+        value_on_flag: None,
     };
     let mut after_dd = false;
     let mut i = 0;

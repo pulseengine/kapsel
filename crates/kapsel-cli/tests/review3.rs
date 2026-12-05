@@ -110,9 +110,10 @@ fn a_closed_stdout_behaves_as_dev_null() {
 fn pwd_and_cd_dot_fail_when_the_working_directory_is_gone() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
+    // `rm` never removes the working directory, so it goes by `mv`.
     let gone = format!(
-        "mkdir sub && cd sub && rm -r {}/sub",
-        root.to_str().unwrap()
+        "mkdir sub && cd sub && mv {r}/sub {r}/moved",
+        r = root.to_str().unwrap()
     );
     let o = run_in(&root, &format!("{gone} && pwd"));
     assert_eq!(o.code, Some(1), "{}", o.stderr);

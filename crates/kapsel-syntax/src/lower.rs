@@ -15,7 +15,7 @@ pub(crate) fn lower(root: &SyntaxNode) -> Result<Script, Vec<ParseError>> {
     let mut l = Lower {
         bodies: HashMap::new(),
         errors: Vec::new(),
-        escapes_quoted: false,
+        escapes_quoted: true,
     };
     l.pair_heredocs(root);
     let script = l.script(root);
@@ -30,8 +30,10 @@ struct Lower {
     /// Redirect start offset -> its heredoc body node.
     bodies: HashMap<u32, SyntaxNode>,
     errors: Vec<ParseError>,
-    /// Lowering a `case` pattern: an escaped character is quoted text
-    /// (POSIX 2.2.1), so `[\!x]` keeps `!` a literal member.
+    /// An escaped character outside double quotes and heredoc bodies is
+    /// quoted text (POSIX 2.2.1), so in a `case` pattern and in pathname
+    /// expansion `[\!x]` keeps `!` a literal member and `\[b]` is no bracket.
+    /// Inside double quotes and heredoc bodies all text is quoted already.
     escapes_quoted: bool,
 }
 
@@ -260,12 +262,7 @@ impl Lower {
                 patterns: cl
                     .children()
                     .filter(|c| c.kind() == WORD)
-                    .map(|c| {
-                        self.escapes_quoted = true;
-                        let w = self.word(&c);
-                        self.escapes_quoted = false;
-                        w
-                    })
+                    .map(|c| self.word(&c))
                     .collect(),
                 body: match cl.children().find(|c| c.kind() == LIST) {
                     Some(l) => self.and_ors(&l),
@@ -420,7 +417,10 @@ impl Lower {
                 .collect();
             vec![WordPart::Literal { text }]
         } else {
-            self.parts(body)
+            let outer = std::mem::replace(&mut self.escapes_quoted, false);
+            let parts = self.parts(body);
+            self.escapes_quoted = outer;
+            parts
         };
         Word { parts, span }
     }
@@ -542,6 +542,9 @@ impl Lower {
                     }
                 }
                 CMD_SUBST => {
+                    // The script inside is a new quoting context, even
+                    // within double quotes.
+                    let outer = std::mem::replace(&mut self.escapes_quoted, true);
                     let script = match n.children().find(|c| c.kind() == SCRIPT) {
                         Some(s) => self.script(&s),
                         None => {
@@ -552,6 +555,7 @@ impl Lower {
                             }
                         }
                     };
+                    self.escapes_quoted = outer;
                     parts.push(WordPart::CommandSubst {
                         script: Box::new(script),
                     });

@@ -691,6 +691,59 @@ fn rm_cases() {
     t.check(&["rm"], "", 1, "", "rm: missing operand\n");
 }
 
+/// PR #174 review: `rm` never removes the working directory, a grant root
+/// or a directory holding one, however the operand reaches it (by
+/// identity): a literal `../<cwd>`, a quoted value known only at run time,
+/// or an absolute path. Planted: each removed the tree before. Control: a
+/// sibling directory is removed.
+#[test]
+fn rm_refuses_the_working_directory_and_grant_roots() {
+    use kapsel_host::TPart::{Lit, Var};
+    let mut t = T::new();
+    t.write("w/keep", "x");
+    t.write("w/build/f", "x");
+    t.write("sib/x", "x");
+    let (st, _, err) = t.run(&["cd", "w"]);
+    assert_eq!(st, 0, "{err}");
+    let reason = "is or holds the working directory or a grant root; refusing to remove it";
+    // Planted: a literal climb back into the working directory.
+    let (st, _, err) = t.run(&["rm", "-rf", "../w"]);
+    assert_eq!(st, 1);
+    assert_eq!(err, format!("kapsel: ../w: {reason}\n"));
+    assert!(t.exists("w/keep") && t.exists("w/build/f"));
+    // Planted: `X=../../w; rm -rf "build/$X"`, the value known at run time.
+    t.s.t_set_var("X", &[Lit("../../w", true)]);
+    t.err.clear();
+    let st = t.s.t_call(
+        &[
+            vec![Lit("rm", true)],
+            vec![Lit("-rf", true)],
+            vec![Lit("build/", true), Var("X", true)],
+        ],
+        &[],
+        0,
+        0,
+    );
+    assert_eq!(st, 1, "{}", t.err.string());
+    assert!(
+        t.err.string().ends_with(&format!("{reason}\n")),
+        "{}",
+        t.err.string()
+    );
+    assert!(t.exists("w/keep") && t.exists("w/build/f"));
+    // Planted: the grant root by its absolute path (it holds the cwd).
+    let root = t.root().display().to_string();
+    let (st, _, err) = t.run(&["rm", "-rf", &root]);
+    assert_eq!(st, 1);
+    assert_eq!(err, format!("kapsel: {root}: {reason}\n"));
+    assert!(t.exists("w/keep") && t.exists("sib/x"));
+    // Controls: a sibling directory and a subdirectory are removed.
+    assert_eq!(t.run(&["rm", "-rf", "../sib"]).0, 0);
+    assert!(!t.exists("sib"));
+    assert_eq!(t.run(&["rm", "-rf", "build"]).0, 0);
+    assert!(!t.exists("w/build") && t.exists("w/keep"));
+}
+
 #[test]
 fn cp_cases() {
     let mut t = T::new();

@@ -88,6 +88,9 @@ pub enum GrantErr {
     /// The path is on the way to a `deny_read` or `deny_write` path, so it
     /// cannot be removed, moved or replaced as a whole.
     HoldsDenied,
+    /// The directory is the working directory or a grant root, or holds
+    /// one, so it cannot be removed as a whole.
+    HoldsRoot,
     /// The resolution itself failed with an operating system error.
     Io(Errno),
 }
@@ -105,6 +108,9 @@ impl GrantErr {
             GrantErr::DenyRead => "denied by ZWINGER_GRANTS (deny_read)".into(),
             GrantErr::DenyWrite => "denied by ZWINGER_GRANTS (deny_write)".into(),
             GrantErr::HoldsDenied => "holds a path ZWINGER_GRANTS denies".into(),
+            GrantErr::HoldsRoot => {
+                "is or holds the working directory or a grant root; refusing to remove it".into()
+            }
             GrantErr::Io(e) => crate::shell::errstr(&io::Error::from(e)).into(),
         }
     }
@@ -117,7 +123,8 @@ impl GrantErr {
             | GrantErr::Contains
             | GrantErr::DenyRead
             | GrantErr::DenyWrite
-            | GrantErr::HoldsDenied => ErrorClass::Grants,
+            | GrantErr::HoldsDenied
+            | GrantErr::HoldsRoot => ErrorClass::Grants,
             GrantErr::Symlink | GrantErr::Loop => ErrorClass::Symlink,
             GrantErr::Moved => ErrorClass::Io,
             GrantErr::Io(e) => ErrorClass::of_io(&io::Error::from(e)),
@@ -139,6 +146,13 @@ pub fn reserved_help(line: &str) -> Option<String> {
         return Some(
             "the zwinger profile denies this path (deny_read or deny_write); kapsel cannot \
              lift that: use another path, or change the profile"
+                .to_string(),
+        );
+    }
+    if line.ends_with(&*GrantErr::HoldsRoot.reason()) {
+        return Some(
+            "kapsel never removes the working directory, a grant root or a directory that \
+             holds one: remove the subdirectories you mean by name"
                 .to_string(),
         );
     }
@@ -1328,6 +1342,33 @@ impl Grants {
             return false;
         };
         self.protected_ids().contains(&id)
+    }
+
+    /// True when the target is the working directory `cwd` or a grant root,
+    /// or a directory holding one of them, so removing it as a whole would
+    /// take the session's own directory or a grant root along. Compared by
+    /// identity (device and inode) against `cwd`, every grant root and every
+    /// directory on the way to them, as for the denied paths: a `..`, a
+    /// symlink or another spelling reaches the same answer.
+    pub fn holds_root(&self, t: &Target, cwd: &Path) -> bool {
+        let Some(id) = t.own_id() else {
+            return false;
+        };
+        let roots = self
+            .roots
+            .iter()
+            .chain(&self.read_write)
+            .chain(&self.read_only)
+            .map(PathBuf::as_path)
+            .chain(std::iter::once(cwd));
+        for r in roots {
+            for a in r.ancestors() {
+                if own_id(a) == Some(id) || target_id(a) == Some(id) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Why removing, moving or replacing the target as a whole is refused,

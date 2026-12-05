@@ -81,7 +81,7 @@ const CASES: &[(&str, Severity, &str, &str)] = &[
         "rm -rf \"$HOME\"",
         "rm -f \"$HOME/x\"",
     ),
-    ("KS-R003", Severity::Refuse, "rm -Rf ..", "rm -rf ../x"),
+    ("KS-R003", Severity::Refuse, "rm -Rf ..", "rm -rf ./x"),
     ("KS-R003", Severity::Refuse, "rm -rf ''", "rm -rf 'a b'"),
     ("KS-R003", Severity::Refuse, "rm -rf .", "rm file"),
     ("KS-R003", Severity::Refuse, "rm -rf -- /", "rm -rf -- out"),
@@ -1135,7 +1135,7 @@ const GRANTS: &[(&str, &[&str], &[&str], bool)] = &[
     // A redirect target is not globbed (as dash): one literal path.
     ("cat < *.in", &["*.in"], &[], false),
     ("cp a $D", &["a"], &[], true),
-    ("rm -rf build/$X", &[], &[], true),
+    ("rm -rf \"build/$X\"", &[], &[], true),
     ("grep foo $F", &[], &[], true),
     ("echo $X", &[], &[], false),
     ("for f in a b; do cat $f; done", &[], &[], true),
@@ -1697,6 +1697,13 @@ fn r017_is_quiet_after_a_nonempty_guard() {
         ("test -n \"$F\" && export F= && cat \"$F/x\"", 1),
         ("test -n \"$F\" && export F=\"$G\" && cat \"$F/x\"", 1),
         ("test -n \"$F\" && readonly F= && cat \"$F/x\"", 1),
+        // Planted (second review): a name operand written with an
+        // expansion may be F.
+        ("test -n \"$F\" && export \"$V=\" && cat \"$F/x\"", 1),
+        ("test -n \"$F\" && export $V=x && cat \"$F/x\"", 1),
+        ("test -n \"$F\" && { read $V; cat \"$F/x\"; }", 1),
+        // Control: the name is literal, only the value is expanded.
+        ("test -n \"$F\" && export \"G=$V\" && cat \"$F/x\"", 0),
         ("test -n \"$F\" && : \"${F:=}\" && cat \"$F/x\"", 1),
         ("test -n \"$F\" && : $((F=0)) && cat \"$F/x\"", 1),
         // Control: a change in the loop condition, before the first use
@@ -1742,16 +1749,29 @@ fn r003_judges_expansion_and_split_bracket_components() {
         ("rm -rf [a\"\"-c]", true),
         ("rm -rf ./[a\"-\"c]", true),
         ("rm -rf /[a\"\"]", true),
+        // Planted (second review): an unquoted expansion anywhere, numbers
+        // included, may split the operand into several paths.
+        ("rm -rf build/$X", true),
+        ("X='a *'; rm -rf build/$X", true),
+        ("rm -rf ./$((1+1))", true),
+        ("rm -rf build/$?", true),
+        ("rm -rf build/$#", true),
+        ("rm -rf build/${#X}", true),
+        ("rm -rf build/${X:-y}", true),
+        ("rm -rf build/$(echo x)", true),
+        ("rm -rf build/x$X.o", true),
         // Controls.
         ("rm -rf \"build/$X\"", false),
-        ("rm -rf build/$X", false),
+        ("rm -rf build/\"$X\"", false),
+        ("rm -rf \"build/$((1+1))\"", false),
+        ("rm -rf build/\"$?\"", false),
+        ("rm -rf \"build/$(echo x)\"", false),
         ("rm -rf ./\"$X\".bak", false),
         ("rm -rf ./x\"$X\"", false),
         ("rm -rf ./build", false),
         ("rm -rf \"[a-c]\"", false),
         ("rm -rf ./\\[a]", false),
         ("rm -rf build/[a\"\"-c]", false),
-        ("rm -rf ./$((1+1))", false),
     ];
     let wrong: Vec<_> = cases
         .iter()
@@ -1822,4 +1842,22 @@ fn r015_judges_a_split_bracket_as_a_bracket() {
     );
     assert!(!r015("grep --include=[a\"\"b].rs x ."));
     assert!(r015("grep --include=*.rs x ."));
+}
+
+/// KS-R012 says what kapsel does with an unquoted redirect target (as dash:
+/// no splitting, no globbing) and why to quote it anyway (bash does both).
+#[test]
+fn r012_message_says_kapsel_neither_splits_nor_globs() {
+    let o = run("echo hi > $OUT");
+    let f = findings(&o)
+        .into_iter()
+        .find(|f| f.rule == "KS-R012")
+        .expect("KS-R012");
+    assert!(
+        f.message.contains("like dash, neither splits nor globs"),
+        "{}",
+        f.message
+    );
+    assert!(f.message.contains("bash does"), "{}", f.message);
+    assert!(!rules("echo hi > \"$OUT\"").contains(&"KS-R012".to_string()));
 }

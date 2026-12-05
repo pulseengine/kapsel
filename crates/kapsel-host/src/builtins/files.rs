@@ -132,6 +132,13 @@ pub fn rm(ctx: &mut Ctx, a: &[String]) -> i32 {
                 status = 1;
                 continue;
             }
+            // Never the working directory, a grant root, or a directory
+            // holding one, however the operand spells it (by identity).
+            if ctx.sh.grants.holds_root(&path, &ctx.sh.cwd) {
+                ctx.deny_msg(f, crate::grants::GrantErr::HoldsRoot);
+                status = 1;
+                continue;
+            }
             path.remove_tree(&ctx.sh.grants)
         } else {
             path.remove_file()

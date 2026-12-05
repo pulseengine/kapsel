@@ -152,7 +152,7 @@ fn notes_for(rule: &str) -> Vec<String> {
             "`|| echo` was how two CI steps in kapsel#143 passed while the build or signature check had failed",
         ],
         R012 => &[
-            "an unquoted expansion in a redirect target splits or globs when the value has spaces or wildcards, and shells differ on whether that is an error",
+            "an unquoted expansion in a redirect target is split and globbed by bash (a value with spaces or wildcards becomes an ambiguous redirect or another file); kapsel, like dash, does neither, so the same script behaves differently across shells",
         ],
         R013 => &[
             "`[ $n -eq 0 ]` with an empty `n` becomes `[ -eq 0 ]`, a syntax error that reads as false",
@@ -186,7 +186,7 @@ fn help_for(rule: &str, name: &str) -> String {
             "drop the `|| {name}` and let the command fail, or stop on the failure: `cmd || exit 1`; if the failure is expected, test for its cause first: `test -e stale.lock && rm stale.lock`"
         ),
         R002 => "drop the `2>/dev/null` so the error shows, or test the status: `cmd 2>/dev/null || echo 'cmd failed' >&2`".to_string(),
-        R003 => "name a literal subpath such as `rm -rf ./build`, or start the path with a literal directory so an empty variable stays inside it: `rm -rf -- \"build/$X\"`".to_string(),
+        R003 => "name a literal subpath such as `rm -rf ./build`, or quote every expansion and start the path with a literal directory, so the path stays one word inside it: `rm -rf -- \"build/$X\"` (an unquoted expansion may split into several paths)".to_string(),
         R004 => format!("write the commands out as separate commands instead of `{name}`; if the text really is dynamic, split it into steps that each pass the check"),
         R005 => "remove `set`; kapsel runs with fixed status rules: handle each failure with `||` or `&&` where it matters".to_string(),
         R006 => "download the script to a file outside kapsel (it has no network built-in in v0.3), read it with `cat install.sh`, and run it only as a reviewed, checked script: `kapsel install.sh`".to_string(),
@@ -781,6 +781,12 @@ impl Cx<'_> {
     /// A guard no longer holds once its variable may have changed, also
     /// after the list that changed it ends.
     fn unguard(&mut self, changed: &[String]) {
+        if changed.iter().any(|c| c == ANY_VAR) {
+            let all = std::mem::take(&mut self.guarded);
+            // Every guard that holds here is in `guarded` (outer ones
+            // included), so none of them is restored after this list.
+            self.unguarded.extend(all);
+        }
         self.guarded.retain(|g| !changed.contains(g));
         self.unguarded.extend(changed.iter().cloned());
     }
@@ -1222,7 +1228,7 @@ impl Cx<'_> {
                 if matches!(r.op, Op::Read | Op::Write | Op::Append) && unquoted_expansion(word) {
                     self.warn(
                         R012,
-                        "an unquoted expansion as a redirect target splits into several words or expands as a glob if the value has spaces or wildcards"
+                        "an unquoted expansion as a redirect target: kapsel, like dash, neither splits nor globs it, but bash does when the value has spaces or wildcards; quote it so the script means the same in every shell"
                             .to_string(),
                         word.span,
                     );
@@ -1880,8 +1886,11 @@ fn nonempty_guard(p: &ast::Pipeline) -> Option<String> {
     }
 }
 
-/// Variables a simple command may set or unset for the commands after it:
-/// a bare assignment, and the literal operands of `read` and `unset`.
+/// Stands for "any variable" in a list of changed variables: a name operand
+/// written with an expansion. Not a valid variable name, so never a guard.
+const ANY_VAR: &str = "*";
+
+/// Variables a simple command may set or unset for the commands after it.
 /// Counted conservatively: every assignment form, whether or not it
 /// outlives the command. Assignments (`F=x`, also before a command name),
 /// the name operands of `read`, `unset`, `export`, `readonly`, `local` and
@@ -1895,6 +1904,11 @@ fn changed_vars(s: &ast::SimpleCommand) -> Vec<String> {
             .iter()
             .filter_map(|w| {
                 let lead = leading_literal_text(w);
+                // A name written with an expansion (`export "$V="`,
+                // `read $V`) may be any variable: ANY_VAR ends every guard.
+                if !lead.contains('=') && literal_of(w).is_none() {
+                    return Some(ANY_VAR.to_string());
+                }
                 let name = lead.split('=').next().unwrap_or("");
                 (!name.is_empty() && !name.starts_with('-')).then(|| name.to_string())
             })

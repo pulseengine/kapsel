@@ -25,6 +25,10 @@ fn r003_normalizes_paths_and_globs() {
         "rm -rf /.",
         "rm -rf $X/*",
         "rm -rf -- /*",
+        // A leading `..` can name the current directory or a grant root.
+        "rm -rf ../x",
+        "rm -rf ../cwd",
+        "rm -rf a/../../x",
     ] {
         assert!(
             has(planted, "KS-R003", Severity::Refuse),
@@ -35,7 +39,7 @@ fn r003_normalizes_paths_and_globs() {
     for control in [
         "rm -rf ./build",
         "rm -rf out/*.o",
-        "rm -rf ../x",
+        "rm -rf a/../b/c",
         "rm -rf a/../b",
         "rm -rf /tmp/*",
         "rm -f /",

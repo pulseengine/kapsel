@@ -466,6 +466,10 @@ fn normalize(path: &str) -> (Anchor, Vec<&str>) {
     (anchor, comps)
 }
 
+/// After lexical normalisation: the root, the home directory, the current
+/// directory, or any path that climbs out of the home or the current
+/// directory (a leading `..`, which can name the current directory or a
+/// grant root again: `../cwd`).
 fn danger_of(path: &str) -> Option<&'static str> {
     let (anchor, comps) = normalize(path);
     let all_dotdot = comps.iter().all(|c| *c == "..");
@@ -475,6 +479,7 @@ fn danger_of(path: &str) -> Option<&'static str> {
         Anchor::Home if comps[0] == ".." => Some("climbs out of the home directory `~`"),
         Anchor::Rel if comps.is_empty() => Some("is the current directory `.`"),
         Anchor::Rel if all_dotdot => Some("is the parent directory `..` or above"),
+        Anchor::Rel if comps[0] == ".." => Some("climbs out of the current directory with `..`"),
         _ => None,
     }
 }
@@ -525,13 +530,39 @@ pub fn rm_danger(w: &PWord) -> Option<String> {
     {
         return Some("is empty".to_string());
     }
+    // An unquoted expansion anywhere, a number included (`$?`, `$#`,
+    // `${#X}`, `$(( ))` split on IFS like any value), may split the operand
+    // into several paths, each without the operand's prefix.
+    if let Some(what) = w.parts.iter().find_map(|p| match p {
+        PPart::Var {
+            name,
+            quoted: false,
+        } => Some(format!("`${name}`")),
+        PPart::Param {
+            name,
+            op,
+            quoted: false,
+            ..
+        } => Some(if *op == kapsel_plan::ParamOp::Length {
+            format!("`${{#{name}}}`")
+        } else {
+            format!("`${{{name}{}...}}`", op.text())
+        }),
+        PPart::Capture { quoted: false, .. } => Some("a command substitution".to_string()),
+        PPart::Arith { quoted: false, .. } => Some("an arithmetic expansion".to_string()),
+        _ => None,
+    }) {
+        return Some(format!(
+            "holds the unquoted expansion {what}, which may split into several paths that do \
+             not keep the operand's prefix"
+        ));
+    }
     // Flatten into (character, kind) as the host expands the word: quoted
     // text is literal, unquoted literal text and glob parts are pattern
-    // text, and each expansion is one marker.
+    // text, and each quoted expansion is one marker.
     #[derive(Clone, Copy, PartialEq)]
     enum K {
         Lit(bool),
-        Unquoted,
         Quoted,
     }
     let mut flat: Vec<(char, K)> = Vec::new();
@@ -541,7 +572,7 @@ pub fn rm_danger(w: &PWord) -> Option<String> {
                 flat.extend(text.chars().map(|c| (c, K::Lit(!*quoted && c != '\\'))))
             }
             PPart::Glob { pattern } => flat.extend(pattern.chars().map(|c| (c, K::Lit(true)))),
-            // A number: one literal character that is neither `.` nor `/`.
+            // A quoted number: one literal character, neither `.` nor `/`.
             PPart::Arith { .. }
             | PPart::Param {
                 op: kapsel_plan::ParamOp::Length,
@@ -550,9 +581,7 @@ pub fn rm_danger(w: &PWord) -> Option<String> {
             PPart::Var { name, .. } if name == "?" || name == "#" => {
                 flat.push(('0', K::Lit(false)))
             }
-            PPart::Var { quoted: false, .. }
-            | PPart::Capture { quoted: false, .. }
-            | PPart::Param { quoted: false, .. } => flat.push(('\u{2}', K::Unquoted)),
+            // Quoted (the unquoted ones were refused above).
             PPart::Var { .. } | PPart::Capture { .. } | PPart::Param { .. } => {
                 flat.push(('\u{3}', K::Quoted))
             }
@@ -560,17 +589,17 @@ pub fn rm_danger(w: &PWord) -> Option<String> {
     }
     let comps: Vec<&[(char, K)]> = flat.split(|(c, _)| *c == '/').collect();
     // The first component whose name is not known before the run: one that
-    // may glob (a glob part, unquoted literal text that forms a pattern, or
-    // an unquoted expansion, whose value may be a pattern, `..` or empty),
-    // or one made only of quoted expansions and dots (it may be `..`).
+    // may glob (a glob part, or unquoted literal text that forms a
+    // pattern), or one made only of quoted expansions and dots (it may be
+    // `..`). A quoted value that climbs further (`../..`) is refused by the
+    // host, which never removes the working directory, a grant root or a
+    // directory holding one.
     let uncertain = |c: &[(char, K)]| -> Option<&'static str> {
         let pattern: Vec<(char, bool)> = c
             .iter()
             .map(|&(ch, k)| (ch, matches!(k, K::Lit(true))))
             .collect();
-        if c.iter().any(|(_, k)| *k == K::Unquoted) {
-            Some("an unquoted expansion, which may be a glob, `..` or empty,")
-        } else if kapsel_plan::sem::has_pattern(&pattern) {
+        if kapsel_plan::sem::has_pattern(&pattern) {
             Some("a glob")
         } else if c.iter().any(|(_, k)| *k == K::Quoted)
             && c.iter().all(|&(ch, k)| k == K::Quoted || ch == '.')

@@ -42,6 +42,42 @@ impl T {
         t
     }
 
+    /// A session whose read-write grants are the temporary root and the
+    /// directories `extra` under it (created first), started in `cwd`
+    /// under the root.
+    pub fn with_roots(extra: &[&str], cwd: &str) -> T {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for d in extra.iter().chain(std::iter::once(&cwd)) {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        let mut read_write = vec![root.clone()];
+        read_write.extend(extra.iter().map(|d| root.join(d)));
+        let grants = GrantSet {
+            read_write,
+            read_only: vec![],
+            ..Default::default()
+        };
+        let s = Session::with_env(
+            grants,
+            root.join(cwd),
+            vec![("HOME".to_string(), root.display().to_string())],
+        )
+        .unwrap();
+        let mut t = T {
+            s,
+            dir,
+            out: SharedBuf::new(),
+            err: SharedBuf::new(),
+        };
+        t.s.set_io(
+            Box::new(Cursor::new(Vec::new())),
+            t.out.clone(),
+            t.err.clone(),
+        );
+        t
+    }
+
     pub fn root(&self) -> PathBuf {
         self.dir.path().canonicalize().unwrap()
     }

@@ -81,7 +81,7 @@ const CASES: &[(&str, Severity, &str, &str)] = &[
         "rm -rf \"$HOME\"",
         "rm -f \"$HOME/x\"",
     ),
-    ("KS-R003", Severity::Refuse, "rm -Rf ..", "rm -rf ../x"),
+    ("KS-R003", Severity::Refuse, "rm -Rf ..", "rm -rf ./x"),
     ("KS-R003", Severity::Refuse, "rm -rf ''", "rm -rf 'a b'"),
     ("KS-R003", Severity::Refuse, "rm -rf .", "rm file"),
     ("KS-R003", Severity::Refuse, "rm -rf -- /", "rm -rf -- out"),
@@ -1132,9 +1132,10 @@ const GRANTS: &[(&str, &[&str], &[&str], bool)] = &[
     ("cat $(echo f)", &[], &[], true),
     ("echo hi > $OUT", &[], &[], true),
     ("echo hi > $(echo f)", &[], &[], true),
-    ("cat < *.in", &[], &[], true),
+    // A redirect target is not globbed (as dash): one literal path.
+    ("cat < *.in", &["*.in"], &[], false),
     ("cp a $D", &["a"], &[], true),
-    ("rm -rf build/$X", &[], &[], true),
+    ("rm -rf \"build/$X\"", &[], &[], true),
     ("grep foo $F", &[], &[], true),
     ("echo $X", &[], &[], false),
     ("for f in a b; do cat $f; done", &[], &[], true),
@@ -1608,4 +1609,296 @@ fn rm_danger_names_every_kind_of_word_part() {
             );
         }
     }
+}
+
+/// #160 (REQ-KS-016): only the last item of a condition list is tested, and
+/// a compound's tested status is the last status of the body that ran. Each
+/// planted case fails on the code before the fix; each control passes on
+/// both.
+#[test]
+fn r002_is_judged_where_the_status_is_tested() {
+    // (source, KS-R002 warnings expected)
+    let cases: &[(&str, usize)] = &[
+        // Planted: an earlier item of a condition list is discarded.
+        ("if cat a 2>/dev/null; test -f b; then echo y; fi", 1),
+        ("while cat a 2>/dev/null; test -f b; do echo y; done", 1),
+        // Control: the last item of a condition is tested.
+        ("if test -f b; cat a 2>/dev/null; then echo y; fi", 0),
+        // Planted: the compound's status is tested and is the last status of
+        // the body that ran.
+        ("if test -f a; then cat a 2>/dev/null; fi || exit 1", 0),
+        (
+            "if test -f a; then echo y; else cat a 2>/dev/null; fi || exit 1",
+            0,
+        ),
+        ("{ echo x; cat a 2>/dev/null; } || exit 1", 0),
+        ("case $1 in a) cat a 2>/dev/null ;; esac || exit 1", 0),
+        ("! { cat a 2>/dev/null; }", 0),
+        ("if { cat a 2>/dev/null; }; then echo y; fi", 0),
+        // Controls: the compound's status is not tested, the command is not
+        // the body's last, or the body is a loop's (only the last pass's
+        // status reaches the loop; earlier passes' are discarded).
+        ("if test -f a; then cat a 2>/dev/null; fi", 1),
+        (
+            "if test -f a; then cat a 2>/dev/null; echo y; fi || exit 1",
+            1,
+        ),
+        ("{ cat a 2>/dev/null; echo x; } || exit 1", 1),
+        ("while test -f a; do cat a 2>/dev/null; done || exit 1", 1),
+        ("for f in a b; do cat \"$f\" 2>/dev/null; done || exit 1", 1),
+    ];
+    let wrong: Vec<_> = cases
+        .iter()
+        .map(|&(src, want)| (src, want, rules(src).iter().filter(|r| *r == R002).count()))
+        .filter(|&(_, want, got)| want != got)
+        .collect();
+    assert!(wrong.is_empty(), "(source, want, got): {wrong:#?}");
+}
+
+/// #160 (REQ-KS-016): KS-R017 is quiet after a `test -n "$F" &&` guard of
+/// the same `&&` chain, and only while the guard holds.
+#[test]
+fn r017_is_quiet_after_a_nonempty_guard() {
+    // (source, KS-R017 warnings expected)
+    let cases: &[(&str, usize)] = &[
+        // Planted: the guard is present.
+        ("test -n \"$F\" && test -f \"$F\"", 0),
+        ("[ -n \"$F\" ] && cat \"$F/x\"", 0),
+        ("test \"$F\" && echo go && cat \"$F/x\"", 0),
+        ("test -n \"$F\" && { cat \"$F/x\"; }", 0),
+        ("test -n \"$F\" && cat \"${F:-$G}/x\"", 0),
+        // Controls: no guard, a guard for another variable, an `||` in the
+        // chain, a guard in another list, a negated guard, the variable
+        // changed after it, or an operator that can empty a non-empty value.
+        ("test -f \"$F\"", 1),
+        ("test -n \"$G\" && test -f \"$F\"", 1),
+        ("test -n \"$F\" || test -f \"$F\"", 1),
+        ("test -n \"$F\" || echo no && cat \"$F/x\"", 1),
+        ("test -n \"$F\"; cat \"$F/x\"", 1),
+        ("! test -n \"$F\" && cat \"$F/x\"", 1),
+        ("test -n \"$F\" && F= && cat \"$F/x\"", 1),
+        ("test -n \"$F\" && { F=; cat \"$F/x\"; }", 1),
+        ("test -n \"$F\" && { F= || echo no; cat \"$F/x\"; }", 1),
+        ("test -n \"$F\" && for F in a; do cat \"$F/x\"; done", 1),
+        ("test -n \"$F\" && read F && cat \"$F/x\"", 1),
+        ("test -n \"$F\" && cat \"${F%/*}/x\"", 1),
+        // Planted (PR #174 review): an unquoted use, a change inside a
+        // later loop pass, and the other assignment forms.
+        ("test -n \"$F\" && cat $F/x", 1),
+        ("test -n \"$F\" && while true; do cat \"$F/x\"; F=; done", 1),
+        (
+            "test -n \"$F\" && until false; do cat \"$F/x\"; read F; done",
+            1,
+        ),
+        (
+            "test -n \"$F\" && for i in a b; do cat \"$F/x\"; F=; done",
+            1,
+        ),
+        ("test -n \"$F\" && export F= && cat \"$F/x\"", 1),
+        ("test -n \"$F\" && export F=\"$G\" && cat \"$F/x\"", 1),
+        ("test -n \"$F\" && readonly F= && cat \"$F/x\"", 1),
+        // Planted (second review): a name operand written with an
+        // expansion may be F.
+        ("test -n \"$F\" && export \"$V=\" && cat \"$F/x\"", 1),
+        ("test -n \"$F\" && export $V=x && cat \"$F/x\"", 1),
+        ("test -n \"$F\" && { read $V; cat \"$F/x\"; }", 1),
+        // Control: the name is literal, only the value is expanded.
+        ("test -n \"$F\" && export \"G=$V\" && cat \"$F/x\"", 0),
+        ("test -n \"$F\" && : \"${F:=}\" && cat \"$F/x\"", 1),
+        ("test -n \"$F\" && : $((F=0)) && cat \"$F/x\"", 1),
+        // Control: a change in the loop condition, before the first use
+        // (warned before the PR #174 review too).
+        ("test -n \"$F\" && while F=; true; do cat \"$F/x\"; done", 1),
+        // Controls: a loop or export that does not change F keeps the guard.
+        ("test -n \"$F\" && while true; do cat \"$F/x\"; G=; done", 0),
+        ("test -n \"$F\" && export G= && cat \"$F/x\"", 0),
+    ];
+    let wrong: Vec<_> = cases
+        .iter()
+        .map(|&(src, want)| (src, want, rules(src).iter().filter(|r| *r == R017).count()))
+        .filter(|&(_, want, got)| want != got)
+        .collect();
+    assert!(wrong.is_empty(), "(source, want, got): {wrong:#?}");
+}
+
+/// PR #174 review: a recursive `rm` operand component that comes from an
+/// unquoted expansion may be a glob, `..` or empty, and one made only of
+/// quoted expansions may be `..`; unquoted literal text split by quotes
+/// (`[a""-c]`) is a glob as the host expands it. Each is refused as KS-R003
+/// under the filesystem root, the home directory, the current directory or
+/// an empty prefix. Planted cases were accepted before; controls pass on
+/// both.
+#[test]
+fn r003_judges_expansion_and_split_bracket_components() {
+    let refused = |src: &str| {
+        findings(&run(src))
+            .iter()
+            .any(|f| f.rule == "KS-R003" && f.severity == Severity::Refuse)
+    };
+    let cases: &[(&str, bool)] = &[
+        // Planted.
+        ("X='*'; rm -rf ./$X", true),
+        ("X='*'; rm -rf /$X", true),
+        ("rm -rf ./$(echo '*')", true),
+        ("X=..; rm -rf ./$X", true),
+        ("rm -rf x$X", true),
+        ("rm -rf ./\"$X\"", true),
+        ("rm -rf /\"$X\"", true),
+        ("rm -rf \"./$X\"", true),
+        ("rm -rf ./${X%/}", true),
+        ("rm -rf [a\"\"-c]", true),
+        ("rm -rf ./[a\"-\"c]", true),
+        ("rm -rf /[a\"\"]", true),
+        // Planted (second review): an unquoted expansion anywhere, numbers
+        // included, may split the operand into several paths.
+        ("rm -rf build/$X", true),
+        ("X='a *'; rm -rf build/$X", true),
+        ("rm -rf ./$((1+1))", true),
+        ("rm -rf build/$?", true),
+        ("rm -rf build/$#", true),
+        ("rm -rf build/${#X}", true),
+        ("rm -rf build/${X:-y}", true),
+        ("rm -rf build/$(echo x)", true),
+        ("rm -rf build/x$X.o", true),
+        // Controls.
+        ("rm -rf \"build/$X\"", false),
+        ("rm -rf build/\"$X\"", false),
+        ("rm -rf \"build/$((1+1))\"", false),
+        ("rm -rf build/\"$?\"", false),
+        ("rm -rf \"build/$(echo x)\"", false),
+        ("rm -rf ./\"$X\".bak", false),
+        ("rm -rf ./x\"$X\"", false),
+        ("rm -rf ./build", false),
+        ("rm -rf \"[a-c]\"", false),
+        ("rm -rf ./\\[a]", false),
+        ("rm -rf build/[a\"\"-c]", false),
+    ];
+    let wrong: Vec<_> = cases
+        .iter()
+        .filter(|&&(src, want)| refused(src) != want)
+        .collect();
+    assert!(wrong.is_empty(), "(source, want refused): {wrong:#?}");
+    // The parser refuses `~`; the rule still holds on hand-built words.
+    let home = |var_quoted: bool| PWord {
+        parts: vec![
+            PPart::Lit {
+                text: "~/".into(),
+                quoted: false,
+            },
+            PPart::Var {
+                name: "X".into(),
+                quoted: var_quoted,
+            },
+        ],
+    };
+    assert!(crate::args::rm_danger(&home(false)).is_some());
+    assert!(crate::args::rm_danger(&home(true)).is_some());
+}
+
+/// PR #174 review (REQ-KS-013): a word the host may glob names no path the
+/// plan can list, so the grants are dynamic, also when the pattern is only
+/// formed across quotes (`[a""-c]`); a redirect target is neither split nor
+/// globbed, so its text, glob characters included, is one literal grant.
+#[test]
+fn grants_follow_what_the_host_globs() {
+    // Planted: a split bracket is a glob; a glob redirect target is literal.
+    let p = plan("cat [a\"\"-c]");
+    assert!(
+        p.grants.dynamic && p.grants.read.is_empty(),
+        "{:?}",
+        p.grants
+    );
+    let p = plan("cat ./[a\"-\"c]");
+    assert!(
+        p.grants.dynamic && p.grants.read.is_empty(),
+        "{:?}",
+        p.grants
+    );
+    let p = plan("echo hi > *.txt");
+    assert_eq!(p.grants.write, vec!["*.txt"]);
+    assert!(!p.grants.dynamic);
+    // Controls: quoted or escaped text is literal; a plain glob is dynamic.
+    let p = plan("cat \"[a-c]\"");
+    assert_eq!(p.grants.read, vec!["[a-c]"]);
+    assert!(!p.grants.dynamic);
+    let p = plan("cat \\[a]");
+    assert_eq!(p.grants.read, vec!["[a]"]);
+    assert!(!p.grants.dynamic);
+    let p = plan("echo hi > [a\"\"]\".txt\"");
+    assert_eq!(p.grants.write, vec!["[a].txt"]);
+    assert!(!p.grants.dynamic);
+    assert!(plan("cat *.txt").grants.dynamic);
+}
+
+/// KS-R015 judges `*` and `?` in an option value or a URL, never a bracket
+/// expression; a bracket formed across quotes is judged as the same bracket
+/// written whole.
+#[test]
+fn r015_judges_a_split_bracket_as_a_bracket() {
+    let r015 = |src: &str| rules(src).contains(&R015.to_string());
+    assert_eq!(
+        r015("grep --include=[ab].rs x ."),
+        r015("grep --include=[a\"\"b].rs x .")
+    );
+    assert!(!r015("grep --include=[a\"\"b].rs x ."));
+    assert!(r015("grep --include=*.rs x ."));
+}
+
+/// Third review of PR #174: a long option that takes no value, written with
+/// one (`--recursive=1`), is refused (KS-R000) before anything runs, as the
+/// host refuses it as a usage error; it is never planned, so it can drop
+/// neither a rule nor a grant. `"$@"` in a recursive rm operand is several
+/// fields, like an unquoted expansion (KS-R003). Planted cases were planned
+/// before; controls pass on both.
+#[test]
+fn value_on_a_no_value_flag_and_quoted_at_in_rm() {
+    let refused_by = |src: &str, rule: &str| {
+        findings(&run(src))
+            .iter()
+            .any(|f| f.rule == rule && f.severity == Severity::Refuse)
+    };
+    for src in [
+        "rm --recursive=1 ../sib",
+        "rm --recursive= build/$X",
+        "rm --force=1 f",
+        "grep --recursive=x foo",
+        "grep --dereference-recursive=1 foo",
+        "ls --all=1",
+        "cp --recursive=1 a b",
+    ] {
+        assert!(refused_by(src, R000), "{src}: {:?}", rules(src));
+    }
+    assert!(refused_by("rm -rf build/\"$@\"", R003));
+    assert!(refused_by("rm -rf \"build/$@\"", R003));
+    // Controls.
+    for src in [
+        "rm --recursive ./build",
+        "grep --recursive foo .",
+        "rm -rf \"build/$1\"",
+        "rm -rf \"build/$*\"",
+    ] {
+        assert!(
+            !refused_by(src, R000) && !refused_by(src, R003),
+            "{src}: {:?}",
+            rules(src)
+        );
+    }
+}
+
+/// KS-R012 says what kapsel does with an unquoted redirect target (as dash:
+/// no splitting, no globbing) and why to quote it anyway (bash does both).
+#[test]
+fn r012_message_says_kapsel_neither_splits_nor_globs() {
+    let o = run("echo hi > $OUT");
+    let f = findings(&o)
+        .into_iter()
+        .find(|f| f.rule == "KS-R012")
+        .expect("KS-R012");
+    assert!(
+        f.message.contains("like dash, neither splits nor globs"),
+        "{}",
+        f.message
+    );
+    assert!(f.message.contains("bash does"), "{}", f.message);
+    assert!(!rules("echo hi > \"$OUT\"").contains(&"KS-R012".to_string()));
 }

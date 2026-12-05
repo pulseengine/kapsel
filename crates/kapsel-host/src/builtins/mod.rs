@@ -341,7 +341,25 @@ pub fn getopt(ctx: &mut Ctx, args: &[String], spec: &Spec) -> Result<Parsed, ()>
                     };
                     flags.push((c, Some(v)));
                 }
-                _ => flags.push((c, val)),
+                Some('?') => flags.push((c, val)),
+                // A long option that takes no value refuses one (as GNU
+                // getopt): `--recursive=x` is a usage error, never `-r`.
+                _ => {
+                    if val.is_some() {
+                        ctx.fail(
+                            ErrorClass::Usage,
+                            Some(a),
+                            &format!(
+                                "option '--{name}' doesn't allow an argument; kapsel's {} \
+                                 supports: {}",
+                                ctx.name.clone(),
+                                spec.supported
+                            ),
+                        );
+                        return Err(());
+                    }
+                    flags.push((c, None));
+                }
             }
             continue;
         }

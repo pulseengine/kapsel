@@ -95,7 +95,7 @@
               {
                 "parts": [
                   {
-                    "kind": "literal",
+                    "kind": "single_quoted",
                     "text": ";"
                   }
                 ],

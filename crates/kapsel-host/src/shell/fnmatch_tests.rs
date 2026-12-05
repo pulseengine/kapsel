@@ -194,3 +194,32 @@ fn inactive_characters_in_a_bracket_are_literal_members() {
     assert!(fnmatch(&p, &chars("*")));
     assert!(!fnmatch(&p, &chars("a")));
 }
+
+/// The decision to glob (kapsel_plan::sem::has_pattern, also used by the
+/// check stage) agrees with what the matcher parses, on every pattern up to
+/// 5 elements over `[ ] ! ^ : * ? a`, each active or not.
+#[test]
+fn has_pattern_agrees_with_the_matcher() {
+    let symbols: Vec<(char, bool)> = ['[', ']', '!', '^', ':', '*', '?', 'a']
+        .iter()
+        .flat_map(|&c| [(c, true), (c, false)])
+        .collect();
+    let n = symbols.len();
+    let mut checked = 0usize;
+    for len in 0..=5u32 {
+        for mut k in 0..n.pow(len) {
+            let mut p = Vec::with_capacity(len as usize);
+            for _ in 0..len {
+                p.push(symbols[k % n]);
+                k /= n;
+            }
+            assert_eq!(
+                super::has_pattern(&p),
+                super::matcher_sees_pattern(&p),
+                "{p:?}"
+            );
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, (0..=5u32).map(|l| n.pow(l)).sum::<usize>());
+}

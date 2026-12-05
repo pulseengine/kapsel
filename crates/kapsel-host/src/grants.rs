@@ -88,6 +88,9 @@ pub enum GrantErr {
     /// The path is on the way to a `deny_read` or `deny_write` path, so it
     /// cannot be removed, moved or replaced as a whole.
     HoldsDenied,
+    /// The directory is the working directory or a grant root, or holds
+    /// one, so it cannot be removed as a whole.
+    HoldsRoot,
     /// The resolution itself failed with an operating system error.
     Io(Errno),
 }
@@ -105,6 +108,9 @@ impl GrantErr {
             GrantErr::DenyRead => "denied by ZWINGER_GRANTS (deny_read)".into(),
             GrantErr::DenyWrite => "denied by ZWINGER_GRANTS (deny_write)".into(),
             GrantErr::HoldsDenied => "holds a path ZWINGER_GRANTS denies".into(),
+            GrantErr::HoldsRoot => {
+                "is or holds the working directory or a grant root; refusing to remove it".into()
+            }
             GrantErr::Io(e) => crate::shell::errstr(&io::Error::from(e)).into(),
         }
     }
@@ -117,7 +123,8 @@ impl GrantErr {
             | GrantErr::Contains
             | GrantErr::DenyRead
             | GrantErr::DenyWrite
-            | GrantErr::HoldsDenied => ErrorClass::Grants,
+            | GrantErr::HoldsDenied
+            | GrantErr::HoldsRoot => ErrorClass::Grants,
             GrantErr::Symlink | GrantErr::Loop => ErrorClass::Symlink,
             GrantErr::Moved => ErrorClass::Io,
             GrantErr::Io(e) => ErrorClass::of_io(&io::Error::from(e)),
@@ -139,6 +146,13 @@ pub fn reserved_help(line: &str) -> Option<String> {
         return Some(
             "the zwinger profile denies this path (deny_read or deny_write); kapsel cannot \
              lift that: use another path, or change the profile"
+                .to_string(),
+        );
+    }
+    if line.ends_with(&*GrantErr::HoldsRoot.reason()) {
+        return Some(
+            "kapsel never removes the working directory, a grant root or a directory that \
+             holds one: remove the subdirectories you mean by name"
                 .to_string(),
         );
     }
@@ -218,6 +232,22 @@ fn own_id(p: &Path) -> Option<FileId> {
 /// configured deny paths only.
 fn target_id(p: &Path) -> Option<FileId> {
     std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()))
+}
+
+/// The identities of each path and of every directory on the way to it
+/// (itself and as followed); for the grant roots and the working directory,
+/// which come from kapsel's configuration and the session, not from a run.
+fn ids_on_the_way<'a>(paths: impl Iterator<Item = &'a Path>) -> Vec<FileId> {
+    let mut v = Vec::new();
+    for p in paths {
+        for a in p.ancestors() {
+            v.extend(own_id(a));
+            v.extend(target_id(a));
+        }
+    }
+    v.sort_unstable();
+    v.dedup();
+    v
 }
 
 /// File metadata from `fstatat`/`fstat` on a held directory.
@@ -845,6 +875,14 @@ pub struct Grants {
     /// The read-only grant roots (resolved and as given), case-folded: a
     /// read grant inside a deny_read path is a stated exception.
     read_roots_folded: Vec<Vec<String>>,
+    /// The identities every grant root, and every directory on the way to
+    /// one, had when the session started; kept so a root moved during the
+    /// session is still never removed (as `start_ids` for denied paths).
+    start_root_ids: Vec<FileId>,
+    /// The same for the working directory the session started in (the
+    /// first [`Grants::set_cwd`]), and for the current one.
+    start_cwd_ids: Vec<FileId>,
+    cwd_ids: Vec<FileId>,
 }
 
 impl Grants {
@@ -898,6 +936,9 @@ impl Grants {
             deny_read_folded,
             deny_write_folded,
             read_roots_folded: Vec::new(),
+            start_root_ids: Vec::new(),
+            start_cwd_ids: Vec::new(),
+            cwd_ids: Vec::new(),
             source: set.source,
             zw_read_paths,
             zw_write_paths,
@@ -956,7 +997,42 @@ impl Grants {
                 )));
             }
         }
+        g.start_root_ids = g.root_ids_now();
         Ok(g)
+    }
+
+    /// The identities of every grant root and every directory on the way to
+    /// one, read now.
+    fn root_ids_now(&self) -> Vec<FileId> {
+        ids_on_the_way(
+            self.roots
+                .iter()
+                .chain(&self.read_write)
+                .chain(&self.read_only)
+                .map(PathBuf::as_path),
+        )
+    }
+
+    /// Records the working directory's identity and those of the
+    /// directories on the way to it; the first call also records the
+    /// session's starting directory, kept for the whole session.
+    pub fn set_cwd(&mut self, cwd: &Path) {
+        self.cwd_ids = ids_on_the_way(std::iter::once(cwd));
+        if self.start_cwd_ids.is_empty() {
+            self.start_cwd_ids = self.cwd_ids.clone();
+        }
+    }
+
+    /// Every identity a directory removal must stop at: the grant roots and
+    /// the starting and current working directories, with the directories
+    /// on the way to them, as recorded and as read now.
+    fn root_stop_ids(&self, cwd: &Path) -> Vec<FileId> {
+        let mut v = self.start_root_ids.clone();
+        v.extend(&self.start_cwd_ids);
+        v.extend(&self.cwd_ids);
+        v.extend(self.root_ids_now());
+        v.extend(ids_on_the_way(std::iter::once(cwd)));
+        v
     }
 
     /// True when the physical path `p` may not be read under `deny_read`:
@@ -1330,6 +1406,19 @@ impl Grants {
         self.protected_ids().contains(&id)
     }
 
+    /// True when the target is the working directory `cwd` or a grant root,
+    /// or a directory holding one of them, so removing it as a whole would
+    /// take the session's own directory or a grant root along. Compared by
+    /// identity (device and inode) against the identities recorded when the
+    /// session started and at the last `cd`, and those read now
+    /// ([`Grants::root_stop_ids`]), as for the denied paths: a `..`, a
+    /// symlink, another spelling or a move during the session reaches the
+    /// same answer.
+    pub fn holds_root(&self, t: &Target, cwd: &Path) -> bool {
+        t.own_id()
+            .is_some_and(|id| self.root_stop_ids(cwd).contains(&id))
+    }
+
     /// Why removing, moving or replacing the target as a whole is refused,
     /// if it is: it holds kapsel's key or cache ([`Grants::holds_denied`]),
     /// or it is a deny_read or deny_write path of ZWINGER_GRANTS or on the
@@ -1572,13 +1661,17 @@ impl Target {
 
     /// Removes a directory tree by descriptor: symlinks inside are removed,
     /// never followed, and a directory on the way to a denied path stops it.
-    pub fn remove_tree(&self, g: &Grants) -> Result<(), FsErr> {
+    pub fn remove_tree(&self, g: &Grants, cwd: &Path) -> Result<(), FsErr> {
         let (dir, name) = self.entry()?;
         let mut stop = g.deny_ids();
         stop.extend(g.protected_ids());
+        let roots = g.root_stop_ids(cwd);
         let (fd, id) = open_subdir(dir, name)?;
         if stop.contains(&id) {
             return Err(FsErr::Grant(GrantErr::Contains));
+        }
+        if roots.contains(&id) {
+            return Err(FsErr::Grant(GrantErr::HoldsRoot));
         }
         let mut chain = self.chain.clone();
         chain.push(id);
@@ -1587,7 +1680,7 @@ impl Target {
             path: self.path.clone(),
             chain,
         };
-        remove_contents(&mut d, &stop)?;
+        remove_contents(&mut d, &stop, &roots)?;
         drop(d);
         rustix::fs::unlinkat(dir, name, AtFlags::REMOVEDIR)?;
         Ok(())
@@ -1690,7 +1783,7 @@ fn read_names(fd: &OwnedFd) -> Result<Vec<OsString>, FsErr> {
 /// directory in `stop` (on the way to a denied path) stops the removal.
 /// Iterative: the names still to remove at each level are kept on the
 /// heap, so the depth of the tree does not reach the native stack.
-fn remove_contents(d: &mut DirH, stop: &[FileId]) -> Result<(), FsErr> {
+fn remove_contents(d: &mut DirH, stop: &[FileId], roots: &[FileId]) -> Result<(), FsErr> {
     // Per level: the names left to remove, and the level's own name in
     // its parent (None for `d` itself).
     let mut levels: Vec<(Vec<OsString>, Option<OsString>)> = vec![(read_names(&d.fd)?, None)];
@@ -1708,6 +1801,10 @@ fn remove_contents(d: &mut DirH, stop: &[FileId]) -> Result<(), FsErr> {
             let id = d.down_raw(&n)?;
             if stop.contains(&id) {
                 return Err(FsErr::Grant(GrantErr::Contains));
+            }
+            // A grant root or working directory moved inside the tree.
+            if roots.contains(&id) {
+                return Err(FsErr::Grant(GrantErr::HoldsRoot));
             }
             levels.push((read_names(&d.fd)?, Some(n)));
         } else {

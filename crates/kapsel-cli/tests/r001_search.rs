@@ -321,9 +321,11 @@ fn run_in(script: &str, env: &Env, ws: &[Witness], root: &Path, n: usize) -> Opt
         match w {
             Witness::BrokenPipe => broken = true,
             Witness::CwdGone => {
+                // `rm` never removes the working directory, so it goes by
+                // `mv`: the old path no longer exists.
                 script = format!(
-                    "mkdir zz_gone && cd zz_gone && rm -r {}/zz_gone\n{script}",
-                    cwd.display()
+                    "mkdir zz_gone && cd zz_gone && mv {c}/zz_gone {c}/zz_moved\n{script}",
+                    c = cwd.display()
                 );
             }
             Witness::OutTxtIsADirectory => std::fs::create_dir_all(cwd.join("out.txt")).unwrap(),

@@ -557,6 +557,47 @@ impl Parser<'_, '_, '_> {
     }
 }
 
+/// Whether a pathname-expansion pattern holds anything but literal
+/// characters: an active `*` or `?`, or an active `[` that opens a closed
+/// bracket expression. Each element is (character, active); active marks
+/// unquoted pattern text. The closing `]` must be active and must not be the
+/// first member (after an active `!` or `^`); a `[:name:]` inside is skipped
+/// whole. The host decides whether to glob a field with this function, and
+/// the check stage decides with it whether a word may glob; the host's
+/// matcher parses brackets the same way (`has_pattern_agrees_with_the_matcher`
+/// in kapsel-host keeps the two equal).
+pub fn has_pattern(p: &[(char, bool)]) -> bool {
+    (0..p.len()).any(|i| match p[i] {
+        ('*', true) | ('?', true) => true,
+        ('[', true) => bracket_closes(p, i),
+        _ => false,
+    })
+}
+
+fn bracket_closes(p: &[(char, bool)], at: usize) -> bool {
+    let mut i = at + 1;
+    if matches!(p.get(i), Some(&('!', true)) | Some(&('^', true))) {
+        i += 1;
+    }
+    let start = i;
+    let mut j = start;
+    while j < p.len() {
+        if p[j] == ('[', true) && p.get(j + 1).map(|x| x.0) == Some(':') {
+            let close =
+                (j + 2..p.len().saturating_sub(1)).find(|&m| p[m].0 == ':' && p[m + 1].0 == ']');
+            if let Some(close) = close {
+                j = close + 2;
+                continue;
+            }
+        }
+        if p[j] == (']', true) && j > start {
+            return true;
+        }
+        j += 1;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

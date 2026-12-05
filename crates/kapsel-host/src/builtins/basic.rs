@@ -635,6 +635,8 @@ pub fn cd(ctx: &mut Ctx, a: &[String]) -> i32 {
         .vars
         .insert("PWD".into(), r.path().display().to_string());
     ctx.sh.cwd = r.path().to_path_buf();
+    let cwd = ctx.sh.cwd.clone();
+    ctx.sh.grants.set_cwd(&cwd);
     if print {
         let s = format!("{}\n", ctx.sh.cwd.display());
         ctx.puts(&s);

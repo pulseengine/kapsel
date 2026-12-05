@@ -152,7 +152,7 @@ fn notes_for(rule: &str) -> Vec<String> {
             "`|| echo` was how two CI steps in kapsel#143 passed while the build or signature check had failed",
         ],
         R012 => &[
-            "an unquoted expansion in a redirect target splits or globs when the value has spaces or wildcards, and shells differ on whether that is an error",
+            "an unquoted expansion in a redirect target is split and globbed by bash (a value with spaces or wildcards becomes an ambiguous redirect or another file); kapsel, like dash, does neither, so the same script behaves differently across shells",
         ],
         R013 => &[
             "`[ $n -eq 0 ]` with an empty `n` becomes `[ -eq 0 ]`, a syntax error that reads as false",
@@ -186,7 +186,7 @@ fn help_for(rule: &str, name: &str) -> String {
             "drop the `|| {name}` and let the command fail, or stop on the failure: `cmd || exit 1`; if the failure is expected, test for its cause first: `test -e stale.lock && rm stale.lock`"
         ),
         R002 => "drop the `2>/dev/null` so the error shows, or test the status: `cmd 2>/dev/null || echo 'cmd failed' >&2`".to_string(),
-        R003 => "name a literal subpath such as `rm -rf ./build`, or start the path with a literal directory so an empty variable stays inside it: `rm -rf -- \"build/$X\"`".to_string(),
+        R003 => "name a literal subpath such as `rm -rf ./build`, or quote every expansion and start the path with a literal directory, so the path stays one word inside it: `rm -rf -- \"build/$X\"` (an unquoted expansion may split into several paths)".to_string(),
         R004 => format!("write the commands out as separate commands instead of `{name}`; if the text really is dynamic, split it into steps that each pass the check"),
         R005 => "remove `set`; kapsel runs with fixed status rules: handle each failure with `||` or `&&` where it matters".to_string(),
         R006 => "download the script to a file outside kapsel (it has no network built-in in v0.3), read it with `cat install.sh`, and run it only as a reviewed, checked script: `kapsel install.sh`".to_string(),
@@ -321,6 +321,8 @@ pub fn check(source: &str, script: &ast::Script) -> CheckOutcome {
         findings: Vec::new(),
         grants: Grants::default(),
         cd_seen: false,
+        guarded: Vec::new(),
+        unguarded: Vec::new(),
     };
     let body = cx.lower_list(&script.items, false);
     let mut findings = cx.findings;
@@ -390,6 +392,11 @@ struct Cx<'a> {
     grants: Grants,
     /// A `cd` to something other than `.` has run: relative paths are unknown.
     cd_seen: bool,
+    /// Variables known to be non-empty where the command being lowered runs:
+    /// an earlier `test -n "$F" &&` of the same `&&` chain (KS-R017).
+    guarded: Vec<String>,
+    /// Variables set or unset since they were last guarded.
+    unguarded: Vec<String>,
 }
 
 impl Cx<'_> {
@@ -410,8 +417,10 @@ impl Cx<'_> {
         self.findings.push(f);
     }
 
-    /// `in_condition`: the list is a loop condition, whose status is tested.
-    fn lower_list(&mut self, items: &[ast::AndOrList], in_condition: bool) -> Vec<PAndOr> {
+    /// `tested`: the list's status is tested (a condition, or the body of a
+    /// compound whose own status is tested). A list's status is its last
+    /// item's, so only the last item counts as tested.
+    fn lower_list(&mut self, items: &[ast::AndOrList], tested: bool) -> Vec<PAndOr> {
         let mut out = Vec::with_capacity(items.len());
         for (n, i) in items.iter().enumerate() {
             if n + 1 < items.len()
@@ -425,24 +434,36 @@ impl Cx<'_> {
                     );
                 self.help(help_for(R014, ""));
             }
-            out.push(self.lower_and_or(i, in_condition));
+            out.push(self.lower_and_or(i, tested && n + 1 == items.len()));
         }
         out
     }
 
-    fn lower_and_or(&mut self, item: &ast::AndOrList, in_condition: bool) -> PAndOr {
+    fn lower_and_or(&mut self, item: &ast::AndOrList, tested: bool) -> PAndOr {
         let n = item.rest.len();
+        let outer = self.guarded.clone();
         // A pipeline followed by `&&`/`||` has its status tested.
-        let first = self.lower_pipeline(&item.first, in_condition || n > 0);
+        let first = self.lower_pipeline(&item.first, tested || n > 0);
         let mut rest = Vec::with_capacity(n);
         let mut prev_end = item.first.span.end;
+        // KS-R017: while the chain is all `&&` from its start, a pipeline
+        // runs only if every earlier one succeeded, so their `test -n "$F"`
+        // guards hold. From the first `||` on, only the outer guards hold.
+        let mut chain = true;
+        let mut prev = &item.first;
         for (i, (op, p)) in item.rest.iter().enumerate() {
             if *op == ast::AndOrOp::Or {
                 self.check_or_true(p, prev_end);
+                chain = false;
+                self.restore_guards(&outer);
+            } else if chain && let Some(name) = nonempty_guard(prev) {
+                self.guard(name);
             }
-            rest.push((*op, self.lower_pipeline(p, in_condition || i + 1 < n)));
+            rest.push((*op, self.lower_pipeline(p, tested || i + 1 < n)));
             prev_end = p.span.end;
+            prev = p;
         }
+        self.restore_guards(&outer);
         self.check_or_echo(item);
         PAndOr { first, rest }
     }
@@ -570,6 +591,11 @@ impl Cx<'_> {
                 let words: Vec<&ast::Word> = f.items.iter().collect();
                 self.check_assigning_operators(&words, &[]);
                 let items = f.items.iter().map(|w| self.lower_word(w)).collect();
+                // KS-R017: a guard from before the loop does not hold in a
+                // later pass once the body may change the variable.
+                let mut changed = changed_in(&f.body);
+                changed.push(f.var.clone());
+                self.unguard(&changed);
                 let body = self.lower_list(&f.body, false);
                 PStage::For {
                     var: f.var.clone(),
@@ -581,7 +607,15 @@ impl Cx<'_> {
                 if contains_cd(&w.condition) || contains_cd(&w.body) {
                     self.cd_seen = true;
                 }
+                // KS-R017: a guard from before the loop does not hold in a
+                // later pass once the condition or body may change it.
+                let mut changed = changed_in(&w.condition);
+                changed.extend(changed_in(&w.body));
+                self.unguard(&changed);
                 let condition = self.lower_list(&w.condition, true);
+                // Only the last pass's body status becomes the loop's status;
+                // every earlier pass's is discarded, so a loop body is never
+                // tested, even when the loop's own status is.
                 let body = self.lower_list(&w.body, false);
                 PStage::While {
                     until: w.until,
@@ -593,15 +627,17 @@ impl Cx<'_> {
                 if i.lists().into_iter().any(contains_cd) {
                     self.cd_seen = true;
                 }
+                // The if's status is the last status of the body that ran
+                // (KS-R002 is quiet there when the if's status is tested).
                 let branches = i
                     .branches
                     .iter()
                     .map(|b| PIfBranch {
                         condition: self.lower_list(&b.condition, true),
-                        body: self.lower_list(&b.body, false),
+                        body: self.lower_list(&b.body, handled),
                     })
                     .collect();
-                let else_body = i.else_body.as_ref().map(|e| self.lower_list(e, false));
+                let else_body = i.else_body.as_ref().map(|e| self.lower_list(e, handled));
                 PStage::If {
                     branches,
                     else_body,
@@ -612,7 +648,7 @@ impl Cx<'_> {
                     self.cd_seen = true;
                 }
                 PStage::Brace {
-                    body: self.lower_list(&g.body, false),
+                    body: self.lower_list(&g.body, handled),
                 }
             }
             ast::Command::Case(k) => {
@@ -667,7 +703,7 @@ impl Cx<'_> {
                     .iter()
                     .map(|c| PCaseClause {
                         patterns: c.patterns.iter().map(|p| self.lower_word(p)).collect(),
-                        body: self.lower_list(&c.body, false),
+                        body: self.lower_list(&c.body, handled),
                     })
                     .collect();
                 PStage::Case { word, clauses }
@@ -731,8 +767,39 @@ impl Cx<'_> {
             span: s.span,
         };
         self.check_option_globs(s);
+        self.check_flag_values(&call, s);
         self.collect_grants(&call, s, last);
+        self.unguard(&changed_vars(s));
         call
+    }
+
+    /// KS-R017: `name` is non-empty from here to the end of the `&&` chain.
+    fn guard(&mut self, name: String) {
+        self.unguarded.retain(|g| *g != name);
+        self.guarded.push(name);
+    }
+
+    /// A guard no longer holds once its variable may have changed, also
+    /// after the list that changed it ends.
+    fn unguard(&mut self, changed: &[String]) {
+        if changed.iter().any(|c| c == ANY_VAR) {
+            let all = std::mem::take(&mut self.guarded);
+            // Every guard that holds here is in `guarded` (outer ones
+            // included), so none of them is restored after this list.
+            self.unguarded.extend(all);
+        }
+        self.guarded.retain(|g| !changed.contains(g));
+        self.unguarded.extend(changed.iter().cloned());
+    }
+
+    /// Back to the guards that held before an and-or list, less any whose
+    /// variable it may have changed.
+    fn restore_guards(&mut self, outer: &[String]) {
+        self.guarded = outer
+            .iter()
+            .filter(|g| !self.unguarded.contains(g))
+            .cloned()
+            .collect();
     }
 
     /// Resolves `argv[0]` to a tool, reporting the most specific rule.
@@ -885,10 +952,46 @@ impl Cx<'_> {
         self.help(help_for(R018, &text));
     }
 
+    /// KS-R000: a long option that takes no value, written with one
+    /// (`rm --recursive=1`). The host refuses it as a usage error (status
+    /// 2), so it is refused here, before anything runs, and never planned.
+    fn check_flag_values(&mut self, call: &Call, s: &ast::SimpleCommand) {
+        let Some(Tool::Builtin(name)) = &call.tool else {
+            return;
+        };
+        let Some(spec) = spec_for(name) else {
+            return;
+        };
+        let spans: Vec<ast::Span> = s.words.iter().skip(1).map(|w| w.span).collect();
+        let sp = split_args(&spec, &call.argv[1..], &spans);
+        let Some(opt) = sp.value_on_flag else {
+            return;
+        };
+        let at = call.argv[1..]
+            .iter()
+            .zip(&spans)
+            .find(|(w, _)| leading_literal(w).0 == opt)
+            .map_or(s.span, |(_, sp)| *sp);
+        let flag = opt.split('=').next().unwrap_or(&opt).to_string();
+        self.refuse(
+            R000,
+            format!(
+                "`{opt}`: `{flag}` takes no value; kapsel's `{name}` refuses a value on it as \
+                 a usage error, so it is refused before anything runs"
+            ),
+            at,
+        );
+        self.help(format!("write `{flag}` without `=...`"));
+    }
+
     /// KS-R003: recursive `rm` on a path that can be the root, home, or cwd.
     fn check_rm(&mut self, args: &[PWord], spans: &[ast::Span]) {
         let spec = spec_for("rm").expect("rm spec");
         let split = split_args(&spec, args, spans);
+        // Refused as KS-R000 by `check_flag_values`.
+        if split.value_on_flag.is_some() {
+            return;
+        }
         if split.opaque {
             let at = args
                 .iter()
@@ -1162,7 +1265,7 @@ impl Cx<'_> {
                 if matches!(r.op, Op::Read | Op::Write | Op::Append) && unquoted_expansion(word) {
                     self.warn(
                         R012,
-                        "an unquoted expansion as a redirect target splits into several words or expands as a glob if the value has spaces or wildcards"
+                        "an unquoted expansion as a redirect target: kapsel, like dash, neither splits nor globs it, but bash does when the value has spaces or wildcards; quote it so the script means the same in every shell"
                             .to_string(),
                         word.span,
                     );
@@ -1362,8 +1465,27 @@ impl Cx<'_> {
 
     // ---- grants and path rules ---------------------------------------------
 
-    fn add(&mut self, w: &PWord, access: Access) {
-        match w.as_literal() {
+    /// Grants the path a word names (REQ-KS-013). A word that pathname
+    /// expansion may turn into other paths (`PWord::may_glob`, the host's
+    /// own test) names no path the plan can list, so the grants are dynamic.
+    /// A redirect target is neither split nor globbed (as dash), so its glob
+    /// text is part of the one literal path it names.
+    fn add(&mut self, w: &PWord, access: Access, redirect: bool) {
+        let literal = if redirect {
+            w.parts
+                .iter()
+                .map(|p| match p {
+                    PPart::Lit { text, .. } => Some(text.as_str()),
+                    PPart::Glob { pattern } => Some(pattern.as_str()),
+                    _ => None,
+                })
+                .collect::<Option<String>>()
+        } else if w.may_glob() {
+            None
+        } else {
+            w.as_literal()
+        };
+        match literal {
             // An empty path names no file (the host reports it as not
             // found), so there is nothing to grant.
             Some(p) if p.is_empty() => {}
@@ -1622,7 +1744,7 @@ impl Cx<'_> {
                     continue;
                 }
                 self.check_empty_prefix(word, aw.span);
-                self.add(word, access);
+                self.add(word, access, true);
             }
         }
         let (acc, unknown) = Self::accesses(call, s);
@@ -1666,7 +1788,7 @@ impl Cx<'_> {
                 );
                 self.help(help_for(R016, &path));
             }
-            self.add(w, *access);
+            self.add(w, *access, false);
         }
         if name == "cd" {
             let target = acc.first().and_then(|(w, _, _)| w.as_literal());
@@ -1680,14 +1802,27 @@ impl Cx<'_> {
     fn check_empty_prefix(&mut self, w: &PWord, span: ast::Span) {
         // `${x:?}` stops the script when x is unset or empty, `${x:-d}` with
         // a literal default is never empty, and a length is never empty.
-        if let Some(PPart::Param { name, op, word, .. }) = w.parts.first() {
+        if let Some(PPart::Param {
+            name,
+            op,
+            word,
+            quoted,
+        }) = w.parts.first()
+        {
             let literal_default = word
                 .parts
                 .iter()
                 .any(|p| matches!(p, PPart::Lit { text, .. } if !text.is_empty()));
+            // A set, non-empty x (`test -n "$x" &&` before) is the value of
+            // each of these operators. Only a quoted use: unquoted, a value
+            // of only IFS characters splits into no field at all.
+            let guarded = *quoted && self.guarded.contains(name);
             let never_empty = match op {
                 ast::ParamOp::Error | ast::ParamOp::Length => true,
-                ast::ParamOp::Default | ast::ParamOp::Assign => literal_default,
+                ast::ParamOp::Default | ast::ParamOp::Assign => literal_default || guarded,
+                ast::ParamOp::DefaultUnset
+                | ast::ParamOp::AssignUnset
+                | ast::ParamOp::ErrorUnset => guarded,
                 _ => false,
             };
             if !never_empty && name != "?" && name != "#" {
@@ -1703,8 +1838,8 @@ impl Cx<'_> {
             }
             return;
         }
-        if let Some(PPart::Var { name, .. }) = w.parts.first() {
-            if name == "?" || name == "#" {
+        if let Some(PPart::Var { name, quoted }) = w.parts.first() {
+            if name == "?" || name == "#" || (*quoted && self.guarded.contains(name)) {
                 return;
             }
             self.warn(
@@ -1755,6 +1890,191 @@ fn ends_with_cd(item: &ast::AndOrList) -> Option<ast::Span> {
         }
         _ => None,
     }
+}
+
+/// The variable a pipeline proves non-empty when it succeeds:
+/// `test -n "$F"`, `[ -n "$F" ]`, `test "$F"` or `[ "$F" ]`, with the
+/// operand exactly one quoted `$F`.
+fn nonempty_guard(p: &ast::Pipeline) -> Option<String> {
+    let [ast::Command::Simple(s)] = p.commands.as_slice() else {
+        return None;
+    };
+    if p.negated || !s.assignments.is_empty() {
+        return None;
+    }
+    let words: Vec<&ast::Word> = s.words.iter().collect();
+    let name = words.first().and_then(|w| literal_of(w))?;
+    let args: &[&ast::Word] = match (name.as_str(), &words[1..]) {
+        ("test", rest) => rest,
+        ("[", [rest @ .., close]) if literal_of(close).as_deref() == Some("]") => rest,
+        _ => return None,
+    };
+    let operand = match args {
+        [op, w] if literal_of(op).as_deref() == Some("-n") => w,
+        [w] => w,
+        _ => return None,
+    };
+    match operand.parts.as_slice() {
+        [ast::WordPart::DoubleQuoted { parts }] => match parts.as_slice() {
+            [ast::WordPart::Param { name }] => Some(name.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Stands for "any variable" in a list of changed variables: a name operand
+/// written with an expansion. Not a valid variable name, so never a guard.
+const ANY_VAR: &str = "*";
+
+/// Variables a simple command may set or unset for the commands after it.
+/// Counted conservatively: every assignment form, whether or not it
+/// outlives the command. Assignments (`F=x`, also before a command name),
+/// the name operands of `read`, `unset`, `export`, `readonly`, `local` and
+/// `getopts`'s last operand (with or without `=value`, literal or not up to
+/// the `=`), and `${F:=w}`, `${F=w}` and `$((F=...))` anywhere in the
+/// command's words, redirect targets and assignment values.
+fn changed_vars(s: &ast::SimpleCommand) -> Vec<String> {
+    let mut out: Vec<String> = s.assignments.iter().map(|a| a.name.clone()).collect();
+    let operand_names = |words: &[ast::Word]| -> Vec<String> {
+        words
+            .iter()
+            .filter_map(|w| {
+                let lead = leading_literal_text(w);
+                // A name written with an expansion (`export "$V="`,
+                // `read $V`) may be any variable: ANY_VAR ends every guard.
+                if !lead.contains('=') && literal_of(w).is_none() {
+                    return Some(ANY_VAR.to_string());
+                }
+                let name = lead.split('=').next().unwrap_or("");
+                (!name.is_empty() && !name.starts_with('-')).then(|| name.to_string())
+            })
+            .collect()
+    };
+    match s.words.first().and_then(literal_of).as_deref() {
+        Some("read" | "unset" | "export" | "readonly" | "local") => {
+            out.extend(operand_names(&s.words[1..]))
+        }
+        Some("getopts") if s.words.len() > 2 => out.extend(operand_names(&s.words[2..3])),
+        _ => {}
+    }
+    let words = s
+        .words
+        .iter()
+        .chain(s.assignments.iter().map(|a| &a.value))
+        .chain(s.redirects.iter().filter_map(|r| match &r.target {
+            ast::RedirectTarget::Word { word } => Some(word),
+            _ => None,
+        }));
+    for w in words {
+        word_assigns(&w.parts, &mut out);
+    }
+    out
+}
+
+/// The literal text a word starts with, up to its first expansion.
+fn leading_literal_text(w: &ast::Word) -> String {
+    let mut out = String::new();
+    for p in &w.parts {
+        match p {
+            ast::WordPart::Literal { text } | ast::WordPart::SingleQuoted { text } => {
+                out.push_str(text)
+            }
+            ast::WordPart::DoubleQuoted { parts } => {
+                for q in parts {
+                    match q {
+                        ast::WordPart::Literal { text } => out.push_str(text),
+                        _ => return out,
+                    }
+                }
+            }
+            _ => return out,
+        }
+    }
+    out
+}
+
+/// Names `${F:=w}`, `${F=w}` and `$((F=...))` assign in these parts.
+fn word_assigns(parts: &[ast::WordPart], out: &mut Vec<String>) {
+    for p in parts {
+        match p {
+            ast::WordPart::ParamOp { name, op, word } => {
+                if matches!(op, ast::ParamOp::Assign | ast::ParamOp::AssignUnset) {
+                    out.push(name.clone());
+                }
+                word_assigns(word, out);
+            }
+            ast::WordPart::Arith { expr } => {
+                let mut stack = vec![expr];
+                while let Some(e) = stack.pop() {
+                    match e {
+                        ast::Arith::Num { .. } | ast::Arith::Var { .. } => {}
+                        ast::Arith::Unary { arg, .. } => stack.push(arg),
+                        ast::Arith::Binary { lhs, rhs, .. } => {
+                            stack.push(lhs);
+                            stack.push(rhs);
+                        }
+                        ast::Arith::Cond { cond, then, other } => {
+                            stack.push(cond);
+                            stack.push(then);
+                            stack.push(other);
+                        }
+                        ast::Arith::Assign { name, value, .. } => {
+                            out.push(name.clone());
+                            stack.push(value);
+                        }
+                    }
+                }
+            }
+            ast::WordPart::DoubleQuoted { parts } => word_assigns(parts, out),
+            _ => {}
+        }
+    }
+}
+
+/// Every variable a list may change anywhere inside it, nested compounds
+/// included (a for variable, and `changed_vars` of each simple command).
+fn changed_in(items: &[ast::AndOrList]) -> Vec<String> {
+    fn cmd(c: &ast::Command, out: &mut Vec<String>) {
+        match c {
+            ast::Command::Simple(s) => out.extend(changed_vars(s)),
+            ast::Command::For(f) => {
+                out.push(f.var.clone());
+                for w in &f.items {
+                    word_assigns(&w.parts, out);
+                }
+                out.extend(changed_in(&f.body));
+            }
+            ast::Command::While(w) => {
+                out.extend(changed_in(&w.condition));
+                out.extend(changed_in(&w.body));
+            }
+            ast::Command::If(i) => {
+                for l in i.lists() {
+                    out.extend(changed_in(l));
+                }
+            }
+            ast::Command::Brace(g) => out.extend(changed_in(&g.body)),
+            ast::Command::Case(k) => {
+                word_assigns(&k.word.parts, out);
+                for c in &k.clauses {
+                    for p in &c.patterns {
+                        word_assigns(&p.parts, out);
+                    }
+                    out.extend(changed_in(&c.body));
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for i in items {
+        for p in std::iter::once(&i.first).chain(i.rest.iter().map(|(_, p)| p)) {
+            for c in &p.commands {
+                cmd(c, &mut out);
+            }
+        }
+    }
+    out
 }
 
 /// True when the word has a `$(...)`, quoted or not.

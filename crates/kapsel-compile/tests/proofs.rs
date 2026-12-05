@@ -28,17 +28,24 @@
 //! committed one (a stale proof; it then reports ordeal's verdict on the
 //! current obligation, with the counterexample if it is SAT). It solves each
 //! committed query with ordeal in-process (it must be `unsat`), writes the
-//! `ordeal-cert/v5` bundle to `$KAPSEL_PROOF_OUT` (a temp dir if unset),
-//! reads it back, re-checks it with ordeal's trusted checker
-//! (`EchoBundle::recheck`, which re-derives the bundle's SMT-LIB echo with
-//! the trusted printer), and checks that echo reads back to the committed
-//! `.smt2`'s assertions, so the certificate is about that file.
+//! `ordeal-cert/v5` bundle to `$KAPSEL_PROOF_OUT` (default
+//! `$CARGO_TARGET_TMPDIR/kapsel-compile-proofs`), reads it back, re-checks it
+//! with ordeal's trusted checker (`EchoBundle::recheck`, which re-derives the
+//! bundle's SMT-LIB echo with the trusted printer), and checks that echo
+//! reads back to the committed `.smt2`'s assertions, so the certificate is
+//! about that file. Each status-logic query also asserts the sha256 of its
+//! fixture plan's canonical bytes (`plan_digest_hi`, `plan_digest_lo`,
+//! kapsel#154); the digest read back from the certified echo must equal the
+//! fixture plan's digest as it is now.
 //! `KAPSEL_BLESS=1` rewrites the `.smt2` files.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+#[path = "common/cert_plan.rs"]
+mod cert_plan;
 
 use kapsel_compile::{RULES, compile_core, layout};
 use kapsel_plan::{
@@ -227,13 +234,41 @@ fn as_bool32(t: &T) -> Option<P> {
 fn t2(f: fn(Box<T>, Box<T>) -> T, a: T, b: T) -> T {
     f(a.into(), b.into())
 }
-/// The value the `iter`-th run of the `arith-get` at site k reads, and
-/// whether it is a number (0: not a number, anything else: a number).
-fn arith_value_var(k: u32, iter: u32) -> T {
-    T::V(format!("a{k}_{iter}"), 64)
+
+// ---- the variable store of `$(( ))` (KC-R28) -----------------------------------
+//
+// Each side keeps its own store, in its own code: name -> (epoch, the 64-bit
+// value an `arith-set` wrote). An `arith-get` of a name set earlier on the
+// path in the same epoch reads that value, a number. Any other read gets the
+// name's symbols for the epoch, `aE_NAME` (the value) and `oE_NAME` (whether
+// it is a number), one per name, not per site, so two reads of one name in
+// an epoch agree. A new epoch starts wherever the variable could change
+// outside `$(( ))` or a subshell could end: at every trace event other than
+// `arith-*` (a host call, `expand-list`, `case-match`, `param`,
+// `set-status`, a scope push or pop) and at every `set-var` and
+// `bind-item`, which are not trace events.
+
+/// The epoch after `trace` and `binds` (`set-var` and `bind-item` so far).
+fn epoch(trace: &[Ev], binds: u32) -> u32 {
+    binds
+        + trace
+            .iter()
+            .filter(|e| {
+                !matches!(
+                    e,
+                    Ev::ArithGet(_) | Ev::ArithSet(_) | Ev::ArithFail(_) | Ev::ArithText(_)
+                )
+            })
+            .count() as u32
 }
-fn arith_some_var(k: u32, iter: u32) -> T {
-    v32(&format!("o{k}_{iter}"))
+/// The value `name` holds in epoch `e` when no `arith-set` of the epoch
+/// wrote it, and whether it is a number (0: not a number, anything else: a
+/// number).
+fn arith_value_var(e: u32, name: &str) -> T {
+    T::V(format!("a{e}_{name}"), 64)
+}
+fn arith_some_var(e: u32, name: &str) -> T {
+    v32(&format!("o{e}_{name}"))
 }
 
 fn smt_t(t: &T, out: &mut String) {
@@ -370,6 +405,18 @@ fn eval(t: &T, env: &BTreeMap<&str, u64>) -> u64 {
 
 /// One SMT-LIB obligation: header comments, declarations, one assertion.
 fn script(header: &[String], assertion: &P) -> String {
+    script_with(header, None, assertion)
+}
+
+/// [`script`] that also binds a plan digest: two declared 128-bit constants,
+/// each asserted equal to one half of `digest`, before the obligation's
+/// assertion and `check-sat`, so the certified echo carries them (kapsel#154).
+/// They share no variable with the obligation, so the verdict is unchanged.
+fn bound_script(header: &[String], digest: &[u8; 32], assertion: &P) -> String {
+    script_with(header, Some(digest), assertion)
+}
+
+fn script_with(header: &[String], digest: Option<&[u8; 32]>, assertion: &P) -> String {
     let mut vars = BTreeMap::new();
     vars_p(assertion, &mut vars);
     let mut s = String::new();
@@ -377,8 +424,15 @@ fn script(header: &[String], assertion: &P) -> String {
         writeln!(s, "; {h}").unwrap();
     }
     s.push_str("(set-logic QF_BV)\n");
+    if digest.is_some() {
+        assert!(!vars.contains_key(cert_plan::HI) && !vars.contains_key(cert_plan::LO));
+        s.push_str(&cert_plan::digest_declarations());
+    }
     for (n, w) in &vars {
         writeln!(s, "(declare-const {n} (_ BitVec {w}))").unwrap();
+    }
+    if let Some(d) = digest {
+        s.push_str(&cert_plan::digest_assertions(d));
     }
     s.push_str("(assert ");
     smt_p(assertion, &mut s);
@@ -558,6 +612,58 @@ fn decode_run(module: &[u8]) -> Vec<Op> {
     ops
 }
 
+/// The data segment of a core module emitted by `compile_core`, for the
+/// names `arith-get` and `arith-set` take as (pointer, length).
+struct Data {
+    base: u32,
+    bytes: Vec<u8>,
+}
+
+impl Data {
+    fn name(&self, ptr: &T, len: &T) -> String {
+        let (T::C(p, 32), T::C(l, 32)) = (ptr, len) else {
+            panic!("symbolic name {ptr:?} {len:?}")
+        };
+        let at = (*p as usize)
+            .checked_sub(self.base as usize)
+            .expect("name below the data segment");
+        String::from_utf8(self.bytes[at..at + *l as usize].to_vec()).expect("a UTF-8 name")
+    }
+}
+
+fn decode_data(module: &[u8]) -> Data {
+    use wasmparser::{DataKind, Operator, Parser, Payload};
+    let mut out = Data {
+        base: 0,
+        bytes: vec![],
+    };
+    for p in Parser::new(0).parse_all(module) {
+        if let Payload::DataSection(r) = p.unwrap() {
+            for d in r {
+                let d = d.unwrap();
+                let DataKind::Active { offset_expr, .. } = d.kind else {
+                    panic!("a passive data segment")
+                };
+                let Operator::I32Const { value } =
+                    offset_expr.get_operators_reader().read().unwrap()
+                else {
+                    panic!("a data offset that is not i32.const")
+                };
+                assert!(out.bytes.is_empty(), "one data segment");
+                out.base = value as u32;
+                out.bytes = d.data.to_vec();
+            }
+        }
+    }
+    out
+}
+
+/// `run`'s body and the data segment of the module `compile_core` emits.
+fn emitted(plan: &Plan) -> (Vec<Op>, Data) {
+    let module = compile_core(plan).unwrap();
+    (decode_run(&module), decode_data(&module))
+}
+
 #[derive(Clone, Copy)]
 struct Frame {
     is_loop: bool,
@@ -575,11 +681,19 @@ struct WState {
     ctl: Vec<Frame>,
     iters: BTreeMap<u32, u32>,
     trace: Vec<Ev>,
+    /// `set-var` and `bind-item` calls so far (see [`epoch`]).
+    binds: u32,
+    /// The `$(( ))` store: name -> (epoch, value set).
+    store: BTreeMap<String, (u32, T)>,
 }
 
 /// All paths through `run`, forking at every `if` / `br_if` whose condition
 /// is not a constant.
-fn exec_wasm(ops: &[Op]) -> Vec<Run> {
+/// `stale` (negative control only): an `arith-get` of that name after an
+/// `arith-set` of it in the epoch still happens and still finds a number,
+/// but yields the value the name held before the set, as a lowering that
+/// keeps the call but uses a value cached across the assignment would.
+fn exec_wasm(ops: &[Op], data: &Data, stale: Option<&str>) -> Vec<Run> {
     // Matching `else` / `end` for every block, loop and if; site numbers.
     let mut end_of = vec![0; ops.len()];
     let mut else_of = vec![None; ops.len()];
@@ -613,6 +727,8 @@ fn exec_wasm(ops: &[Op]) -> Vec<Run> {
         ctl: vec![],
         iters: BTreeMap::new(),
         trace: vec![],
+        binds: 0,
+        store: BTreeMap::new(),
     }];
     'paths: while let Some(mut s) = work.pop() {
         loop {
@@ -846,9 +962,18 @@ fn exec_wasm(ops: &[Op]) -> Vec<Run> {
                             let T::C(ret, _) = pop(&mut s) else {
                                 panic!("symbolic retptr")
                             };
-                            s.stack.truncate(s.stack.len() - 2);
-                            s.mem.insert(ret as u32, arith_some_var(k, i));
-                            s.mem.insert(ret as u32 + 8, arith_value_var(k, i));
+                            let len = pop(&mut s);
+                            let name = data.name(&pop(&mut s), &len);
+                            let e = epoch(&s.trace, s.binds);
+                            let (some, value) = match s.store.get(&name) {
+                                Some((at, _)) if *at == e && stale == Some(name.as_str()) => {
+                                    (c32(1), arith_value_var(e, &name))
+                                }
+                                Some((at, v)) if *at == e => (c32(1), v.clone()),
+                                _ => (arith_some_var(e, &name), arith_value_var(e, &name)),
+                            };
+                            s.mem.insert(ret as u32, some);
+                            s.mem.insert(ret as u32 + 8, value);
                             s.trace.push(Ev::ArithGet(k));
                         } else {
                             let T::C(ret, _) = pop(&mut s) else {
@@ -866,10 +991,14 @@ fn exec_wasm(ops: &[Op]) -> Vec<Run> {
                     }
                     "set-var" | "bind-item" => {
                         s.stack.truncate(s.stack.len() - 4);
+                        s.binds += 1;
                     }
                     "arith-set" => {
                         let v = pop(&mut s);
-                        s.stack.truncate(s.stack.len() - 2);
+                        let len = pop(&mut s);
+                        let name = data.name(&pop(&mut s), &len);
+                        let e = epoch(&s.trace, s.binds);
+                        s.store.insert(name, (e, v.clone()));
                         s.trace.push(Ev::ArithSet(v));
                     }
                     "arith-fail" => {
@@ -1080,6 +1209,10 @@ struct SState {
     /// The plan finished (top-level `exit`).
     finished: bool,
     bounded: bool,
+    /// Assignments and `for` bindings so far (see [`epoch`]).
+    binds: u32,
+    /// `$(( ))` assignments: name -> (epoch, value).
+    store: BTreeMap<String, (u32, T)>,
 }
 
 impl SState {
@@ -1282,17 +1415,33 @@ impl Spec<'_> {
     }
 
     /// Reads `$name` at site k: a number gives its value; anything else
-    /// stops with status 2.
-    fn arith_read(&self, mut s: SState, k: u32) -> Vec<(SState, T)> {
-        let Some(i) = Self::next_iter(&mut s, k) else {
+    /// stops with status 2. A name assigned earlier in the epoch holds the
+    /// number assigned.
+    fn arith_read(&self, mut s: SState, k: u32, name: &str) -> Vec<(SState, T)> {
+        if Self::next_iter(&mut s, k).is_none() {
             return vec![(s, k64(0))];
-        };
+        }
         s.trace.push(Ev::ArithGet(k));
-        let (none, some) = Self::split(s, eq(arith_some_var(k, i), c32(0)));
+        let e = epoch(&s.trace, s.binds);
+        if let Some((at, v)) = s.store.get(name)
+            && *at == e
+        {
+            let v = v.clone();
+            return vec![(s, v)];
+        }
+        let (none, some) = Self::split(s, eq(arith_some_var(e, name), c32(0)));
         let mut out = Vec::new();
         out.extend(none.map(|n| (Self::arith_stop(n, None), k64(0))));
-        out.extend(some.map(|s| (s, arith_value_var(k, i))));
+        out.extend(some.map(|s| (s, arith_value_var(e, name))));
         out
+    }
+
+    /// `name = v` inside `$(( ))`: the host's `arith-set`, then the store.
+    fn arith_assign(mut s: SState, name: &str, v: T) -> SState {
+        s.trace.push(Ev::ArithSet(v.clone()));
+        let e = epoch(&s.trace, s.binds);
+        s.store.insert(name.to_string(), (e, v));
+        s
     }
 
     /// POSIX 2.6.4 as dash computes it, in signed 64-bit two's complement
@@ -1312,7 +1461,7 @@ impl Spec<'_> {
         };
         match e {
             Arith::Num { value } => vec![(s, k64(*value))],
-            Arith::Var { .. } => self.arith_read(s, self.sites[&(e as *const _ as usize)]),
+            Arith::Var { name } => self.arith_read(s, self.sites[&(e as *const _ as usize)], name),
             Arith::Unary { op, arg } => then(self.arith(s, arg), &|s, a| {
                 let v = match op {
                     ArithOp::Neg => sub(k64(0), a),
@@ -1365,10 +1514,10 @@ impl Spec<'_> {
             // dash (arith_yacc.c, assignment()): the value is evaluated
             // first; a compound assignment then reads the name.
             // `read_first` is the negative control's wrong order.
-            Arith::Assign { op, value, .. } => {
+            Arith::Assign { name, op, value } => {
                 let site = self.sites.get(&(e as *const _ as usize)).copied();
                 let read = |s: SState| match (op, site) {
-                    (Some(_), Some(k)) => self.arith_read(s, k),
+                    (Some(_), Some(k)) => self.arith_read(s, k, name),
                     _ => vec![(s, k64(0))],
                 };
                 let combine = |s: SState, old: T, v: T| {
@@ -1376,9 +1525,8 @@ impl Spec<'_> {
                         Some(op) => Self::arith_op(s, *op, old, v),
                         None => vec![(s, v)],
                     };
-                    then(assigned, &|mut s, v| {
-                        s.trace.push(Ev::ArithSet(v.clone()));
-                        vec![(s, v)]
+                    then(assigned, &|s, v| {
+                        vec![(Self::arith_assign(s, name, v.clone()), v)]
                     })
                 };
                 if self.read_first {
@@ -1471,6 +1619,11 @@ impl Spec<'_> {
                         out.push(s);
                         continue;
                     }
+                    // `X=v >f`: the assignments are made before the
+                    // redirection is tried.
+                    if c.tool.is_none() {
+                        s.binds += c.assignments.len() as u32;
+                    }
                     let Some(i) = Self::next_iter(&mut s, k) else {
                         out.push(s);
                         continue;
@@ -1511,7 +1664,11 @@ impl Spec<'_> {
                 // `X=v`: status 0, or the last substitution's status.
                 let mut s = s;
                 s.status = c32(0);
-                self.captures(s, &capture_words(c))
+                let mut out = self.captures(s, &capture_words(c));
+                for s in out.iter_mut().filter(|s| s.live()) {
+                    s.binds += c.assignments.len() as u32;
+                }
+                out
             }
             PStage::For { items, body, .. } => {
                 let k = self.sites[&(st as *const _ as usize)];
@@ -1642,6 +1799,9 @@ impl Spec<'_> {
                 out.push(m);
                 return out;
             }
+            // The loop variable is bound to item i.
+            let mut m = m;
+            m.binds += 1;
             for b in self.list(m, body) {
                 if b.live() {
                     let st = b.status.clone();
@@ -1707,6 +1867,8 @@ fn exec_spec_with(plan: &Plan, read_first: bool) -> Vec<(Run, bool)> {
         exiting: None,
         finished: false,
         bounded: false,
+        binds: 0,
+        store: BTreeMap::new(),
     };
     spec.list(start, &plan.body)
         .into_iter()
@@ -1752,12 +1914,18 @@ fn differ(a: &[Ev], b: &[Ev]) -> P {
 
 /// The status-logic obligation for one plan: some implementation path and
 /// some in-bound specification path, both possible, with different traces.
-fn status_obligation(plan: &Plan, ops: &[Op]) -> (P, usize, usize) {
-    status_obligation_with(plan, ops, false)
+fn status_obligation(plan: &Plan, ops: &[Op], data: &Data) -> (P, usize, usize) {
+    status_obligation_with(plan, ops, data, false, None)
 }
 
-fn status_obligation_with(plan: &Plan, ops: &[Op], read_first: bool) -> (P, usize, usize) {
-    let imp = exec_wasm(ops);
+fn status_obligation_with(
+    plan: &Plan,
+    ops: &[Op],
+    data: &Data,
+    read_first: bool,
+    stale: Option<&str>,
+) -> (P, usize, usize) {
+    let imp = exec_wasm(ops, data, stale);
     let spec = exec_spec_with(plan, read_first);
     let mut disj = Vec::new();
     for i in &imp {
@@ -1840,6 +2008,9 @@ const NO_ARITHMETIC: &[(&str, &str)] = &[
 ];
 
 struct Obligation {
+    /// The fixture plan the query binds by digest; `None` for the layout
+    /// obligations, which are about no plan.
+    plan: Option<Plan>,
     name: String,
     claim: String,
     text: String,
@@ -1864,8 +2035,8 @@ fn status_obligations() -> Vec<Obligation> {
         .map(|(id, fx)| {
             let rule = RULES.iter().find(|r| r.id == *id).unwrap();
             let plan = fixture(fx);
-            let ops = decode_run(&compile_core(&plan).unwrap());
-            let (p, ni, ns) = status_obligation(&plan, &ops);
+            let (ops, data) = emitted(&plan);
+            let (p, ni, ns) = status_obligation(&plan, &ops, &data);
             let has_case = ops.contains(&Op::Host("case-match"));
             let has_param = ops.contains(&Op::Host("param"));
             let has_arith = ops.contains(&Op::Host("arith-text"));
@@ -1880,15 +2051,21 @@ fn status_obligations() -> Vec<Obligation> {
                     rule.name, rule.shape
                 ),
                 format!("fixture: testdata/kapsel/compile/{fx}.plan.json"),
+                "plan digest: plan_digest_hi and plan_digest_lo are the two halves of the \
+                 sha256 of kapsel_plan::canonical_bytes of the fixture plan"
+                    .to_string(),
                 format!(
                     "implementation: {ni} paths through the wasm `run` that compile_core emits; \
                      specification: {ns} paths of the POSIX semantics"
                 ),
                 if has_arith {
                     format!(
-                        "inputs: cK_I = result of the I-th run of host call site K, aK_I = the \
-                         value the I-th run of the arith-get at site K reads, oK_I = whether it \
-                         is a number (0: not a number); each site runs at most {BOUND} times"
+                        "inputs: cK_I = result of the I-th run of host call site K, aE_X = the \
+                         value variable X holds in epoch E unless $(( )) set it in the epoch, \
+                         oE_X = whether it is a number (0: not a number); an arith-get of X \
+                         after an arith-set of X in the same epoch reads the value set; the \
+                         epoch advances at every other host event, set-var and bind-item; \
+                         each site runs at most {BOUND} times"
                     )
                 } else if has_param {
                     format!(
@@ -1930,7 +2107,8 @@ fn status_obligations() -> Vec<Obligation> {
             Obligation {
                 name: format!("{id}-{}", rule.name),
                 claim,
-                text: script(&header, &p),
+                text: bound_script(&header, &kapsel_plan::plan_digest(&plan), &p),
+                plan: Some(plan),
             }
         })
         .collect()
@@ -2002,6 +2180,7 @@ fn layout_obligations() -> Vec<Obligation> {
         ]);
         let p = and(vec![ule(len, c64(max_end)), not(claim)]);
         out.push(Obligation {
+            plan: None,
             name: format!("layout-align-{a}"),
             claim: format!("align_up(len, {a}) is a multiple of {a}, >= len, < len + {a}"),
             text: script(
@@ -2040,6 +2219,7 @@ fn layout_obligations() -> Vec<Obligation> {
             ),
         ]);
         out.push(Obligation {
+            plan: None,
             name: "layout-bounds".into(),
             claim: "an accepted allocation (ptr, len) ends inside the data segment, below 2^32".into(),
             text: script(
@@ -2070,6 +2250,7 @@ fn layout_obligations() -> Vec<Obligation> {
             ule(c64(layout::PAGE), mem),
         ]);
         out.push(Obligation {
+            plan: None,
             name: "layout-pages".into(),
             claim: "pages_for(DATA_BASE + total) pages cover the segment and fit 2^32 bytes".into(),
             text: script(
@@ -2104,6 +2285,7 @@ fn layout_obligations() -> Vec<Obligation> {
             not(and(vec![aligned(x.clone(), 4), ule(add(x, c64(s)), y)])),
         ]);
         out.push(Obligation {
+            plan: None,
             name: format!("layout-offset-{s}"),
             claim: format!("for i < n <= {max_list}: {s}*i is 4-aligned and {s}*i + {s} <= {s}*n"),
             text: script(
@@ -2143,6 +2325,7 @@ fn layout_obligations() -> Vec<Obligation> {
             ])),
         ]);
         out.push(Obligation {
+            plan: None,
             name: format!("layout-stride-{s}"),
             claim: format!("element of a stride-{s} list starts 4-aligned and ends inside the list"),
             text: script(
@@ -2179,6 +2362,7 @@ fn layout_obligations() -> Vec<Obligation> {
             not(and(claims)),
         ]);
         out.push(Obligation {
+            plan: None,
             name: format!("layout-{}", r.name),
             claim: format!(
                 "every field of a `{}` element is aligned and inside the list",
@@ -2266,13 +2450,15 @@ fn read_assertions(text: &str) -> String {
     }
 }
 
-/// Where certificates are written: `$KAPSEL_PROOF_OUT`, else a per-process
-/// directory under the system temp dir. Never `proofs/`: certificates are
-/// not committed (CI uploads them, a release attaches them as a signed asset).
+/// Where certificates are written: `$KAPSEL_PROOF_OUT`, else one fixed
+/// directory under Cargo's `CARGO_TARGET_TMPDIR` (inside the target dir, so
+/// `cargo clean` removes it and runs overwrite rather than accumulate).
+/// Never `proofs/`: certificates are not committed (CI uploads them, a
+/// release attaches them as a signed asset).
 fn cert_dir() -> PathBuf {
     let dir = match std::env::var_os("KAPSEL_PROOF_OUT") {
         Some(d) => PathBuf::from(d),
-        None => std::env::temp_dir().join(format!("kapsel-compile-proofs-{}", std::process::id())),
+        None => Path::new(env!("CARGO_TARGET_TMPDIR")).join("kapsel-compile-proofs"),
     };
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -2332,6 +2518,27 @@ fn check_all(obligations: Vec<Obligation>) {
                     ));
                     continue;
                 }
+                if let Some(plan) = &o.plan {
+                    // The digest the certified echo asserts, against the
+                    // fixture plan as it is now.
+                    let want = kapsel_plan::plan_digest(plan);
+                    match cert_plan::digest_in_echo(&echo) {
+                        Ok(d) if d == want => {}
+                        Ok(d) => {
+                            failures.push(format!(
+                                "{}: the certificate binds plan digest {}, the fixture's is {}",
+                                o.name,
+                                cert_plan::hex(&d),
+                                cert_plan::hex(&want)
+                            ));
+                            continue;
+                        }
+                        Err(e) => {
+                            failures.push(format!("{}: {e}", o.name));
+                            continue;
+                        }
+                    }
+                }
                 eprintln!(
                     "proof {}: unsat, {} bytes smt2, {} bytes certificate, solve {solve_time:?}, \
                      recheck {rt:?}",
@@ -2356,6 +2563,118 @@ fn status_logic_proofs() {
 #[test]
 fn layout_proofs() {
     check_all(layout_obligations());
+}
+
+/// kapsel#154 acceptance: a certificate for the committed KC-R09 query
+/// passes the certificate-vs-plan check on the unchanged fixture and fails it
+/// once one step of the fixture changes, with the query and certificate
+/// kept. A certificate whose query binds no plan (a layout query) or another
+/// fixture's plan (KC-R01) fails it too, and so do tampered bundles: an echo
+/// edited to the changed plan's digest (with the old or a fixed-up sha256)
+/// and a valid certificate whose verdict is sat.
+#[test]
+fn certificate_check_fails_when_one_step_of_the_plan_changes() {
+    // Under KAPSEL_BLESS=1, the other proof tests rewrite the committed files
+    // while this runs; use the generated text then.
+    let blessed: Option<Vec<Obligation>> = std::env::var("KAPSEL_BLESS")
+        .is_ok_and(|v| v == "1")
+        .then(|| {
+            let mut os = status_obligations();
+            os.extend(layout_obligations());
+            os
+        });
+    let certify = |file: &str| {
+        let generated = blessed.as_ref().and_then(|os| {
+            os.iter()
+                .find(|o| format!("{}.smt2", o.name) == file)
+                .map(|o| o.text.clone())
+        });
+        let text =
+            generated.unwrap_or_else(|| std::fs::read_to_string(proofs_dir().join(file)).unwrap());
+        match solve(&text, file) {
+            Verdict::Unsat { bundle, .. } => bundle,
+            _ => panic!("{file} is not unsat"),
+        }
+    };
+    let bundle = certify("KC-R09-for-loop.smt2");
+    let plan = fixture("for");
+    cert_plan::check_cert_plan(&bundle, &plan).expect("unchanged plan: the check passes");
+
+    let mut changed = plan.clone();
+    let PStage::For { items, .. } = &mut changed.body[0].first.stages[0] else {
+        panic!("for.plan.json starts with a for loop");
+    };
+    items[0] = PWord::literal("z");
+    let err = cert_plan::check_cert_plan(&bundle, &changed)
+        .expect_err("one step changed: the check fails");
+    assert!(err.contains("the plan given has digest"), "{err}");
+
+    let other = certify("KC-R01-list-sequence.smt2");
+    assert!(cert_plan::check_cert_plan(&other, &plan).is_err());
+    let layout = certify("layout-word.smt2");
+    let err = cert_plan::check_cert_plan(&layout, &plan).expect_err("no digest bound");
+    assert!(err.contains("not one each"), "{err}");
+
+    // Tampered bundles. The KC-R09 bundle's echo is edited to assert the
+    // changed plan's digest. With echo.sha256 fixed up, the bundle decodes and
+    // only the trusted re-check (the echo re-derived from the certified term)
+    // rejects it; with the old sha256, decoding rejects it.
+    let old = kapsel_plan::plan_digest(&plan);
+    let new = kapsel_plan::plan_digest(&changed);
+    let bits = |d: &[u8; 32], half: std::ops::Range<usize>| {
+        format!(
+            "#b{:0128b}",
+            u128::from_be_bytes(d[half].try_into().unwrap())
+        )
+    };
+    let mut json: serde_json::Value = serde_json::from_str(&bundle).unwrap();
+    let echo = json["echo"]["text"].as_str().unwrap().to_string();
+    let mut edited = echo.clone();
+    for half in [0..16, 16..32] {
+        let (from, to) = (bits(&old, half.clone()), bits(&new, half));
+        assert_eq!(edited.matches(&from).count(), 1, "the echo holds {from}");
+        edited = edited.replace(&from, &to);
+    }
+    assert_eq!(cert_plan::digest_in_echo(&edited), Ok(new));
+    json["echo"]["text"] = edited.clone().into();
+    let stale_hash = json.to_string();
+    let err = cert_plan::check_cert_plan(&stale_hash, &changed)
+        .expect_err("edited echo, old sha256: rejected");
+    assert!(err.contains("HashMismatch"), "{err}");
+    let fixed: String = {
+        use sha2::Digest;
+        sha2::Sha256::digest(edited.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    };
+    json["echo"]["sha256"] = fixed.into();
+    let fixed_hash = json.to_string();
+    let err = cert_plan::check_cert_plan(&fixed_hash, &changed)
+        .expect_err("edited echo, fixed-up sha256: rejected by the re-check");
+    assert!(err.contains("TextMismatch"), "{err}");
+
+    // A valid certificate with verdict sat whose query binds the plan's
+    // digest: re-checks, binds the right digest, and is still rejected.
+    let sat_query = format!(
+        "(set-logic QF_BV)\n{}{}(check-sat)\n",
+        cert_plan::digest_declarations(),
+        cert_plan::digest_assertions(&old)
+    );
+    let sat_bundle = match ordeal::smtlib::solve_str_with_term(&sat_query) {
+        Ok((Some(ordeal::query::TermCheckResult::Sat(c)), _)) => {
+            ordeal::EchoCertificate::new(ordeal::EchoSubject::Sat(c))
+                .unwrap()
+                .to_cert_v5(&ordeal::cert_bundle::Attests {
+                    kind: "qf_bv_satisfiability".into(),
+                    claim: "the plan digest alone is satisfiable".into(),
+                    standards: vec![],
+                })
+        }
+        other => panic!("the digest-only query is sat: {other:?}"),
+    };
+    let err = cert_plan::check_cert_plan(&sat_bundle, &plan).expect_err("verdict sat: rejected");
+    assert!(err.contains("not unsat"), "{err}");
 }
 
 #[test]
@@ -2514,7 +2833,7 @@ fn layout_records_match_the_canonical_abi() {
 #[test]
 fn negative_control_wrong_negation_is_refuted() {
     let plan = fixture("not");
-    let mut ops = decode_run(&compile_core(&plan).unwrap());
+    let (mut ops, data) = emitted(&plan);
     let i = ops
         .iter()
         .position(|o| *o == Op::Eqz)
@@ -2522,7 +2841,7 @@ fn negative_control_wrong_negation_is_refuted() {
     // [.., local.get status, i32.eqz, local.set status] -> push 0 instead.
     ops[i - 1] = Op::Const(0);
     ops.remove(i);
-    let (p, _, _) = status_obligation(&plan, &ops);
+    let (p, _, _) = status_obligation(&plan, &ops, &data);
     let text = script(&["negative control".into()], &p);
     match solve(&text, "negative control") {
         Verdict::Sat(model) => {
@@ -2540,7 +2859,7 @@ fn negative_control_wrong_negation_is_refuted() {
 #[test]
 fn negative_control_param_error_status_is_refuted() {
     let plan = fixture("param");
-    let base = decode_run(&compile_core(&plan).unwrap());
+    let (base, data) = emitted(&plan);
     let param = base
         .iter()
         .position(|o| *o == Op::Host("param"))
@@ -2555,7 +2874,7 @@ fn negative_control_param_error_status_is_refuted() {
     no_exit[param + 3] = Op::Const(0);
     no_exit.remove(param + 2);
     for (name, ops) in [("exit 1", exit_one), ("no exit", no_exit)] {
-        let (p, _, _) = status_obligation(&plan, &ops);
+        let (p, _, _) = status_obligation(&plan, &ops, &data);
         let text = script(&[format!("negative control: {name}")], &p);
         match solve(&text, "negative control") {
             Verdict::Sat(model) => {
@@ -2576,7 +2895,7 @@ fn negative_control_param_error_status_is_refuted() {
 #[test]
 fn negative_control_arith_checks_are_refuted() {
     let plan = fixture("arith");
-    let base = decode_run(&compile_core(&plan).unwrap());
+    let (base, data) = emitted(&plan);
     // The checks on variables: the constant expression before the first
     // `arith-get` has checks too, but they fold.
     let vars = base
@@ -2615,7 +2934,7 @@ fn negative_control_arith_checks_are_refuted() {
         ("overflow check INT64_MIN + 1", overflow),
         ("exit 1", exit_one),
     ] {
-        let (p, _, _) = status_obligation(&plan, &ops);
+        let (p, _, _) = status_obligation(&plan, &ops, &data);
         let text = script(&[format!("negative control: {name}")], &p);
         match solve(&text, "negative control") {
             Verdict::Sat(model) => {
@@ -2629,7 +2948,7 @@ fn negative_control_arith_checks_are_refuted() {
     // The order of a compound assignment: against the emitted code, a
     // specification that reads `q` before evaluating `q += (q = r)`'s value
     // must be refuted, so the proof tells the two orders apart.
-    let (p, _, _) = status_obligation_with(&plan, &base, true);
+    let (p, _, _) = status_obligation_with(&plan, &base, &data, true, None);
     let text = script(&["negative control: compound read first".to_string()], &p);
     match solve(&text, "negative control") {
         Verdict::Sat(model) => {
@@ -2637,5 +2956,91 @@ fn negative_control_arith_checks_are_refuted() {
         }
         Verdict::Unsat { .. } => panic!("the read-first compound order was proven equal"),
         Verdict::Other(e) => panic!("no verdict: {e}"),
+    }
+}
+
+/// The `arith-get` block that starts 3 ops before the call at `call`
+/// (name pointer, name length, return area) and ends with the value's
+/// `i64.load` after the not-a-number check.
+fn arith_get_block(ops: &[Op], call: usize) -> std::ops::Range<usize> {
+    assert_eq!(ops[call], Op::Host("arith-get"));
+    let load = call
+        + ops[call..]
+            .iter()
+            .position(|o| *o == Op::Load(layout::ARITH_RET_VALUE))
+            .expect("the value load");
+    call - 3..load + 1
+}
+
+/// KC-R28's store controls, on the emitted code for `arith.plan.json`, at
+/// `q += (q = r)`: the set of `q` to `r`'s value, then the compound read of
+/// `q`. Each must be refuted:
+/// - "cached read": the read of `q` moved before the value `(q = r)`, so
+///   the compound adds the old `q` (a lowering that caches a read across an
+///   assignment). Its `arith-get` moves before the `arith-set`, so the
+///   traces differ in order: this one is refuted by the event order, not by
+///   the store, and a model with a free value per read refutes it too;
+/// - "stale value": the emitted code unchanged, but the compound read of
+///   `q` yields the value `q` held before `(q = r)` (the `arith-get` stays
+///   in place and finds a number; see `stale` in [`exec_wasm`]). The events
+///   and their order are the same: only the store's value tells it apart;
+/// - "set wrong name": `(q = r)` sets `r` instead of `q`, so the compound
+///   read of `q` does not see the value set. The events and their order are
+///   unchanged: only the store tells this one apart (a model with a free
+///   value per read proves it equal).
+#[test]
+fn negative_control_arith_store_is_refuted() {
+    let plan = fixture("arith");
+    let (base, data) = emitted(&plan);
+    // `?:` lowers its `then` arm first: the first `arith-set` is `(q = r)`.
+    let set = base
+        .iter()
+        .position(|o| *o == Op::Host("arith-set"))
+        .expect("an arith-set");
+    let get_r = base[..set]
+        .iter()
+        .rposition(|o| *o == Op::Host("arith-get"))
+        .expect("the read of r");
+    let get_q = set
+        + base[set..]
+            .iter()
+            .position(|o| *o == Op::Host("arith-get"))
+            .expect("the compound read of q");
+    let (r, q) = (arith_get_block(&base, get_r), arith_get_block(&base, get_q));
+    let mut cached = base[..r.start].to_vec();
+    cached.extend_from_slice(&base[q.clone()]);
+    cached.extend_from_slice(&base[r.start..q.start]);
+    cached.extend_from_slice(&base[q.end..]);
+    assert_eq!(cached.len(), base.len());
+    // [local.set t, i32.const name, i32.const len, local.get t, arith-set]
+    let mut wrong_name = base.clone();
+    assert!(
+        matches!(wrong_name[set - 3], Op::Const(_)),
+        "{:?}",
+        &base[set - 4..=set]
+    );
+    assert_eq!(base[set - 2], base[r.start + 1], "names of one byte");
+    wrong_name[set - 3] = base[r.start].clone();
+    assert_ne!(
+        wrong_name[set - 3],
+        base[set - 3],
+        "q and r share a pointer"
+    );
+    for (name, ops, stale) in [
+        ("cached read", cached, None),
+        ("stale value", base.clone(), Some("q")),
+        ("set wrong name", wrong_name, None),
+    ] {
+        let (p, _, _) = status_obligation_with(&plan, &ops, &data, false, stale);
+        let text = script(&[format!("negative control: {name}")], &p);
+        match solve(&text, "negative control") {
+            Verdict::Sat(model) => {
+                eprintln!("negative control {name}: SAT, counterexample {model:?}");
+                // The difference is in what `q` reads.
+                assert!(model.iter().any(|(v, _)| v.ends_with("_q")), "{model:?}");
+            }
+            Verdict::Unsat { .. } => panic!("a wrong `$(( ))` store use ({name}) was proven"),
+            Verdict::Other(e) => panic!("no verdict: {e}"),
+        }
     }
 }

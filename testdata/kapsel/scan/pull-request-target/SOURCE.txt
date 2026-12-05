@@ -1,0 +1,15 @@
+reference/.github/workflows/dependabot-auto-merge.yml is a verbatim copy of
+
+  repository: pulseengine/synth (public)
+  path:       .github/workflows/dependabot-auto-merge.yml
+  commit:     e7fbbea20b72d79bc13cab95743a5b17e3975c5f (last commit touching the file;
+              synth main was c0bd12a3e809fa151bf1e4b144f9f09d97cf7772)
+  git blob:   457d6a98c33b6709f1dda261e22fab6b8330c372
+  sha256:     c0eeb09576bdacdab7b5172c5210d75dc49d983c5f7894e84f2abb38c3e98665
+  fetched:    2026-12-04 with
+              gh api repos/pulseengine/synth/contents/.github/workflows/dependabot-auto-merge.yml
+
+It is the one live pull_request_target workflow in the org on 2026-12-03 (kapsel#159)
+and meets all four guard properties. Each broken-* case is this file with one property
+broken (tests/pull_request_target.rs pins the sha256 above and checks that each case is the
+reference with exactly its one stated edit).

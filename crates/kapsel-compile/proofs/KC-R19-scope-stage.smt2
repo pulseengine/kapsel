@@ -1,12 +1,17 @@
 ; kapsel-compile status-logic obligation KC-R19 scope-stage (each stage of an N >= 2 pipeline in a subshell scope)
 ; fixture: testdata/kapsel/compile/stage_exit.plan.json
+; plan digest: plan_digest_hi and plan_digest_lo are the two halves of the sha256 of kapsel_plan::canonical_bytes of the fixture plan
 ; implementation: 8 paths through the wasm `run` that compile_core emits; specification: 8 paths of the POSIX semantics
 ; inputs: cK_I = result of the I-th run of host call site K, nK_I = expand-list count; each site runs at most 3 times
 ; unsat: no host results make the two traces (call, expand-list, set-status, scope-push, scope-pop, return) differ
 (set-logic QF_BV)
+(declare-const plan_digest_hi (_ BitVec 128))
+(declare-const plan_digest_lo (_ BitVec 128))
 (declare-const c0_0 (_ BitVec 32))
 (declare-const c1_0 (_ BitVec 32))
 (declare-const c2_0 (_ BitVec 32))
+(assert (= plan_digest_hi #x70573795161d61e9f2e47744fa1a1a15))
+(assert (= plan_digest_lo #x46b56743b2548ebfa9a73cd09e256832))
 (assert (or
   (and
   (not (bvult c0_0 (_ bv256 32)))

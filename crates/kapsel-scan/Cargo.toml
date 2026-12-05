@@ -18,6 +18,9 @@ serde_json.workspace = true
 kapsel-syntax.workspace = true
 kapsel-check.workspace = true
 kapsel-plan.workspace = true
+# REQ-KS-066: reads .github/kapsel-scan.toml with spans. Already in the tree:
+# kapsel-host depends on the same version.
+toml_edit = "0.25"
 
 [dev-dependencies]
 sha2.workspace = true

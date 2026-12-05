@@ -22,6 +22,7 @@ reedline = { version = "0.53", default-features = false }
 nu-ansi-term = "0.50"
 kapsel-analysis.workspace = true
 salsa.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]

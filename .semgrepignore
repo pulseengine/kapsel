@@ -6,3 +6,6 @@ vendor/
 bazel-*/
 # Planted bad inputs: these must fail scans by design (ci-controls.toml).
 ci-controls/
+# kapsel-scan fixtures for the pull-request-target rule: workflows that break a
+# guard on purpose so the rule's tests can see it fail. They never run as workflows.
+testdata/kapsel/scan/pull-request-target/

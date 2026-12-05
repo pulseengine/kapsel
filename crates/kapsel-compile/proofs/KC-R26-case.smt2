@@ -1,9 +1,12 @@
 ; kapsel-compile status-logic obligation KC-R26 case (`case w in p|p) b ;; ... esac`: `case-match` per clause, in order; the first match runs its body; status 0 with no match or an empty body)
 ; fixture: testdata/kapsel/compile/case.plan.json
+; plan digest: plan_digest_hi and plan_digest_lo are the two halves of the sha256 of kapsel_plan::canonical_bytes of the fixture plan
 ; implementation: 30 paths through the wasm `run` that compile_core emits; specification: 30 paths of the POSIX semantics
 ; inputs: cK_I = result of the I-th run of host call site K, nK_I = expand-list count, mK_I = case-match result (0 is no match); each site runs at most 3 times
 ; unsat: no host results make the two traces (call, expand-list, case-match, set-status, scope-push, scope-pop, return) differ
 (set-logic QF_BV)
+(declare-const plan_digest_hi (_ BitVec 128))
+(declare-const plan_digest_lo (_ BitVec 128))
 (declare-const c0_0 (_ BitVec 32))
 (declare-const c2_0 (_ BitVec 32))
 (declare-const c5_0 (_ BitVec 32))
@@ -13,6 +16,8 @@
 (declare-const m3_0 (_ BitVec 32))
 (declare-const m4_0 (_ BitVec 32))
 (declare-const m7_0 (_ BitVec 32))
+(assert (= plan_digest_hi #x10c9a21c75baedac22f970ea8aec94b6))
+(assert (= plan_digest_lo #x9780bc0f73a6c182e631874afdb2e60b))
 (assert (or
   (and
   (not (bvult c0_0 (_ bv256 32)))

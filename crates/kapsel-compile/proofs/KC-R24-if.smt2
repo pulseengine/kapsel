@@ -1,9 +1,12 @@
 ; kapsel-compile status-logic obligation KC-R24 if (`if c; then b; [elif c; then b;] [else e;] fi`: the first branch whose condition gives 0 runs its body; else the else body; status 0 when no branch runs)
 ; fixture: testdata/kapsel/compile/if.plan.json
+; plan digest: plan_digest_hi and plan_digest_lo are the two halves of the sha256 of kapsel_plan::canonical_bytes of the fixture plan
 ; implementation: 18 paths through the wasm `run` that compile_core emits; specification: 18 paths of the POSIX semantics
 ; inputs: cK_I = result of the I-th run of host call site K, nK_I = expand-list count; each site runs at most 3 times
 ; unsat: no host results make the two traces (call, expand-list, set-status, scope-push, scope-pop, return) differ
 (set-logic QF_BV)
+(declare-const plan_digest_hi (_ BitVec 128))
+(declare-const plan_digest_lo (_ BitVec 128))
 (declare-const c0_0 (_ BitVec 32))
 (declare-const c1_0 (_ BitVec 32))
 (declare-const c2_0 (_ BitVec 32))
@@ -12,6 +15,8 @@
 (declare-const c5_0 (_ BitVec 32))
 (declare-const c6_0 (_ BitVec 32))
 (declare-const c7_0 (_ BitVec 32))
+(assert (= plan_digest_hi #x474528db0b269fb2f85d42204a64f6fb))
+(assert (= plan_digest_lo #x8f586337fcbc696b7d4a4e6cccc3e587))
 (assert (or
   (and
   (not (bvult c0_0 (_ bv256 32)))

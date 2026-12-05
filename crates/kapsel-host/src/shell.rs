@@ -712,6 +712,7 @@ impl Shell {
             {
                 err_line(&mut err, &msg);
                 let help = grants::reserved_help(&msg)
+                    .or_else(|| grants::zwinger_help(self.grants.source, class, operand.as_deref()))
                     .unwrap_or_else(|| help_for(class, &args[0], operand.as_deref(), None));
                 self.pending_errors.push(RunError {
                     site: self.site,

@@ -131,7 +131,7 @@ artifacts:
     type: design-decision
     title: "One `command` WIT, tools composed with wac"
     status: approved
-    release: v0.4.0
+    release: v0.5.0
     description: "The interface every tool implements and how tools are combined."
     fields:
       decision: >
@@ -234,7 +234,7 @@ artifacts:
     type: design-decision
     title: "Bazel uses kapsel's JSON-config mode"
     status: implemented
-    release: v0.4.0
+    release: v0.5.0
     description: "The contract Bazel builds bind to."
     fields:
       decision: >
@@ -314,7 +314,7 @@ artifacts:
     type: design-decision
     title: "Differential execution on wasmtime and kiln over a pinned corpus"
     status: approved
-    release: v0.4.0
+    release: v0.5.0
     description: "How two runtimes check each other."
     fields:
       decision: >
@@ -405,7 +405,7 @@ artifacts:
         reason (KC codes), never silent wrong code; lowering is a table of named rules, each with
         a test; every compile runs a translation validator that decodes the component and checks
         its call skeleton against the plan; frozen fixtures pin the output bytes; known-wrong
-        shapes are pinned by exact count, and a count that moves either way is red. Owner, 2026-11-28: ordeal (certificate-checked QF_BV) proves each lowering rule's status arithmetic on one fixture plan per rule, bounded to 3 executions per host call site, and the data-layout bounds and alignment over symbolic sizes. Only the SMT-LIB queries are committed; every test run re-solves them and re-checks the certificates, CI keeps them as an artifact, and each release attaches them as a cosign-signed bundle.
+        shapes are pinned by exact count, and a count that moves either way is red. Owner, 2026-11-28: ordeal (certificate-checked QF_BV) proves each lowering rule's status arithmetic on one fixture plan per rule, bounded to 3 executions per host call site, and the data-layout bounds and alignment over symbolic sizes. Only the SMT-LIB queries are committed; every test run re-solves them and re-checks the certificates, CI keeps them as an artifact, and each release attaches them as a cosign-signed bundle. Owner, 2026-12-04 (kapsel#154): each status-logic query also asserts the sha256 of its fixture plan's canonical bytes (kapsel_plan::canonical_bytes) as two 128-bit constants, so a certificate on its own says which plan it is about.
       rationale: >
         Verb: hand over a sealed artifact whose contents match its order. Borrowed from synth's
         honesty rule and per-compilation validators, which measured the cost of skipping them

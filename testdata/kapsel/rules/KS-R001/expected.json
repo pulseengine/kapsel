@@ -11,7 +11,8 @@
     "help": "drop the `|| true` and let the command fail, or stop on the failure: `cmd || exit 1`; if the failure is expected, test for its cause first: `test -e stale.lock && rm stale.lock`",
     "notes": [
       "`|| true` hides the exit status the next step or the caller needs to know the work failed (REQ-KS-012)",
-      "refused alike: the right-hand sides of `||` in KS-R001's published list of forms that are 0 by construction (`kapsel explain KS-R001`), judged with the `test`, `exit`, `seq` and `sleep` code the run uses; anything outside the list is not claimed"
+      "refused alike: any right-hand side of `||` whose status KS-R001's per-built-in status model (`kapsel explain KS-R001`) makes 0 in every outcome, decided by ordeal; the `test`, `exit`, `seq` and `sleep` entries use the code the run uses; nothing beyond the model is claimed",
+      "decided by ordeal over KS-R001's status model (`kapsel explain KS-R001`): the QF_BV query \"some outcome is not 0\" (sha256:176ab2769f2d08ef925d388cb6d44a3930f750e28e619c7d58d30ffb9671f3aa, 1 leaves) is unsat with an ordeal-cert/v5 certificate; `kapsel_check::decide::decide` re-derives both"
     ]
   },
   {
@@ -26,7 +27,8 @@
     "help": "drop the `|| :` and let the command fail, or stop on the failure: `cmd || exit 1`; if the failure is expected, test for its cause first: `test -e stale.lock && rm stale.lock`",
     "notes": [
       "`|| true` hides the exit status the next step or the caller needs to know the work failed (REQ-KS-012)",
-      "refused alike: the right-hand sides of `||` in KS-R001's published list of forms that are 0 by construction (`kapsel explain KS-R001`), judged with the `test`, `exit`, `seq` and `sleep` code the run uses; anything outside the list is not claimed"
+      "refused alike: any right-hand side of `||` whose status KS-R001's per-built-in status model (`kapsel explain KS-R001`) makes 0 in every outcome, decided by ordeal; the `test`, `exit`, `seq` and `sleep` entries use the code the run uses; nothing beyond the model is claimed",
+      "decided by ordeal over KS-R001's status model (`kapsel explain KS-R001`): the QF_BV query \"some outcome is not 0\" (sha256:41c2946cd574cf44142485a374a02c74c019164e24b044259d29281e84d2b1f9, 1 leaves) is unsat with an ordeal-cert/v5 certificate; `kapsel_check::decide::decide` re-derives both"
     ]
   },
   {
@@ -41,13 +43,14 @@
     "help": "drop the `|| true | cat` and let the command fail, or stop on the failure: `cmd || exit 1`; if the failure is expected, test for its cause first: `test -e stale.lock && rm stale.lock`",
     "notes": [
       "`|| true` hides the exit status the next step or the caller needs to know the work failed (REQ-KS-012)",
-      "refused alike: the right-hand sides of `||` in KS-R001's published list of forms that are 0 by construction (`kapsel explain KS-R001`), judged with the `test`, `exit`, `seq` and `sleep` code the run uses; anything outside the list is not claimed"
+      "refused alike: any right-hand side of `||` whose status KS-R001's per-built-in status model (`kapsel explain KS-R001`) makes 0 in every outcome, decided by ordeal; the `test`, `exit`, `seq` and `sleep` entries use the code the run uses; nothing beyond the model is claimed",
+      "a stage that is `true` or `:` is refused whatever the status (not a status claim: the pipeline's status is its last stage's)"
     ]
   },
   {
     "rule": "KS-R001",
     "severity": "refuse",
-    "message": "`|| ! false` cannot fail: `! false` negates a command that always fails (`false` always has status 1); like `|| true`, it turns any failure of the command before it into success and destroys the error signal",
+    "message": "`|| ! false` cannot fail: in the status model it ends with status 0 in every outcome (ordeal: no choice of the leaves' outcomes gives another status; leaves: `false` returns {1} (M02)); like `|| true`, it turns any failure of the command before it into success and destroys the error signal",
     "span": {
       "start": 119,
       "end": 129
@@ -56,13 +59,14 @@
     "help": "drop the `|| ! false` and let the command fail, or stop on the failure: `cmd || exit 1`; if the failure is expected, test for its cause first: `test -e stale.lock && rm stale.lock`",
     "notes": [
       "`|| true` hides the exit status the next step or the caller needs to know the work failed (REQ-KS-012)",
-      "refused alike: the right-hand sides of `||` in KS-R001's published list of forms that are 0 by construction (`kapsel explain KS-R001`), judged with the `test`, `exit`, `seq` and `sleep` code the run uses; anything outside the list is not claimed"
+      "refused alike: any right-hand side of `||` whose status KS-R001's per-built-in status model (`kapsel explain KS-R001`) makes 0 in every outcome, decided by ordeal; the `test`, `exit`, `seq` and `sleep` entries use the code the run uses; nothing beyond the model is claimed",
+      "decided by ordeal over KS-R001's status model (`kapsel explain KS-R001`): the QF_BV query \"some outcome is not 0\" (sha256:455e4f610bc2f92b63b5d88eecdd9578a48358a45c989635aa947cbdb8188fd7, 1 leaves) is unsat with an ordeal-cert/v5 certificate; `kapsel_check::decide::decide` re-derives both"
     ]
   },
   {
     "rule": "KS-R001",
     "severity": "refuse",
-    "message": "`|| exit 0` cannot fail: `exit 0` always exits with status 0; like `|| true`, it turns any failure of the command before it into success and destroys the error signal",
+    "message": "`|| exit 0` cannot fail: in the status model it ends with status 0 in every outcome (ordeal: no choice of the leaves' outcomes gives another status; leaves: `exit 0` exits {0} (M08)); like `|| true`, it turns any failure of the command before it into success and destroys the error signal",
     "span": {
       "start": 152,
       "end": 161
@@ -71,13 +75,14 @@
     "help": "drop the `|| exit 0` and let the command fail, or stop on the failure: `cmd || exit 1`; if the failure is expected, test for its cause first: `test -e stale.lock && rm stale.lock`",
     "notes": [
       "`|| true` hides the exit status the next step or the caller needs to know the work failed (REQ-KS-012)",
-      "refused alike: the right-hand sides of `||` in KS-R001's published list of forms that are 0 by construction (`kapsel explain KS-R001`), judged with the `test`, `exit`, `seq` and `sleep` code the run uses; anything outside the list is not claimed"
+      "refused alike: any right-hand side of `||` whose status KS-R001's per-built-in status model (`kapsel explain KS-R001`) makes 0 in every outcome, decided by ordeal; the `test`, `exit`, `seq` and `sleep` entries use the code the run uses; nothing beyond the model is claimed",
+      "decided by ordeal over KS-R001's status model (`kapsel explain KS-R001`): the QF_BV query \"some outcome is not 0\" (sha256:9d65f0fe48c4f29e145e35fc8d7236022f830cae5855bc6e382c425992215e3f, 1 leaves) is unsat with an ordeal-cert/v5 certificate; `kapsel_check::decide::decide` re-derives both"
     ]
   },
   {
     "rule": "KS-R001",
     "severity": "refuse",
-    "message": "`|| test 1` cannot fail: `test 1` tests constants and is always true; like `|| true`, it turns any failure of the command before it into success and destroys the error signal",
+    "message": "`|| test 1` cannot fail: in the status model it ends with status 0 in every outcome (ordeal: no choice of the leaves' outcomes gives another status; leaves: `test 1` returns {0} (M03)); like `|| true`, it turns any failure of the command before it into success and destroys the error signal",
     "span": {
       "start": 184,
       "end": 193
@@ -86,13 +91,14 @@
     "help": "drop the `|| test 1` and let the command fail, or stop on the failure: `cmd || exit 1`; if the failure is expected, test for its cause first: `test -e stale.lock && rm stale.lock`",
     "notes": [
       "`|| true` hides the exit status the next step or the caller needs to know the work failed (REQ-KS-012)",
-      "refused alike: the right-hand sides of `||` in KS-R001's published list of forms that are 0 by construction (`kapsel explain KS-R001`), judged with the `test`, `exit`, `seq` and `sleep` code the run uses; anything outside the list is not claimed"
+      "refused alike: any right-hand side of `||` whose status KS-R001's per-built-in status model (`kapsel explain KS-R001`) makes 0 in every outcome, decided by ordeal; the `test`, `exit`, `seq` and `sleep` entries use the code the run uses; nothing beyond the model is claimed",
+      "decided by ordeal over KS-R001's status model (`kapsel explain KS-R001`): the QF_BV query \"some outcome is not 0\" (sha256:bc6bd19a420c069e81a3084b6e2a3d64231f459e7082cc79e929dae1dfee0362, 1 leaves) is unsat with an ordeal-cert/v5 certificate; `kapsel_check::decide::decide` re-derives both"
     ]
   },
   {
     "rule": "KS-R001",
     "severity": "refuse",
-    "message": "`|| [ -n x ]` cannot fail: `[ -n x ]` tests constants and is always true; like `|| true`, it turns any failure of the command before it into success and destroys the error signal",
+    "message": "`|| [ -n x ]` cannot fail: in the status model it ends with status 0 in every outcome (ordeal: no choice of the leaves' outcomes gives another status; leaves: `[ -n x ]` returns {0} (M03)); like `|| true`, it turns any failure of the command before it into success and destroys the error signal",
     "span": {
       "start": 216,
       "end": 227
@@ -101,13 +107,14 @@
     "help": "drop the `|| [ -n x ]` and let the command fail, or stop on the failure: `cmd || exit 1`; if the failure is expected, test for its cause first: `test -e stale.lock && rm stale.lock`",
     "notes": [
       "`|| true` hides the exit status the next step or the caller needs to know the work failed (REQ-KS-012)",
-      "refused alike: the right-hand sides of `||` in KS-R001's published list of forms that are 0 by construction (`kapsel explain KS-R001`), judged with the `test`, `exit`, `seq` and `sleep` code the run uses; anything outside the list is not claimed"
+      "refused alike: any right-hand side of `||` whose status KS-R001's per-built-in status model (`kapsel explain KS-R001`) makes 0 in every outcome, decided by ordeal; the `test`, `exit`, `seq` and `sleep` entries use the code the run uses; nothing beyond the model is claimed",
+      "decided by ordeal over KS-R001's status model (`kapsel explain KS-R001`): the QF_BV query \"some outcome is not 0\" (sha256:7026005a21e7a08ead0a526fe49caf1088f31a2741b05bd78589e25684204929, 1 leaves) is unsat with an ordeal-cert/v5 certificate; `kapsel_check::decide::decide` re-derives both"
     ]
   },
   {
     "rule": "KS-R001",
     "severity": "refuse",
-    "message": "`|| for f in a; do :; done` cannot fail: the `for` loop's body always ends with status 0 (`:` always has status 0), and a loop with no items has status 0 too; like `|| true`, it turns any failure of the command before it into success and destroys the error signal",
+    "message": "`|| for f in a; do :; done` cannot fail: in the status model it ends with status 0 in every outcome (ordeal: no choice of the leaves' outcomes gives another status; leaves: `:` returns {0} (M01)); like `|| true`, it turns any failure of the command before it into success and destroys the error signal",
     "span": {
       "start": 250,
       "end": 275
@@ -116,7 +123,8 @@
     "help": "drop the `|| for f in a; do :; done` and let the command fail, or stop on the failure: `cmd || exit 1`; if the failure is expected, test for its cause first: `test -e stale.lock && rm stale.lock`",
     "notes": [
       "`|| true` hides the exit status the next step or the caller needs to know the work failed (REQ-KS-012)",
-      "refused alike: the right-hand sides of `||` in KS-R001's published list of forms that are 0 by construction (`kapsel explain KS-R001`), judged with the `test`, `exit`, `seq` and `sleep` code the run uses; anything outside the list is not claimed"
+      "refused alike: any right-hand side of `||` whose status KS-R001's per-built-in status model (`kapsel explain KS-R001`) makes 0 in every outcome, decided by ordeal; the `test`, `exit`, `seq` and `sleep` entries use the code the run uses; nothing beyond the model is claimed",
+      "decided by ordeal over KS-R001's status model (`kapsel explain KS-R001`): the QF_BV query \"some outcome is not 0\" (sha256:24cf4381619c4c80d1a680b22339524a2d7abe80395ec73b7ee4dcb3335e66f5, 1 leaves) is unsat with an ordeal-cert/v5 certificate; `kapsel_check::decide::decide` re-derives both"
     ]
   }
 ]

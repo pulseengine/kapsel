@@ -1,6 +1,7 @@
 //! A small GitHub-expression evaluator for `runs-on` (subset: `||`, `&&`, `!`,
 //! `==`, `!=`, parentheses, string literals, `contains`, `startsWith`,
-//! `endsWith`, `fromJSON`, property access).
+//! `endsWith`, `fromJSON`, property access, the `.*` object filter as a path
+//! segment).
 //!
 //! It answers one question: with `github.event_name == 'pull_request'` and a
 //! head repository that differs from `github.repository` (a fork PR), and with
@@ -16,6 +17,8 @@ use std::collections::HashMap;
 pub enum V {
     Bool(bool),
     Str(String),
+    /// A number (falsy when 0, -0 or NaN, as in GitHub).
+    Num(f64),
     Arr(Vec<V>),
     Null,
     /// `github.event.pull_request.head.repo.full_name`.
@@ -35,6 +38,7 @@ impl V {
         match self {
             V::Bool(b) => *b,
             V::Str(s) => !s.is_empty(),
+            V::Num(n) => *n != 0.0 && !n.is_nan(),
             V::Arr(_) | V::UnknownTruthy => true,
             V::Null | V::Falsy => false,
             V::Head | V::Repo | V::Unknown => true,
@@ -44,6 +48,7 @@ impl V {
         match self {
             V::Bool(b) => !*b,
             V::Str(s) => s.is_empty(),
+            V::Num(n) => *n == 0.0 || n.is_nan(),
             V::Arr(_) | V::UnknownTruthy => false,
             V::Null | V::Falsy => true,
             V::Head | V::Repo | V::Unknown => true,
@@ -83,6 +88,8 @@ pub fn hosted_label(s: &str) -> bool {
 pub fn selects_non_hosted(v: &V) -> bool {
     match v {
         V::Str(s) => !hosted_label(s),
+        // a number is not a hosted label
+        V::Num(_) => true,
         V::Arr(items) => !(items.len() == 1 && matches!(&items[0], V::Str(s) if hosted_label(s))),
         V::Head | V::Repo | V::Unknown | V::UnknownTruthy => true,
         V::Bool(_) | V::Null | V::Falsy => false,
@@ -177,7 +184,17 @@ fn lex(s: &str) -> Result<Vec<T>, String> {
             }
             ch if ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.') => {
                 let st = i;
-                while i < c.len() && (c[i].is_alphanumeric() || matches!(c[i], '_' | '-' | '.')) {
+                // `.*` is the object filter (`labels.*.name`): accepted only
+                // as a whole path segment, after a `.` and before `.` or the end.
+                while i < c.len()
+                    && (c[i].is_alphanumeric()
+                        || matches!(c[i], '_' | '-' | '.')
+                        || (c[i] == '*'
+                            && c[i - 1] == '.'
+                            && c.get(i + 1).is_none_or(|n| {
+                                !(n.is_alphanumeric() || matches!(n, '_' | '-' | '*'))
+                            })))
+                {
                     i += 1;
                 }
                 out.push(T::Id(c[st..i].iter().collect()));
@@ -273,13 +290,19 @@ impl P {
                     "true" => E::Lit(V::Bool(true)),
                     "false" => E::Lit(V::Bool(false)),
                     "null" => E::Lit(V::Null),
-                    l if l.chars().next().is_some_and(|c| c.is_ascii_digit()) => E::Lit(V::Str(id)),
+                    l if l.chars().next().is_some_and(|c| c.is_ascii_digit()) => E::Lit(num(l)),
                     l => E::Prop(l.to_string()),
                 })
             }
             other => Err(format!("unexpected {other:?} in expression")),
         }
     }
+}
+
+/// A number literal; one this evaluator does not read (hex, a stray `.`) is
+/// unknown, never a string.
+pub fn num(s: &str) -> V {
+    s.parse::<f64>().map(V::Num).unwrap_or(V::Unknown)
 }
 
 pub fn parse(src: &str) -> Result<E, String> {
@@ -327,7 +350,7 @@ fn json_to_v(j: &serde_json::Value) -> V {
         serde_json::Value::Null => V::Null,
         serde_json::Value::Bool(b) => V::Bool(*b),
         serde_json::Value::String(s) => V::Str(s.clone()),
-        serde_json::Value::Number(n) => V::Str(n.to_string()),
+        serde_json::Value::Number(n) => n.as_f64().map(V::Num).unwrap_or(V::Unknown),
         serde_json::Value::Array(a) => V::Arr(a.iter().map(json_to_v).collect()),
         serde_json::Value::Object(_) => V::Unknown,
     }
@@ -339,6 +362,7 @@ fn eq_pair(a: &V, b: &V) -> Vec<V> {
         (V::Head, V::Head) | (V::Repo, V::Repo) => vec![V::Bool(true)],
         (V::Str(x), V::Str(y)) => vec![V::Bool(x.eq_ignore_ascii_case(y))],
         (V::Bool(x), V::Bool(y)) => vec![V::Bool(x == y)],
+        (V::Num(x), V::Num(y)) => vec![V::Bool(x == y)],
         (V::Null, V::Null) => vec![V::Bool(true)],
         (V::Null, V::Str(s)) | (V::Str(s), V::Null) => vec![V::Bool(s.is_empty())],
         _ => both(),
@@ -450,7 +474,9 @@ fn call(name: &str, args: &[E], matrix: &HashMap<String, V>) -> Vec<V> {
                             V::Bool(s.to_ascii_lowercase().contains(&t.to_ascii_lowercase())),
                         ),
                         ("contains", V::Arr(items), V::Str(t))
-                            if !items.iter().any(V::is_unknownish) =>
+                            if !items
+                                .iter()
+                                .any(|i| i.is_unknownish() || matches!(i, V::Num(_))) =>
                         {
                             push(
                                 &mut out,

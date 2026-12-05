@@ -65,7 +65,8 @@ in the PR. A workstream that needs a breaking change stops and reports it instea
 - **A dynamic command name** (`$CMD args`) is refused.
 - **Grants:** the session may read and write the current directory and nothing else unless
   `--rw DIR` / `--ro DIR` add more. A path outside every grant fails the built-in with exit 1 and a
-  message; it never touches the file. `ZWINGER_GRANTS` (REQ-KS-023) replaces the flags in v0.4.
+  message; it never touches the file. Under zwinger, `ZWINGER_GRANTS` (REQ-KS-023) replaces the
+  current directory and the flags: see [grants.md](grants.md).
   For testing REQ-KS-013 only, `--grants-from-plan` grants exactly the plan's read and write
   paths and not the current directory (refused when the plan's grants are dynamic), and
   `--drop-grant PATH` leaves one of them out. Both refuse to start (exit 64) unless
@@ -94,9 +95,9 @@ in the PR. A workstream that needs a breaking change stops and reports it instea
   operation, whether or not anything exists there yet; on APFS (case-insensitive by default)
   those spellings name the same object. Before a run starts, kapsel creates the key directory
   (mode 0700) and the cache directory when they are missing, also when `--key` is given, so
-  they always exist and are also denied by identity from the start of the session; that covers
-  Unicode normalization variants of a non-ASCII `KAPSEL_HOME`, which the comparison does not
-  fold. On a case-sensitive file system the comparison over-refuses: a file of your own named
+  they always exist and are also denied by identity from the start of the session. The
+  comparison also puts each name in Unicode normalization form D, so the NFC and NFD
+  spellings of a non-ASCII name (one name on APFS) compare equal. On a case-sensitive file system the comparison over-refuses: a file of your own named
   `KEYS` or `Cache` next to `keys` and `cache` in `$KAPSEL_HOME` (or `K.PEM` beside a `--key
   k.pem`) is unreachable from a run, and listings leave it out.
 - **The object checked is the object used** (grants and the carve-out alike): the host resolves
@@ -171,7 +172,7 @@ Each rule has a planted script and a control under `testdata/kapsel/rules/<id>/`
 
 | Id | Severity | Construct |
 |---|---|---|
-| KS-R001 | refuse | `\|\| true`, `\|\| :` (destroys the error signal), and the right-hand sides of `\|\|` in the published list of forms that are 0 by construction, below. Anything outside the list is not claimed (`echo`, `printf`, `date`, a listing `export`, `pwd`, `cd .` and `> f` can fail; `\|\| echo` is KS-R011) |
+| KS-R001 | refuse | `\|\| true`, `\|\| :` (destroys the error signal), and any right-hand side of `\|\|` whose status the per-built-in status model below makes 0 in every outcome, decided by ordeal. Nothing beyond the model is claimed (`echo`, `printf`, `date`, a listing `export`, `pwd`, `cd .` and `> f` can fail; `\|\| echo` is KS-R011) |
 | KS-R002 | warn | `2>/dev/null` on a command whose failure is not otherwise handled |
 | KS-R003 | refuse | `rm -r`/`-rf` whose path is `/`, `~`, `.`, `..`, empty, or begins with an unquoted or possibly-empty expansion (`rm -rf $X/`) |
 | KS-R004 | refuse | code from strings: `eval`, `sh -c`, `bash -c`, `source`, `.` |
@@ -184,27 +185,84 @@ Each rule has a planted script and a control under `testdata/kapsel/rules/<id>/`
 | KS-R000 | refuse | a parse error: the construct is outside the subset (names it) |
 | KS-R018 | warn | `exit 64`, `65`, `70` or `78` (modulo 256): the script's status collides with kapsel's own failure codes |
 
-### KS-R001: the forms that are 0 by construction
+### KS-R001: right-hand sides that are 0 in every outcome of the status model
 
 Whether a command can ever fail is undecidable, so KS-R001 does not claim to refuse every
-right-hand side of `||` whose status is always 0. It refuses `|| true`, `|| :` and exactly the
-forms below (owner decision 2026-11-28). The table is generated from `kapsel_check::r001::FORMS`,
-the same data `kapsel explain KS-R001` prints and the check's tests read: every example is refused
-and every near miss gets a plan. A generated search over this grammar
-(`crates/kapsel-cli/tests/r001_search.rs`) runs every right-hand side that gets a plan and fails
-on one that exits 0 everywhere. v0.4.0 replaces the hand-written status combination with a check
-decided over a per-built-in status model.
+right-hand side of `||` whose status is always 0 (owner decision 2026-11-28: report what we
+decide, and accept that some always-true cases go the long way). Since v0.4.0 (REQ-KS-029) it
+decides one question with ordeal: in the status model below, does any choice of the commands'
+outcomes, after a left-hand side that failed, end the right-hand side with a status other than
+0? Each simple command is a leaf read through one model entry (plus M26 / M27 when a redirect or
+an expansion can fail). The leaves are composed as the compiled plan composes them: `!`, `&&`,
+`||`, lists, pipelines (the last stage's status, no pipefail; an `exit` in a stage of two or
+more ends only that stage), `{ }`, `if` and `case` (the taken branch's status, 0 when none is
+taken), loops (the last body run's status, 0 when the body never runs; later runs of a body
+start with any status), and `$(...)` in assignments. The query is QF_BV over 8-bit statuses and
+linear in the size of the right-hand side. Unsat refuses, and the finding names the query's
+sha256 and the leaves' outcomes; `kapsel_check::decide::decide` re-derives the query and
+ordeal's `ordeal-cert/v5` certificate. Sat keeps the right-hand side: no finding (the witness,
+the leaf outcomes that fail, is in `decide`'s result). A right-hand side with no outcome at all
+(a loop that never ends) is not claimed.
+
+One clause is not about the status: a pipeline of two or more stages with `true` or `:` as a
+stage is refused because that stage does no work whose failure could be reported.
+
+The model, generated from `kapsel_check::model::MODEL` (the same table `kapsel explain KS-R001`
+prints). kapsel-cli's `tests/status_model.rs` runs each entry's probes through the binary, also
+with standard output on a broken pipe and with `out.txt` a directory, and fails when a status
+leaves the entry's set:
+
+<!-- KS-R001 status model: generated from kapsel-check src/model.rs -->
+| Entry | Built-in | Operand shape | Outcomes | Why |
+|---|---|---|---|---|
+| M01 | `true`, `:` | any operands | returns {0} | the host returns 0 without reading its operands or writing anything |
+| M02 | `false` | any operands | returns {1} | the host returns 1 without reading its operands or writing anything |
+| M03 | `test`, `[` | true for every value its expansions can take | returns {0} | each quoted expansion is tried as empty, as every operator, as a `-` word and as any other word, through `kapsel_plan::sem::eval_test` (the host's own code); the same word twice is the same value; an unquoted `$(false)` is no word |
+| M04 | `test`, `[` | false for every value | returns {1} | as M03, false in every combination |
+| M05 | `test`, `[` | not well-formed for every value | returns {2} | as M03, an error (status 2) in every combination: a missing `]`, an integer comparison of a word that cannot be a number |
+| M06 | `test`, `[` | false or not well-formed, depending on the expansions | returns {1, 2} | as M03, never true in any combination |
+| M07 | `test`, `[` | any other operands (file tests, unquoted expansions, values that decide) | returns {0..2} | true 0, false 1, error 2 (`basic::test`) |
+| M08 | `exit` | one operand known before the run (literal text, a quoted variable just assigned literal text, next to substitutions that print nothing) | exits N mod 256 (2 if N is not a number) | `basic::exit` through `kapsel_plan::sem::exit_status`: white space and a sign allowed, modulo 256; not a number: exits 2 |
+| M09 | `exit` | no operand once expanded | exits with the status before it | `basic::exit` exits with the session's status, the status of the command before it |
+| M10 | `exit` | two or more operands | returns {1} | `basic::exit` reports too many arguments and returns 1 without exiting |
+| M11 | `exit` | an operand only the run knows | exits {0..255}, or returns {1} | the operand may be any number, not a number (2), split into several words (returns 1) or into none (the status before it) |
+| M12 | assignments only | no `$(...)` | returns {0} | KC-R08 / KC-R23: the status is 0 unless a redirect fails |
+| M13 | assignments only | with `$(...)` | returns its last `$(...)`'s status (composed) | KC-R23: a failed redirect's status, else the last capture's, else 0; the capture's list is composed in a subshell (an `exit` there ends only the capture) |
+| M14 | `export` | operands that are all valid names, flags as the host reads them (`-p` anywhere, `--`) | returns {0} | `basic::export` writes nothing when it has operands and fails only on a name that is not valid |
+| M15 | `export` | a name that is not valid, or a flag it rejects | returns {1, 2} | not a valid identifier: 1; an unknown flag: 2 (`getopt`) |
+| M16 | `export` | no operand (lists the exported variables) | returns {0, 1} | it writes the list; a write error on standard output makes it 1 |
+| M17 | `export` | any other operands | returns {0..2} | an unquoted expansion may be any name or flag |
+| M18 | `echo` | any operands | returns {0, 1} | `basic::echo` returns 0; a write error on standard output makes it 1 (`builtins::run`); M28 when it writes nothing that can fail |
+| M19 | `printf` | literal operands it always rejects (no format, a format starting with `-`, a directive it does not know that it reaches) | returns {1, 2} | usage error 2, unknown directive 1 (`basic::printf`) |
+| M20 | `printf` | any other operands | returns {0..2} | a number it cannot read is 1, a write error 1, a usage error 2 |
+| M28 | `echo` | `-n` and no other operand, or standard output redirected to `/dev/null` | returns {0} | no byte reaches a stream that can fail: `builtins::run` fails a built-in only on an actual write or flush error, and `/dev/null` is `Sink::null()` |
+| M29 | `printf` | literal operands, a format whose directives are only `%s`, `%b`, `%c`, `%%` (flags, width, precision as digits), and no byte to write (an empty format, or only `%s` / `%b` with no operand) or standard output redirected to `/dev/null` | returns {0} | such a format fails only on a write, and there is none that can fail |
+| M21 | `sleep` | literal durations it accepts | returns {0} | `kapsel_plan::sem::sleep_seconds` accepts them; it writes nothing |
+| M22 | `seq` | literal operands whose range is empty, flags as `seq` reads them | returns {0} | `kapsel_plan::sem::seq_range` / `seq_past_end`: nothing to print, so no write can fail |
+| M23 | `seq`, `sleep` | literal operands they reject | returns {1, 2} | an operand that is not a number: 1; a flag they reject: 2 |
+| M24 | every other built-in (`cat`, `cd`, `pwd`, `grep`, `ls`, `date`, `seq`, `sleep`, ...) | any operands | returns {0..2} | every built-in returns 0, 1 or 2: success, failure (1, or 1 for a write error), usage error (2) |
+| M25 | a command name that is not literal, or not a built-in | any operands | returns {0..255} or exits {0..255} | the name is the run's: it may be `exit` (any status) or any built-in |
+| M26 | modifier | a redirect that can fail (anything but fd 1 onto 2 or 2 onto 1, a heredoc without `$(...)`, `/dev/null`) | adds: returns {1} without running it | `Shell::call`: a redirect that fails returns 1 and the command does not run (an `exit` does not exit) |
+| M27 | modifier | an expansion that can fail: `${X:?}`, `${X?}`, a trim (`${X%p}`, `${X%%p}`, `${X#p}`, `${X##p}`), a `$(( ))` that reads a variable or divides, takes a remainder or shifts by what is not a constant in range | adds: exits {2} | KC-R27 / KC-R28: exits 2 while expanding the words; `Shell::param` stops a trim whose matching work passes `TRIM_BUDGET` (a long value) with status 2 |
+<!-- end of KS-R001 status model -->
+
+The v0.3.0 list of forms is the regression suite, generated from `kapsel_check::r001::FORMS`:
+every example is refused and every near miss gets a plan, through the check stage and through the
+binary. A generated search over this grammar (`crates/kapsel-cli/tests/r001_search.rs`) runs every
+right-hand side that gets a plan and fails on one that exits 0 everywhere. Two v0.3.0 examples
+moved to the near misses: `echo hi; exit` and `printf '%s\n' x; exit` in a loop, which exit 1
+when standard output is a broken pipe.
 
 <!-- KS-R001 forms: generated from kapsel-check src/r001.rs -->
 | Form | Refused after `cmd \|\|` | Examples (refused) | Near misses (not refused) |
 |---|---|---|---|
-| F01 | `true` or `:`, with any arguments, and only redirects that cannot fail (fd 1 onto 2 or 2 onto 1, a heredoc, `/dev/null`) | `true`, `:`, `true x y`, `true > /dev/null`, `: 2>&1` | `: > out.txt` |
+| F01 | `true` or `:`, with any arguments whose expansion cannot fail (a trim of a long value can: KS-R001 model entry M27), and only redirects that cannot fail (fd 1 onto 2 or 2 onto 1, a heredoc, `/dev/null`) | `true`, `:`, `true x y`, `true > /dev/null`, `: 2>&1` | `: > out.txt`, `true "${V%x}"` |
 | F02 | a pipeline with `true` or `:` as a stage (it does no work whose failure could be reported), or whose last stage is one of these forms | `true \| cat`, `cat a \| true`, `echo x \| : \| cat`, `cat a \| test x -o "$V"` | `cat a \| grep x`, `cat a \| grep x \| grep y` |
 | F03 | `exit N` where N, read as `exit` reads it (white space, sign, modulo 256), is 0; known text next to a substitution of a command that prints nothing counts as the operand | `exit 0`, `exit 256`, `exit -256`, `exit +0`, `exit " 0"`, `exit 0"$(true)"`, `exit "$(true)0"`, `exit 0$(true)` | `exit 1`, `exit x`, `exit 1 2`, `exit $N`, `exit 0 > out.txt` |
-| F04 | a bare `exit`, or one whose operand expands to nothing (an unquoted `$(true)`, or `$X` just after `X=`), after a command whose status is 0 (or `echo` with literal operands, or `printf` with literal arguments and a literal format whose only directives are `%s`, `%b`, `%c` and `%%`, both with no redirect: these fail only when writing fails) | `for i in a; do X=1; exit; done`, `for i in a; do X=; exit $X; done`, `for i in a; do true; exit $(true); done`, `for i in a; do true; exit $(false); done`, `for i in a; do echo hi; exit; done`, `for i in a; do printf '%s\n' x; exit; done` | `exit`, `for i in a; do cat a; exit; done`, `for i in a; do X=1; exit $X; done`, `for i in a; do printf %q x; exit; done`, `for i in a; do printf; exit; done`, `for i in a; do echo hi > out.txt; exit; done` |
+| F04 | a bare `exit`, or one whose operand expands to nothing (an unquoted `$(true)`, or `$X` just after `X=`), after a command whose status is 0 (`echo` and `printf` are 0 only when they write nothing, or onto `/dev/null`: a write error makes them 1) | `for i in a; do X=1; exit; done`, `for i in a; do X=; exit $X; done`, `for i in a; do true; exit $(true); done`, `for i in a; do true; exit $(false); done`, `for i in a; do echo -n; exit; done`, `for i in a; do printf '%s'; exit; done`, `for i in a; do echo hi > /dev/null; exit; done` | `exit`, `for i in a; do echo hi; exit; done`, `for i in a; do printf '%s\n' x; exit; done`, `for i in a; do cat a; exit; done`, `for i in a; do X=1; exit $X; done`, `for i in a; do printf %q x; exit; done`, `for i in a; do printf; exit; done`, `for i in a; do echo hi > out.txt; exit; done` |
 | F05 | a `test` / `[` that is true for every value its expansions can take: each quoted expansion is tried as empty, as every operator, as a `-` word and as any other word; the known text a value starts with decides a comparison; the same word twice is the same value; an unquoted `$(false)` is no word | `test 1`, `[ -n x ]`, `test x -o y`, `test a '<' b`, `test "x$(false)"`, `test x -o "$V"`, `[ x -o "$V" ]`, `test x -o "$(cat a)"`, `test x -a x -o "$V"`, `test x -o ! "$V"`, `test 1 -eq 1 -o "$V"`, `test -z "" -o "$V"`, `test "(" x ")" -o "$V"`, `test ! "" -o "$V"`, `[ "x$V" = "x$V" ]`, `test "$V$V" = "$V$V"`, `test "x$V" != y`, `test "x$V" '>' a`, `test "a$V" '<' b`, `test "$V$V" != -o`, `false \|\| test x -o "$V"` | `test -n "$V"`, `test "$X" = "$X"`, `[ $X = y ]`, `[ -e f ]`, `test "x$V" = xy`, `test x -o "$V" -eq 1` |
-| F06 | `!` of a command that always fails: `false`; `exit` with two operands (too many arguments, no exit); a bare `exit` in the last stage of a pipeline after a failure (also in a loop that runs once), or `exit "$X"` there just after `X=1`; `exit 0` with a redirect (it exits 0 or its redirect fails); `seq` or `sleep` with literal operands they reject; `printf` with no format, or a directive it does not know (`%q`) that it reaches; a test that is false or not well-formed for every value (a missing `]` after a word that starts with known text, a comparison the known text decides, an integer comparison of a word that cannot be a number, a file test on `""`); `export` of a name that is not valid or with a flag it rejects; assignments whose last `$(...)` always fails | `! false`, `! [ -z x ]`, `! [ "x$V"`, `! [ x "y$V"`, `! test "x$V" = y`, `! test "x$V" -eq 1`, `! test -e ""`, `! export 1bad`, `! export -q`, `! X=$(false)`, `! exit 1 2`, `! cat a \| exit 1 2`, `! cat a \| for i in a; do exit; done`, `! seq 0 x`, `! sleep x`, `! printf`, `! printf %q x`, `! exit 0 > out.txt`, `! for i in b; do cat a \| exit; done`, `! cat a \| for i in a; do X=1; exit "$X"; done` | `! cat a`, `! test -e a`, `! test "$V"`, `! export X` |
-| F07 | assignments with no command name and no `$(...)`, or whose last `$(...)` always ends with 0, with only redirects that cannot fail | `X=1`, `X=1 Y=2`, `X=$(true)`, `X=1 2>&1`, `X=1 >&2`, `X=$(true) 2>&1`, `X=1 <<EOF ⏎ x ⏎ EOF`, `X=1 > /dev/null` | `X=$(false)`, `X=$(cat a)`, `X=1 > out.txt`, `X=$(false) 2>&1` |
+| F06 | `!` of a command that always fails: `false`; `exit` with two operands (too many arguments, no exit); a bare `exit` in the last stage of a pipeline after a failure (also in a loop that runs once), or `exit "$X"` there just after `X=1`; `exit 0` with a redirect (it exits 0 or its redirect fails); `seq` or `sleep` with literal operands they reject; `printf` with no format, or a directive it does not know (`%q`) that it reaches; a test that is false or not well-formed for every value (a missing `]` after a word that starts with known text, a comparison the known text decides, an integer comparison of a word that cannot be a number, a file test on `""`); `export` of a name that is not valid or with a flag it rejects; assignments whose last `$(...)` always fails | `! false`, `! [ -z x ]`, `! [ "x$V"`, `! [ x "y$V"`, `! test "x$V" = y`, `! test "x$V" -eq 1`, `! test -e ""`, `! export 1bad`, `! export -q`, `! X=$(false)`, `! exit 1 2`, `! cat a \| exit 1 2`, `! cat a \| for i in a; do exit; done`, `! seq 0 x`, `! sleep x`, `! printf`, `! printf %q x`, `! exit 0 > out.txt`, `! for i in b; do cat a \| exit; done`, `! cat a \| for i in a; do X=1; exit "$X"; done` | `! cat a`, `! test -e a`, `! test "$V"`, `! export X`, `! test x "$@"` |
+| F07 | assignments with no command name and no `$(...)`, or whose last `$(...)` always ends with 0, with no expansion that can fail (M27) and only redirects that cannot fail | `X=1`, `X=1 Y=2`, `X=$(true)`, `X=1 2>&1`, `X=1 >&2`, `X=$(true) 2>&1`, `X=1 <<EOF ⏎ x ⏎ EOF`, `X=1 > /dev/null` | `X=$(false)`, `X=$(cat a)`, `X=1 > out.txt`, `X=$(false) 2>&1`, `X=${V#x}` |
 | F08 | `export` with at least one operand, every operand a valid name (a value only in double quotes), flags as the host reads them (`-p` anywhere, `--`), and only redirects that cannot fail | `export X`, `export X=1`, `export X="$V"`, `export -p X`, `export -- X`, `export X=1 -p`, `export X <<EOF ⏎ x ⏎ EOF` | `export`, `export -p`, `export -p -p`, `export X=$V`, `export 1bad`, `export X > out.txt` |
 | F09 | built-ins that print nothing and cannot fail with these literal operands: `sleep` with durations it accepts; `seq` with a range that is empty, its flags read as `seq` reads them (`--`, `-w`, `-s SEP`) | `sleep 0`, `seq 1 0`, `seq 0`, `seq 5 1`, `seq -- 2 1`, `seq -w 1 0`, `seq -s , 1 0` | `seq 1`, `seq 0 x`, `date`, `date +%Y`, `sleep x`, `seq -w 1`, `seq -q 1 0` |
 | F10 | a `for` loop with no items (none, or only unquoted `$(...)` of commands that print nothing) | `for i in; do false; done`, `for i in $(false); do cat a; done` | `for i in $L; do false; done` |

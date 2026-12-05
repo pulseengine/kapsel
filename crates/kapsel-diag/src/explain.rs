@@ -106,8 +106,8 @@ What to do instead:
   output, use `> /dev/null`.
 ";
 
-/// KS-R001's explanation with its list of forms rendered from
-/// `kapsel_check::r001::FORMS`, the one source of the list.
+/// KS-R001's explanation with its status model and examples rendered from
+/// `kapsel_check::model::MODEL` and `kapsel_check::r001::FORMS`.
 fn r001() -> &'static str {
     static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     TEXT.get_or_init(|| R001.replace("{FORMS}", &kapsel_check::r001::explain_list()))
@@ -124,26 +124,35 @@ is destroyed, and nothing records that it happened.
     rm stale.lock || :
 
 Whether a command can ever fail cannot be decided in general, so the rule
-does not claim it. Besides `|| true` and `|| :` it refuses exactly the
-right-hand sides in this published list of forms that are 0 by
-construction (the same table as docs/first-shell.md; the message names the
-construct). The `test`, `exit`, `seq` and `sleep` rules are the host's own
+does not claim it. It claims what it decides (REQ-KS-029): each command on
+the right of `||` is read through the status model below (the statuses it
+can return, and whether it can `exit`), the commands are composed as the
+run composes them (`!`, `&&`, `||`, lists, pipelines: the last stage's
+status, `{ }`, `if` / `case`: the taken branch's or 0, loops: the last
+body run's or 0, `$(...)` in assignments), and ordeal is asked whether any
+choice of their outcomes, after a failure, ends with a status other than
+0. If none does, the right-hand side is refused; the finding names the
+commands' outcomes and the hash of the query, whose certificate
+`kapsel_check::decide::decide` re-derives. A pipeline with `true` or `:`
+as a stage is refused too: that stage does no work whose failure could be
+reported. The `test`, `exit`, `seq` and `sleep` entries are the host's own
 code (one implementation for the check and the run).
 
 {FORMS}
-Anything outside the list is not claimed, so it is not refused: for
-example `cmd || exit 1`, `cmd || false`, `cmd || X=$(cmd2)` (the status of
-the substitution), `cmd || test -n \"$X\"` (an expansion can be empty),
+Nothing beyond the model is claimed, so some right-hand sides that always
+exit 0 in practice are not refused: for example `cmd || ! printf %d x`
+(whether `printf` reads an argument as a number is not modelled),
 `cmd || [ $X = y ]` (an unquoted expansion can split into any number of
-words; KS-R013 warns), `cmd || [ -e f ]` (the run decides),
-`cmd || ! printf %d x` (whether `printf` reads an argument as a number is
-not modelled), `exit $X` after `X=1` (an unquoted value splits on IFS,
-which the run may inherit; `exit \"$X\"` is known), and commands
-that are 0 unless something outside the script fails: `echo`, `printf`,
-`date` and `export` with no operand fail when writing their output fails
-(`|| echo none` is KS-R011, a warning); `pwd` and `cd .` fail when the
-current directory is gone; `> out.txt` fails when the file cannot be
-created.
+words; KS-R013 warns), `exit $X` after `X=1` (an unquoted value splits on
+IFS, which the run may inherit; `exit \"$X\"` is known). Others can fail:
+`cmd || exit 1`, `cmd || false`, `cmd || X=$(cmd2)` (the status of the
+substitution), `cmd || test -n \"$X\"` (an expansion can be empty),
+`cmd || [ -e f ]` (the run decides), and commands that are 0 unless
+something outside the script fails: `echo`, `printf`, `date` and `export`
+with no operand fail when writing their output fails (`|| echo none` is
+KS-R011, a warning; `echo hi; exit` passes the failure on); `pwd` and
+`cd .` fail when the current directory is gone; `> out.txt` fails when the
+file cannot be created.
 
 What to do instead:
 - Drop the `|| true` and let the command fail.
@@ -538,6 +547,20 @@ What to do instead:
 - Run kapsel from a directory that contains the files, or
 - grant the directory on kapsel's command line: `kapsel --ro /etc -c ...`
   to read, `--rw DIR` to write.
+
+Under zwinger (ZWINGER_PROFILE or ZWINGER_GRANTS is set), the grants are
+the plan zwinger enforces, read from ZWINGER_GRANTS (schema
+zwinger.grants.v1): each `read` path read only, each `write` path read and
+write, and nothing else, not even the current directory. `--rw` and `--ro`
+are refused (exit 64). A path under `deny_read` cannot be read (except
+inside a read grant made inside it) and cannot be written at all; one under
+`deny_write` cannot be written; kapsel refuses them before the kernel
+sandbox would. kapsel exits 78 before it runs anything when ZWINGER_GRANTS
+is missing, empty, not JSON, of another schema, has an unknown, missing or
+repeated key, an entry that is not a string or not an absolute path, or has
+a `.`, `..` or empty component or a trailing `/`, or a non-empty `exec`
+(kapsel runs no native tools before v0.5). To reach another path there, change the zwinger
+profile; kapsel cannot widen it.
 ";
 
 const E_SYMLINK: &str = "\

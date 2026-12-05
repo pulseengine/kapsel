@@ -479,10 +479,6 @@ fn r001_refuses_every_rhs_that_cannot_fail() {
             "for i in a; do echo $i; true; done",
         ),
         (
-            "false || for i in a; do echo hi; exit; done",
-            "for i in a; do echo hi; exit; done",
-        ),
-        (
             "false || while false; do cat a; done",
             "while false; do cat a; done",
         ),
@@ -542,6 +538,9 @@ fn r001_leaves_rhs_that_can_fail_alone() {
         "false || for i in a; do cat $i; done",
         "false || while cat a; do echo x; done",
         "false || for i in a; do exit; done",
+        // REQ-KS-029: `echo` is 1 on a write error, and the bare `exit`
+        // passes it on.
+        "false || for i in a; do echo hi; exit; done",
         "false || exit $N",
         "true | cat",
         "true && echo ok",
@@ -1496,6 +1495,7 @@ mod quality;
 
 mod security;
 
+mod r001_decide;
 mod r001_list;
 
 /// REQ-KS-027: KS-R017 knows which parameter operators can be empty at the

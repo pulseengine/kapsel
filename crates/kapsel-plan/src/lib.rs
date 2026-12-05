@@ -457,6 +457,30 @@ impl Plan {
     }
 }
 
+/// The canonical bytes of a plan: what [`plan_digest`] hashes, and what a
+/// proof certificate binds (kapsel#154).
+///
+/// The rule: the plan as parsed (not normalized, not the bytes of the file it
+/// was read from), serialized by `serde_json` in compact form (no whitespace
+/// outside strings), object keys in the order the Rust types declare their
+/// fields, enum tags in the place serde puts them, optional fields that are
+/// absent omitted exactly as [`Plan`]'s `Serialize` omits them. Every
+/// collection in a plan is a `Vec` or a tuple, so no map iteration order is
+/// involved. Two JSON files that parse to the same [`Plan`] (any whitespace,
+/// any key order, keys the plan types do not have) have the same canonical
+/// bytes; any change to a field of the plan changes them.
+pub fn canonical_bytes(plan: &Plan) -> Vec<u8> {
+    serde_json::to_vec(plan).expect("plan serializes")
+}
+
+/// The sha256 of [`canonical_bytes`]. Each proof query in
+/// `crates/kapsel-compile/proofs/` asserts it as `plan_digest_hi` (bytes
+/// 0..16, big-endian) and `plan_digest_lo` (bytes 16..32).
+pub fn plan_digest(plan: &Plan) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(canonical_bytes(plan)).into()
+}
+
 fn normalize_and_or(a: &mut PAndOr) {
     normalize_pipeline(&mut a.first);
     for (_, p) in &mut a.rest {
@@ -584,5 +608,85 @@ mod normalize_tests {
         let mut c = a.clone();
         c.grants.write.push("out".into());
         assert_ne!(a.normalized_sha256(), c.normalized_sha256());
+    }
+}
+
+#[cfg(test)]
+mod digest_tests {
+    use super::*;
+
+    fn fixture_text(name: &str) -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../testdata/kapsel/compile/{name}.plan.json"));
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    /// `v` as JSON with every object's keys in reverse sorted order and no
+    /// whitespace, written here so the order does not depend on serde_json's
+    /// map type.
+    fn reversed(v: &serde_json::Value, out: &mut String) {
+        match v {
+            serde_json::Value::Object(m) => {
+                let mut keys: Vec<&String> = m.keys().collect();
+                keys.sort();
+                keys.reverse();
+                out.push('{');
+                for (i, k) in keys.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&serde_json::to_string(k).unwrap());
+                    out.push(':');
+                    reversed(&m[k.as_str()], out);
+                }
+                out.push('}');
+            }
+            serde_json::Value::Array(a) => {
+                out.push('[');
+                for (i, x) in a.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    reversed(x, out);
+                }
+                out.push(']');
+            }
+            other => out.push_str(&other.to_string()),
+        }
+    }
+
+    #[test]
+    fn reformatting_and_reordering_keys_keeps_the_digest() {
+        for name in ["for", "case", "arith"] {
+            let text = fixture_text(name);
+            let plan: Plan = serde_json::from_str(&text).unwrap();
+            let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let mut moved = String::new();
+            reversed(&value, &mut moved);
+            // The variant is another text: keys reordered, no whitespace.
+            assert!(moved.starts_with("{\"warnings\""), "{name}: {moved:.40}");
+            assert!(!moved.contains('\n'));
+            let plan2: Plan = serde_json::from_str(&moved).unwrap();
+            assert_eq!(plan_digest(&plan), plan_digest(&plan2), "{name}");
+            assert_eq!(canonical_bytes(&plan), canonical_bytes(&plan2), "{name}");
+            // Compact, and the fields in declaration order.
+            let bytes = canonical_bytes(&plan);
+            assert!(!bytes.contains(&b'\n'));
+            assert!(bytes.starts_with(b"{\"schema\":\"kapsel.plan.v0\",\"source_sha256\":"));
+        }
+    }
+
+    #[test]
+    fn changing_one_step_changes_the_digest() {
+        let plan: Plan = serde_json::from_str(&fixture_text("for")).unwrap();
+        let mut changed = plan.clone();
+        let PStage::For { items, .. } = &mut changed.body[0].first.stages[0] else {
+            panic!("for.plan.json starts with a for loop");
+        };
+        items[0] = PWord::literal("z");
+        assert_ne!(plan, changed);
+        assert_ne!(plan_digest(&plan), plan_digest(&changed));
+        // Control: an unchanged copy has the same digest.
+        assert_eq!(plan_digest(&plan), plan_digest(&plan.clone()));
     }
 }

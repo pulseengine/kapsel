@@ -11,8 +11,13 @@
 //! Against the old script this is stricter where the script's line regex is
 //! blind and wider where a guard is semantically correct but not byte-equal
 //! to the one text form; see `tests/equivalence.rs` for the classified table.
+//!
+//! Rule `pull-request-target` ([`prt`], REQ-KS-066) fails on a workflow that
+//! triggers on `pull_request_target` unless `.github/kapsel-scan.toml` allows it
+//! and every job meets four guard properties.
 
 pub mod expr;
+pub mod prt;
 pub mod runs;
 
 use std::collections::HashMap;
@@ -25,9 +30,10 @@ use crate::expr::{
     Template, V, eval, hosted_label, matrix_keys, parse, selects_non_hosted, template,
 };
 
-pub const RULES: &[&str] = &["fork-guard", "run-blocks"];
+pub const RULES: &[&str] = &["fork-guard", "pull-request-target", "run-blocks"];
 
-/// Rules run when none is named: `run-blocks` is advisory (Phase 0) and opt-in.
+/// Rules run when none is named: `run-blocks` is advisory (Phase 0) and opt-in;
+/// `pull-request-target` is opt-in so a pinned caller chooses when it gates.
 pub const DEFAULT_RULES: &[&str] = &["fork-guard"];
 
 /// Printed after the fork-guard FAIL summary: only the `runs-on` value is
@@ -61,11 +67,17 @@ impl Report {
     }
 
     pub fn passed(&self) -> bool {
-        !self.sites.is_empty() && self.bad() == 0 && self.errors.is_empty()
+        // `pull-request-target` has nothing that must exist: none found passes.
+        (!self.sites.is_empty() || self.rule == prt::RULE)
+            && self.bad() == 0
+            && self.errors.is_empty()
     }
 
     /// Text in the old script's format: `(stdout, stderr, exit code)`.
     pub fn render(&self) -> (String, String, i32) {
+        if self.rule == prt::RULE {
+            return self.render_prt();
+        }
         let mut out = String::new();
         for s in &self.sites {
             let tag = if s.ok { "ok  " } else { "FAIL" };
@@ -97,6 +109,44 @@ impl Report {
         ));
         (out, err, 0)
     }
+
+    /// `pull-request-target` text: fork-guard's `ok`/`FAIL  file:line`, then
+    /// for a failure the job and the guard property. Same exit codes, except
+    /// that finding no `pull_request_target` workflow is a pass.
+    fn render_prt(&self) -> (String, String, i32) {
+        let mut out = String::new();
+        for s in &self.sites {
+            let tag = if s.ok { "ok  " } else { "FAIL" };
+            match &s.reason {
+                Some(r) => out.push_str(&format!("{tag}  {}:{}  {r}\n", s.file, s.line)),
+                None => out.push_str(&format!("{tag}  {}:{}\n", s.file, s.line)),
+            }
+        }
+        let mut err = String::new();
+        for e in &self.errors {
+            err.push_str(&format!("FAIL  {e}\n"));
+        }
+        if self.bad() > 0 {
+            err.push_str(&format!(
+                "FAIL  {} pull_request_target finding(s): each such workflow needs an allow \
+                 entry in {} and every job must meet the four guard properties\n",
+                self.bad(),
+                prt::CONFIG
+            ));
+        }
+        if !self.passed() {
+            return (out, err, 1);
+        }
+        if self.sites.is_empty() {
+            out.push_str("no pull_request_target workflow found\n");
+        } else {
+            out.push_str(&format!(
+                "{} pull_request_target workflow(s), each allowed and guarded\n",
+                self.sites.len()
+            ));
+        }
+        (out, err, 0)
+    }
 }
 
 /// Workflow files the script globbed: `*.y*ml` in `.github/workflows`.
@@ -119,33 +169,80 @@ pub(crate) fn workflow_files(root: &Path) -> Vec<PathBuf> {
     v
 }
 
+/// Does `needle` occur in any string of `v`, ignoring ASCII case? Runner
+/// labels and context names are case-insensitive in GitHub.
 fn mentions(v: &Value, needle: &str) -> bool {
+    let needle = needle.to_ascii_lowercase();
+    mentions_lc(v, &needle)
+}
+
+fn mentions_lc(v: &Value, needle: &str) -> bool {
     match v {
-        Value::String(s) => s.contains(needle),
-        Value::Sequence(s) => s.iter().any(|x| mentions(x, needle)),
+        Value::String(s) => s.to_ascii_lowercase().contains(needle),
+        Value::Sequence(s) => s.iter().any(|x| mentions_lc(x, needle)),
         Value::Mapping(m) => m
             .iter()
-            .any(|(k, x)| mentions(k, needle) || mentions(x, needle)),
-        Value::Tagged(t) => mentions(&t.value, needle),
+            .any(|(k, x)| mentions_lc(k, needle) || mentions_lc(x, needle)),
+        Value::Tagged(t) => mentions_lc(&t.value, needle),
         _ => false,
     }
 }
 
-/// `runs-on` keys in document order, with the sibling `strategy.matrix` if any.
-fn collect<'a>(v: &'a Value, out: &mut Vec<(&'a Value, Option<&'a Value>)>) {
+/// One `runs-on` key: its value, the sibling `strategy.matrix` if any, and,
+/// for a key inside a `strategy.matrix`, the job's own `runs-on` (`None`
+/// when the job has none, e.g. a reusable-workflow `uses:` job).
+type Found<'a> = (&'a Value, Option<&'a Value>, Option<Option<&'a Value>>);
+
+/// `runs-on` keys in document order (every one, so the CST pairing holds).
+/// `outer` is the `runs-on` of the mapping holding the current one (the job,
+/// when the current mapping is its `strategy`); `job` is set inside a
+/// `strategy.matrix` to that job's `runs-on`.
+fn collect<'a>(
+    v: &'a Value,
+    parent: Option<&str>,
+    outer: Option<&'a Value>,
+    job: Option<Option<&'a Value>>,
+    out: &mut Vec<Found<'a>>,
+) {
     match v {
         Value::Mapping(m) => {
             let matrix = m.get("strategy").and_then(|s| s.get("matrix"));
+            let own = m.get("runs-on");
             for (k, x) in m.iter() {
-                if k.as_str() == Some("runs-on") {
-                    out.push((x, matrix));
+                let key = k.as_str();
+                if key == Some("runs-on") {
+                    out.push((x, matrix, job));
                 }
-                collect(x, out);
+                let child_job = match job {
+                    Some(j) => Some(j),
+                    None if parent == Some("strategy") && key == Some("matrix") => Some(outer),
+                    None => None,
+                };
+                collect(x, key, own, child_job, out);
             }
         }
-        Value::Sequence(s) => s.iter().for_each(|x| collect(x, out)),
-        Value::Tagged(t) => collect(&t.value, out),
+        Value::Sequence(s) => s.iter().for_each(|x| collect(x, None, None, job, out)),
+        Value::Tagged(t) => collect(&t.value, parent, outer, job, out),
         _ => {}
+    }
+}
+
+/// Does this job-level `runs-on` read `matrix.<key>` in a `${{ }}`
+/// expression? One that does not parse reads nothing, so the matrix key
+/// stays a site of its own (fail closed).
+fn reads_matrix_key(on: &Value, key: &str) -> bool {
+    let reads = |s: &str| match template(s) {
+        Ok(Template::Expr(e)) => parse(&e).is_ok_and(|e| {
+            let mut keys = Vec::new();
+            matrix_keys(&e, &mut keys);
+            keys.iter().any(|k| k.eq_ignore_ascii_case(key))
+        }),
+        _ => false,
+    };
+    match on {
+        Value::String(s) => reads(s),
+        Value::Sequence(items) => items.iter().any(|i| i.as_str().is_some_and(reads)),
+        _ => false,
     }
 }
 
@@ -187,8 +284,29 @@ fn to_v(v: &Value) -> V {
         Value::Bool(b) => V::Bool(*b),
         Value::String(s) => V::Str(s.clone()),
         Value::Sequence(s) => V::Arr(s.iter().map(to_v).collect()),
-        Value::Number(n) => V::Str(n.to_string()),
+        Value::Number(n) => expr::num(&n.to_string()),
         _ => V::Unknown,
+    }
+}
+
+/// The values one matrix entry can take for a fork PR. A string holding
+/// `${{ }}` is evaluated as GitHub does when it expands the matrix
+/// (kapsel#151): a whole expression gives every value it can reach (the
+/// `matrix` context does not exist there, so a `matrix.*` in it is unknown);
+/// text around an expression, or an expression that does not parse, is
+/// unknown, as is a list holding an expression. An unknown can select any
+/// runner, so it fails the guard (fail closed).
+fn entry_values(v: &Value) -> Vec<V> {
+    match v {
+        Value::String(s) if s.contains("${{") => match template(s) {
+            Ok(Template::Expr(e)) => match parse(&e) {
+                Ok(e) => eval(&e, &HashMap::new()),
+                Err(_) => vec![V::Unknown],
+            },
+            _ => vec![V::Unknown],
+        },
+        _ if mentions(v, "${{") => vec![V::Unknown],
+        _ => vec![to_v(v)],
     }
 }
 
@@ -202,14 +320,14 @@ fn matrix_values(matrix: Option<&Value>, key: &str) -> Option<Vec<V>> {
                 for inc in x.as_sequence()? {
                     for (k2, x2) in inc.as_mapping()?.iter() {
                         if k2.as_str().is_some_and(|n| n.eq_ignore_ascii_case(key)) {
-                            out.push(to_v(x2));
+                            out.extend(entry_values(x2));
                         }
                     }
                 }
             }
             Some("exclude") => {}
             Some(n) if n.eq_ignore_ascii_case(key) => match x {
-                Value::Sequence(s) => out.extend(s.iter().map(to_v)),
+                Value::Sequence(s) => out.extend(s.iter().flat_map(entry_values)),
                 // a `${{ fromJSON(..) }}` matrix: not enumerable
                 _ => return None,
             },
@@ -299,7 +417,7 @@ pub fn fork_guard_file(name: &str, src: &str, rep: &mut Report) {
     // the parsed document counts (comments are not part of the parse).
     let prt = mentions(&doc, "pull_request_target");
     let mut found = Vec::new();
-    collect(&doc, &mut found);
+    collect(&doc, None, None, None, &mut found);
     let cst = cst_sites(src);
     if cst.len() != found.len() {
         // Flow mappings, anchored mappings holding a runs-on, anything that
@@ -311,8 +429,14 @@ pub fn fork_guard_file(name: &str, src: &str, rep: &mut Report) {
         ));
         return;
     }
-    for ((on, matrix), line) in found.into_iter().zip(cst) {
-        if !selects_self_hosted(on, matrix) {
+    for ((on, matrix, job), line) in found.into_iter().zip(cst) {
+        // A `runs-on` key inside a strategy.matrix is a matrix value: it is
+        // judged through the job's runs-on only when that runs-on reads
+        // `matrix.runs-on`. Otherwise (no job runs-on, e.g. a reusable
+        // workflow fed through `with:`, or one that reads other keys) it
+        // stays a site of its own.
+        let judged_by_job = job.is_some_and(|j| j.is_some_and(|j| reads_matrix_key(j, "runs-on")));
+        if judged_by_job || !selects_self_hosted(on, matrix) {
             continue;
         }
         let verdict = if prt {
@@ -352,6 +476,7 @@ pub fn fork_guard(root: &Path) -> Report {
 pub fn run_rule(rule: &str, root: &Path) -> Option<Report> {
     match rule {
         "fork-guard" => Some(fork_guard(root)),
+        prt::RULE => Some(prt::pull_request_target(root)),
         _ => None,
     }
 }

@@ -280,6 +280,37 @@ impl PWord {
         }
         Some(out)
     }
+
+    /// Whether pathname expansion may turn this word into other text, as the
+    /// host's `expand_fields` decides: a glob part, an unquoted expansion
+    /// (its value may hold pattern characters), or unquoted literal text that
+    /// forms a pattern with the rest of the word (`[a""-c]`, `[a"-"c]`).
+    /// Quoted text is literal; a quoted expansion is one literal stretch.
+    /// `$?`, `$#` and `$(( ))` expand to a number, which never globs.
+    pub fn may_glob(&self) -> bool {
+        let mut chars: Vec<(char, bool)> = Vec::new();
+        for p in &self.parts {
+            match p {
+                PPart::Lit { text, quoted } => {
+                    chars.extend(text.chars().map(|c| (c, !*quoted && c != '\\')))
+                }
+                PPart::Glob { pattern } => chars.extend(pattern.chars().map(|c| (c, true))),
+                PPart::Var { name, .. } if name == "?" || name == "#" => chars.push(('0', false)),
+                PPart::Arith { .. }
+                | PPart::Param {
+                    op: ParamOp::Length,
+                    ..
+                } => chars.push(('0', false)),
+                PPart::Var { quoted: false, .. }
+                | PPart::Capture { quoted: false, .. }
+                | PPart::Param { quoted: false, .. } => return true,
+                PPart::Var { .. } | PPart::Capture { .. } | PPart::Param { .. } => {
+                    chars.push(('\u{2}', false))
+                }
+            }
+        }
+        sem::has_pattern(&chars)
+    }
 }
 
 /// kapsel's own exit codes. A command's status (0..=255) passes through

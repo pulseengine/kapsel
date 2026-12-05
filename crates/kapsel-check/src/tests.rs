@@ -1133,7 +1133,8 @@ const GRANTS: &[(&str, &[&str], &[&str], bool)] = &[
     ("cat $(echo f)", &[], &[], true),
     ("echo hi > $OUT", &[], &[], true),
     ("echo hi > $(echo f)", &[], &[], true),
-    ("cat < *.in", &[], &[], true),
+    // A redirect target is not globbed (as dash): one literal path.
+    ("cat < *.in", &["*.in"], &[], false),
     ("cp a $D", &["a"], &[], true),
     ("rm -rf build/$X", &[], &[], true),
     ("grep foo $F", &[], &[], true),
@@ -1681,6 +1682,29 @@ fn r017_is_quiet_after_a_nonempty_guard() {
         ("test -n \"$F\" && for F in a; do cat \"$F/x\"; done", 1),
         ("test -n \"$F\" && read F && cat \"$F/x\"", 1),
         ("test -n \"$F\" && cat \"${F%/*}/x\"", 1),
+        // Planted (PR #174 review): an unquoted use, a change inside a
+        // later loop pass, and the other assignment forms.
+        ("test -n \"$F\" && cat $F/x", 1),
+        ("test -n \"$F\" && while true; do cat \"$F/x\"; F=; done", 1),
+        (
+            "test -n \"$F\" && until false; do cat \"$F/x\"; read F; done",
+            1,
+        ),
+        (
+            "test -n \"$F\" && for i in a b; do cat \"$F/x\"; F=; done",
+            1,
+        ),
+        ("test -n \"$F\" && export F= && cat \"$F/x\"", 1),
+        ("test -n \"$F\" && export F=\"$G\" && cat \"$F/x\"", 1),
+        ("test -n \"$F\" && readonly F= && cat \"$F/x\"", 1),
+        ("test -n \"$F\" && : \"${F:=}\" && cat \"$F/x\"", 1),
+        ("test -n \"$F\" && : $((F=0)) && cat \"$F/x\"", 1),
+        // Control: a change in the loop condition, before the first use
+        // (warned before the PR #174 review too).
+        ("test -n \"$F\" && while F=; true; do cat \"$F/x\"; done", 1),
+        // Controls: a loop or export that does not change F keeps the guard.
+        ("test -n \"$F\" && while true; do cat \"$F/x\"; G=; done", 0),
+        ("test -n \"$F\" && export G= && cat \"$F/x\"", 0),
     ];
     let wrong: Vec<_> = cases
         .iter()
@@ -1688,4 +1712,114 @@ fn r017_is_quiet_after_a_nonempty_guard() {
         .filter(|&(_, want, got)| want != got)
         .collect();
     assert!(wrong.is_empty(), "(source, want, got): {wrong:#?}");
+}
+
+/// PR #174 review: a recursive `rm` operand component that comes from an
+/// unquoted expansion may be a glob, `..` or empty, and one made only of
+/// quoted expansions may be `..`; unquoted literal text split by quotes
+/// (`[a""-c]`) is a glob as the host expands it. Each is refused as KS-R003
+/// under the filesystem root, the home directory, the current directory or
+/// an empty prefix. Planted cases were accepted before; controls pass on
+/// both.
+#[test]
+fn r003_judges_expansion_and_split_bracket_components() {
+    let refused = |src: &str| {
+        findings(&run(src))
+            .iter()
+            .any(|f| f.rule == "KS-R003" && f.severity == Severity::Refuse)
+    };
+    let cases: &[(&str, bool)] = &[
+        // Planted.
+        ("X='*'; rm -rf ./$X", true),
+        ("X='*'; rm -rf /$X", true),
+        ("rm -rf ./$(echo '*')", true),
+        ("X=..; rm -rf ./$X", true),
+        ("rm -rf x$X", true),
+        ("rm -rf ./\"$X\"", true),
+        ("rm -rf /\"$X\"", true),
+        ("rm -rf \"./$X\"", true),
+        ("rm -rf ./${X%/}", true),
+        ("rm -rf [a\"\"-c]", true),
+        ("rm -rf ./[a\"-\"c]", true),
+        ("rm -rf /[a\"\"]", true),
+        // Controls.
+        ("rm -rf \"build/$X\"", false),
+        ("rm -rf build/$X", false),
+        ("rm -rf ./\"$X\".bak", false),
+        ("rm -rf ./x\"$X\"", false),
+        ("rm -rf ./build", false),
+        ("rm -rf \"[a-c]\"", false),
+        ("rm -rf ./\\[a]", false),
+        ("rm -rf build/[a\"\"-c]", false),
+        ("rm -rf ./$((1+1))", false),
+    ];
+    let wrong: Vec<_> = cases
+        .iter()
+        .filter(|&&(src, want)| refused(src) != want)
+        .collect();
+    assert!(wrong.is_empty(), "(source, want refused): {wrong:#?}");
+    // The parser refuses `~`; the rule still holds on hand-built words.
+    let home = |var_quoted: bool| PWord {
+        parts: vec![
+            PPart::Lit {
+                text: "~/".into(),
+                quoted: false,
+            },
+            PPart::Var {
+                name: "X".into(),
+                quoted: var_quoted,
+            },
+        ],
+    };
+    assert!(crate::args::rm_danger(&home(false)).is_some());
+    assert!(crate::args::rm_danger(&home(true)).is_some());
+}
+
+/// PR #174 review (REQ-KS-013): a word the host may glob names no path the
+/// plan can list, so the grants are dynamic, also when the pattern is only
+/// formed across quotes (`[a""-c]`); a redirect target is neither split nor
+/// globbed, so its text, glob characters included, is one literal grant.
+#[test]
+fn grants_follow_what_the_host_globs() {
+    // Planted: a split bracket is a glob; a glob redirect target is literal.
+    let p = plan("cat [a\"\"-c]");
+    assert!(
+        p.grants.dynamic && p.grants.read.is_empty(),
+        "{:?}",
+        p.grants
+    );
+    let p = plan("cat ./[a\"-\"c]");
+    assert!(
+        p.grants.dynamic && p.grants.read.is_empty(),
+        "{:?}",
+        p.grants
+    );
+    let p = plan("echo hi > *.txt");
+    assert_eq!(p.grants.write, vec!["*.txt"]);
+    assert!(!p.grants.dynamic);
+    // Controls: quoted or escaped text is literal; a plain glob is dynamic.
+    let p = plan("cat \"[a-c]\"");
+    assert_eq!(p.grants.read, vec!["[a-c]"]);
+    assert!(!p.grants.dynamic);
+    let p = plan("cat \\[a]");
+    assert_eq!(p.grants.read, vec!["[a]"]);
+    assert!(!p.grants.dynamic);
+    let p = plan("echo hi > [a\"\"]\".txt\"");
+    assert_eq!(p.grants.write, vec!["[a].txt"]);
+    assert!(!p.grants.dynamic);
+    assert!(plan("cat *.txt").grants.dynamic);
+}
+
+/// KS-R015 judges `*` and `?` in an option value or a URL, never a bracket
+/// expression; a bracket formed across quotes is judged as the same bracket
+/// written whole.
+#[test]
+fn r015_judges_a_split_bracket_as_a_bracket() {
+    let r015 = |src: &str| rules(src).contains(&R015.to_string());
+    assert_eq!(
+        r015("grep --include=[ab].rs x ."),
+        r015("grep --include=[a\"\"b].rs x .")
+    );
+    assert!(!r015("grep --include=[a\"\"b].rs x ."));
+    assert!(r015("grep --include=*.rs x ."));
 }

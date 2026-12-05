@@ -232,7 +232,7 @@ fn redirects_write_append_read() {
 }
 
 #[test]
-fn redirect_target_is_expanded_and_must_be_one_word() {
+fn redirect_target_is_expanded_without_splitting_or_globbing() {
     let mut t = T::new();
     t.s.t_set_var("F", &[Lit("out.txt", true)]);
     t.s.t_call(
@@ -250,8 +250,18 @@ fn redirect_target_is_expanded_and_must_be_one_word() {
         0,
         0,
     );
-    assert_eq!(st, 1);
-    assert_eq!(t.err.string(), "kapsel: a b: ambiguous redirect\n");
+    // As dash: no field splitting and no pathname expansion of a redirect
+    // target, so `a b` and `*.txt` name those files.
+    assert_eq!(st, 0, "{}", t.err.string());
+    assert_eq!(t.read("a b"), "x\n");
+    t.s.t_set_var("G", &[Lit("*.txt", true)]);
+    for target in [vec![Glob("*.txt")], vec![Var("G", false)]] {
+        let st =
+            t.s.t_call(&[lit("echo"), lit("y")], &[(1, "append", target, 0)], 0, 0);
+        assert_eq!(st, 0, "{}", t.err.string());
+    }
+    assert_eq!(t.read("*.txt"), "y\ny\n");
+    assert_eq!(t.read("out.txt"), "x\n");
 }
 
 #[test]

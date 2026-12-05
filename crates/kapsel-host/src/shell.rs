@@ -796,17 +796,11 @@ impl Shell {
                 }
             }
             ROp::Read | ROp::Write | ROp::Append => {
-                let fields = self
-                    .expand_fields(&r.target)
+                // As dash: a redirect target is neither field-split nor
+                // pathname-expanded (`> *.txt` names the file `*.txt`).
+                let path = &self
+                    .expand_nosplit(&r.target)
                     .map_err(|e| other(ErrorClass::Failed, e.0))?;
-                if fields.len() != 1 {
-                    let text = self.expand_nosplit(&r.target).unwrap_or_default();
-                    return Err(other(
-                        ErrorClass::Failed,
-                        format!("kapsel: {text}: ambiguous redirect"),
-                    ));
-                }
-                let path = &fields[0];
                 // An empty path names no file, never the current directory.
                 if path.is_empty() {
                     return Err((
@@ -947,8 +941,16 @@ fn tokens(p: &[(char, bool)]) -> Vec<Tok> {
 }
 
 /// Whether the pattern holds anything but literal characters: an active
-/// `*`, `?` or a closed bracket expression. A lone `[` is not a pattern.
+/// `*`, `?` or a closed bracket expression. A lone `[` is not a pattern. The
+/// check stage decides with the same function whether a word may glob.
 fn has_pattern(p: &[(char, bool)]) -> bool {
+    kapsel_plan::sem::has_pattern(p)
+}
+
+/// What the matcher makes of the pattern: anything but literal characters.
+/// `has_pattern` must agree (fnmatch_tests).
+#[cfg(test)]
+fn matcher_sees_pattern(p: &[(char, bool)]) -> bool {
     tokens(p).iter().any(|t| !matches!(t, Tok::Char(_)))
 }
 

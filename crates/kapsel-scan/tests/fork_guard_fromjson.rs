@@ -1,3 +1,4 @@
+// rivet: verifies VER-KS-039
 //! Rule `fork-guard` with `runs-on: ${{ fromJSON(matrix.<key>) }}` and the
 //! guard inside the matrix entry (kapsel#151). The passing reference is a
 //! verbatim copy of pulseengine/zwinger's ci.yml (see SOURCE.txt in

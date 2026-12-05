@@ -44,7 +44,7 @@ its cosign bundle `kapsel-compile-proofs.tar.gz.sigstore.json`.
 ## Checking a release's bundle
 
 ```sh
-TAG=v0.3.0
+TAG=v0.4.0
 gh release download "$TAG" -R pulseengine/kapsel -p 'kapsel-compile-proofs.tar.gz*'
 sha256sum -c kapsel-compile-proofs.tar.gz.sha256
 cosign verify-blob \

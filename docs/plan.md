@@ -51,7 +51,7 @@ Owner decision 2026-12-04: v0.4.0 ships the wider subset, the grants from zwinge
 - **Grants from zwinger** (REQ-KS-023, DD-KS-007): ZWINGER_GRANTS, identity preopens, exit 78. When ZWINGER_PROFILE or ZWINGER_GRANTS is set, grants come only from ZWINGER_GRANTS; with neither set, the v0.3.0 standalone grants stay (owner, 2026-12-04).
 - **`||` status model** (REQ-KS-029): ordeal decides whether a right-hand side of `||` can fail, over a per-built-in status model.
 
-**Stretch target:** the workflow scanner accepts at least half of the fleet's run: blocks that use no native tool, up from 56 of 2,977 in v0.3.0. The measure is the scanner report on the v0.3.0 snapshot.
+**Stretch target:** the workflow scanner accepts at least half of the fleet's run: blocks that use no native tool, up from 56 of 2,977 in v0.3.0. The measure is the scanner report on the v0.3.0 snapshot. Measured on 2026-12-05 at ca613a1: of the 2,908 shell blocks, 450 have no KS-R009 finding (no native tool), and 89 of those plan, 20%; the target of 225 is not met. Among the 361 refused blocks of the 450, the most frequent causes, counted once per block, are compound redirects (83), a refused word inside `${x:-word}` (74), bash parameter forms (60), `set -euo pipefail` (KS-R005, 56) and syntax after an unsupported construct (52).
 
 ### v0.5.0: composed and native
 - **Browser playground** (REQ-KS-028, owner 2026-11-28; moved from v0.4.0 on 2026-12-04): stage 1 check-only, stage 2 runs against OPFS or a directory the user picks, which becomes the only grant. Published from each release tag; hosting agreed with pulseengine.eu.

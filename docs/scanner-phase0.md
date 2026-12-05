@@ -183,7 +183,7 @@ Install and run (needs rustc 1.100 or later; earlier compilers refuse the worksp
 `rust-version`):
 
 ```
-cargo install --locked --git https://github.com/pulseengine/kapsel --tag v0.3.0 kapsel-scan
+cargo install --locked --git https://github.com/pulseengine/kapsel --tag v0.4.0 kapsel-scan
 kapsel-scan --root . --rule fork-guard
 ```
 

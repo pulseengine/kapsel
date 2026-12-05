@@ -296,6 +296,32 @@ pub fn render_outcome(src: Source<'_>, outcome: &CheckOutcome, opts: Options) ->
     }
 }
 
+/// The findings an outcome carries: a refusal's findings or a plan's warnings.
+pub fn outcome_findings(outcome: &CheckOutcome) -> &[Finding] {
+    match outcome {
+        CheckOutcome::Refused(r) => &r.findings,
+        CheckOutcome::Plan(p) => &p.warnings,
+    }
+}
+
+/// The object `kapsel check --json` prints: the CheckOutcome as serialized
+/// (plan schema unchanged), plus one extra top-level `diagnostics` field
+/// holding [`render_json`]'s report (`kapsel.diag.v0`). The browser check
+/// bundle returns the same object as its `plan`.
+pub fn check_json(src: Source<'_>, outcome: &CheckOutcome) -> Result<serde_json::Value, String> {
+    let mut v = serde_json::to_value(outcome).map_err(|e| e.to_string())?;
+    let diag: serde_json::Value =
+        serde_json::from_str(&render_json(src, outcome_findings(outcome)))
+            .map_err(|e| e.to_string())?;
+    match v.as_object_mut() {
+        Some(o) => {
+            o.insert("diagnostics".into(), diag);
+        }
+        None => return Err("outcome is not a JSON object".into()),
+    }
+    Ok(v)
+}
+
 /// A run error (REQ-KS-060): a built-in or a grant check that failed while
 /// the plan ran, located at the command that ran it.
 #[derive(Debug, Clone, PartialEq, Eq)]

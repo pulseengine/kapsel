@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 pub use kapsel_ast::{ARITH_MAX_DEPTH, AndOrOp, Arith, ArithOp, ParamOp, RedirectOp, Span};
 
 pub mod sem;
+pub mod zwinger;
 
 pub const PLAN_SCHEMA: &str = "kapsel.plan.v0";
 

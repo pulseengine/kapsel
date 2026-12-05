@@ -28,6 +28,9 @@ serde_json.workspace = true
 [dev-dependencies]
 assert_cmd = "2"
 tempfile = "3"
+# REQ-KS-067: tests/check_web_agrees.rs compares the browser check bundle's
+# function with `kapsel check --json`.
+kapsel-check-web = { path = "../kapsel-check-web" }
 jsonschema = { version = "0.63", default-features = false }
 # setrlimit for a child run with a low descriptor limit (tests/review6.rs).
 rustix = { version = "1.1.6", features = ["process"] }

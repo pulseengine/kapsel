@@ -1,0 +1,23 @@
+// kapsel's check stage as a browser bundle (REQ-KS-067, issue #185).
+//
+// `kapsel-check.wasm` (crate kapsel-check-web) is a component of world
+// `check-web`. It parses and checks one command and returns the outcome as
+// JSON; it runs nothing and touches no file. jco transpiles it into the ES
+// module `kapsel-check.js` of `kapsel-check-web.tar.gz` (docs/check-web.md).
+
+package pulseengine:kapsel-check-web@0.1.0;
+
+world check-web {
+  // Parses and checks `command` (parse -> check, the same stages and
+  // similar-command rules as `kapsel check --json -c COMMAND`).
+  //
+  // `grants` is a `zwinger.grants.v1` profile as JSON, read with the same
+  // parser and refusals as `kapsel` under zwinger (ZWINGER_GRANTS). When it
+  // is `none`, the standalone grants apply: the current directory.
+  //
+  // The result is JSON with schema `kapsel.check-web.v1`:
+  //   {schema, outcome: "plan"|"refused"|"error", plan?, grants?,
+  //    findings: [{rule, severity, message, line, col, help?}],
+  //    diagnostics: string}
+  export check: func(command: string, grants: option<string>) -> string;
+}

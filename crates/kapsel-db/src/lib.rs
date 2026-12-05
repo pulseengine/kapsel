@@ -25,7 +25,12 @@ use std::sync::Arc;
 
 use kapsel_analysis::{CommandShape, HistoryEntry, SessionFinding};
 use kapsel_ast::{ParseError, Script};
-use kapsel_plan::{CheckOutcome, Finding, PLAN_SCHEMA, Plan, Refusal, Severity};
+use kapsel_plan::{CheckOutcome, Finding, Plan};
+
+/// Adds `extra` findings to a check outcome (see [`check`]); the function
+/// lives in kapsel-analysis so the browser check bundle can use it without
+/// the database.
+pub use kapsel_analysis::merge;
 
 /// The stages the database calls. Function pointers keep the database free of
 /// generic parameters and make the stages swappable in tests.
@@ -147,43 +152,6 @@ pub fn script_findings(db: &dyn Db, file: SourceFile) -> Arc<Vec<Finding>> {
 #[salsa::tracked]
 pub fn check(db: &dyn Db, file: SourceFile) -> CheckOutcome {
     merge(check_stage(db, file).clone(), script_findings(db, file))
-}
-
-/// Adds `extra` findings to a check outcome (see [`check`]).
-pub fn merge(outcome: CheckOutcome, extra: &[Finding]) -> CheckOutcome {
-    if extra.is_empty() {
-        return outcome;
-    }
-    match outcome {
-        CheckOutcome::Refused(mut r) => {
-            r.findings.extend(extra.iter().cloned());
-            CheckOutcome::Refused(r)
-        }
-        CheckOutcome::Plan(mut plan) => {
-            if extra.iter().any(|f| f.severity == Severity::Refuse) {
-                let mut findings: Vec<Finding> = extra
-                    .iter()
-                    .filter(|f| f.severity == Severity::Refuse)
-                    .cloned()
-                    .collect();
-                findings.extend(plan.warnings);
-                findings.extend(
-                    extra
-                        .iter()
-                        .filter(|f| f.severity != Severity::Refuse)
-                        .cloned(),
-                );
-                CheckOutcome::Refused(Refusal {
-                    schema: PLAN_SCHEMA.into(),
-                    source_sha256: plan.source_sha256,
-                    findings,
-                })
-            } else {
-                plan.warnings.extend(extra.iter().cloned());
-                CheckOutcome::Plan(plan)
-            }
-        }
-    }
 }
 
 /// Compiles the file's plan. The memo is the in-memory module cache: the same

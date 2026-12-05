@@ -139,7 +139,7 @@ pub fn rm(ctx: &mut Ctx, a: &[String]) -> i32 {
                 status = 1;
                 continue;
             }
-            path.remove_tree(&ctx.sh.grants)
+            path.remove_tree(&ctx.sh.grants, &ctx.sh.cwd)
         } else {
             path.remove_file()
         };
@@ -476,7 +476,7 @@ fn transfer(ctx: &mut Ctx, ops: &[String], moving: bool, rec: bool, verbose: boo
                 Err(FsErr::Io(e)) if e.raw_os_error() == Some(18) => copy_tree(&g, &sres, &target)
                     .and_then(|_| {
                         if smd.is_dir() {
-                            sres.remove_tree(&g)
+                            sres.remove_tree(&g, &ctx.sh.cwd)
                         } else {
                             sres.remove_file()
                         }

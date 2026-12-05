@@ -159,7 +159,10 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(grants: Grants, cwd: PathBuf) -> Self {
+    pub fn new(mut grants: Grants, cwd: PathBuf) -> Self {
+        // The starting directory's identity, kept for the whole session:
+        // `rm` never removes it, even after a move.
+        grants.set_cwd(&cwd);
         Shell {
             grants,
             vars: BTreeMap::new(),
@@ -219,6 +222,7 @@ impl Shell {
         self.vars = s.vars;
         self.exported = s.exported;
         self.cwd = s.cwd;
+        self.grants.set_cwd(&self.cwd);
         self.status = s.status;
         Ok(())
     }

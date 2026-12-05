@@ -267,6 +267,9 @@ pub struct Split<'a> {
     /// An option-looking word has an expansion that is not consumed as an
     /// option value (`-$X`): it may be any flag, so operands cannot be told.
     pub opaque: bool,
+    /// A long option that takes no value written with one (`--recursive=1`):
+    /// the host refuses it as a usage error, so the check refuses it too.
+    pub value_on_flag: Option<String>,
 }
 
 /// The leading literal text of a word (adjacent literal parts joined, quoted
@@ -321,6 +324,7 @@ pub fn split_args<'a>(spec: &Spec, args: &'a [PWord], spans: &[Span]) -> Split<'
         values: Vec::new(),
         unknown: false,
         opaque: false,
+        value_on_flag: None,
     };
     let mut after_dd = false;
     let mut i = 0;
@@ -370,6 +374,12 @@ pub fn split_args<'a>(spec: &Spec, args: &'a [PWord], spans: &[Span]) -> Split<'
                 if *key != '_' {
                     sp.values.push((*key, value, span_of(at)));
                 }
+            } else if spec.lb.contains(&name) && eq && name != "in-place" {
+                // `--in-place=SUFFIX` takes an optional value; every other
+                // listed long flag takes none.
+                sp.unknown = true;
+                sp.opaque = true;
+                sp.value_on_flag.get_or_insert_with(|| head.clone());
             } else if !(spec.lb.contains(&name) && !eq) {
                 sp.unknown = true;
             }
@@ -538,6 +548,8 @@ pub fn rm_danger(w: &PWord) -> Option<String> {
             name,
             quoted: false,
         } => Some(format!("`${name}`")),
+        // `"$@"` is one field per positional parameter, quoted or not.
+        PPart::Var { name, quoted: true } if name == "@" => Some("`\"$@\"`".to_string()),
         PPart::Param {
             name,
             op,
@@ -736,6 +748,7 @@ pub fn xsplit<'a>(table: &[XFlag], args: &'a [PWord], spans: &[Span]) -> Split<'
         values: Vec::new(),
         unknown: false,
         opaque: false,
+        value_on_flag: None,
     };
     let mut after_dd = false;
     let mut i = 0;

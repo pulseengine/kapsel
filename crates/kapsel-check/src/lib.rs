@@ -767,6 +767,7 @@ impl Cx<'_> {
             span: s.span,
         };
         self.check_option_globs(s);
+        self.check_flag_values(&call, s);
         self.collect_grants(&call, s, last);
         self.unguard(&changed_vars(s));
         call
@@ -951,10 +952,46 @@ impl Cx<'_> {
         self.help(help_for(R018, &text));
     }
 
+    /// KS-R000: a long option that takes no value, written with one
+    /// (`rm --recursive=1`). The host refuses it as a usage error (status
+    /// 2), so it is refused here, before anything runs, and never planned.
+    fn check_flag_values(&mut self, call: &Call, s: &ast::SimpleCommand) {
+        let Some(Tool::Builtin(name)) = &call.tool else {
+            return;
+        };
+        let Some(spec) = spec_for(name) else {
+            return;
+        };
+        let spans: Vec<ast::Span> = s.words.iter().skip(1).map(|w| w.span).collect();
+        let sp = split_args(&spec, &call.argv[1..], &spans);
+        let Some(opt) = sp.value_on_flag else {
+            return;
+        };
+        let at = call.argv[1..]
+            .iter()
+            .zip(&spans)
+            .find(|(w, _)| leading_literal(w).0 == opt)
+            .map_or(s.span, |(_, sp)| *sp);
+        let flag = opt.split('=').next().unwrap_or(&opt).to_string();
+        self.refuse(
+            R000,
+            format!(
+                "`{opt}`: `{flag}` takes no value; kapsel's `{name}` refuses a value on it as \
+                 a usage error, so it is refused before anything runs"
+            ),
+            at,
+        );
+        self.help(format!("write `{flag}` without `=...`"));
+    }
+
     /// KS-R003: recursive `rm` on a path that can be the root, home, or cwd.
     fn check_rm(&mut self, args: &[PWord], spans: &[ast::Span]) {
         let spec = spec_for("rm").expect("rm spec");
         let split = split_args(&spec, args, spans);
+        // Refused as KS-R000 by `check_flag_values`.
+        if split.value_on_flag.is_some() {
+            return;
+        }
         if split.opaque {
             let at = args
                 .iter()

@@ -1844,6 +1844,47 @@ fn r015_judges_a_split_bracket_as_a_bracket() {
     assert!(r015("grep --include=*.rs x ."));
 }
 
+/// Third review of PR #174: a long option that takes no value, written with
+/// one (`--recursive=1`), is refused (KS-R000) before anything runs, as the
+/// host refuses it as a usage error; it is never planned, so it can drop
+/// neither a rule nor a grant. `"$@"` in a recursive rm operand is several
+/// fields, like an unquoted expansion (KS-R003). Planted cases were planned
+/// before; controls pass on both.
+#[test]
+fn value_on_a_no_value_flag_and_quoted_at_in_rm() {
+    let refused_by = |src: &str, rule: &str| {
+        findings(&run(src))
+            .iter()
+            .any(|f| f.rule == rule && f.severity == Severity::Refuse)
+    };
+    for src in [
+        "rm --recursive=1 ../sib",
+        "rm --recursive= build/$X",
+        "rm --force=1 f",
+        "grep --recursive=x foo",
+        "grep --dereference-recursive=1 foo",
+        "ls --all=1",
+        "cp --recursive=1 a b",
+    ] {
+        assert!(refused_by(src, R000), "{src}: {:?}", rules(src));
+    }
+    assert!(refused_by("rm -rf build/\"$@\"", R003));
+    assert!(refused_by("rm -rf \"build/$@\"", R003));
+    // Controls.
+    for src in [
+        "rm --recursive ./build",
+        "grep --recursive foo .",
+        "rm -rf \"build/$1\"",
+        "rm -rf \"build/$*\"",
+    ] {
+        assert!(
+            !refused_by(src, R000) && !refused_by(src, R003),
+            "{src}: {:?}",
+            rules(src)
+        );
+    }
+}
+
 /// KS-R012 says what kapsel does with an unquoted redirect target (as dash:
 /// no splitting, no globbing) and why to quote it anyway (bash does both).
 #[test]

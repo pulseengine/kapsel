@@ -744,6 +744,71 @@ fn rm_refuses_the_working_directory_and_grant_roots() {
     assert!(!t.exists("w/build") && t.exists("w/keep"));
 }
 
+/// Third review of PR #174: the identities of the grant roots and of the
+/// working directory are recorded when the session starts, so a root or
+/// the working directory moved during the session is still never removed,
+/// whether it is the operand or a directory the removal reaches inside it.
+/// Planted (A, B): each removed the moved directory before. Controls: a
+/// moved ordinary directory is removed.
+#[test]
+fn rm_refuses_a_grant_root_or_working_directory_after_a_move() {
+    let reason = "is or holds the working directory or a grant root; refusing to remove it";
+    // A: a grant root moved into another directory, which is then removed.
+    let mut t = T::with_roots(&["t/g"], "w");
+    t.write("t/g/keep", "x");
+    t.write("x/other", "x");
+    let root = t.root().display().to_string();
+    let (st, _, err) = t.run(&["mv", &format!("{root}/t/g"), &format!("{root}/x/h")]);
+    assert_eq!(st, 0, "{err}");
+    let (st, _, err) = t.run(&["rm", "-rf", &format!("{root}/x")]);
+    assert_eq!(st, 1, "{err}");
+    assert!(err.ends_with(&format!("{reason}\n")), "{err}");
+    assert!(t.exists("x/h/keep"), "the moved grant root is gone");
+    // B: the working directory moved, then removed by its new name.
+    t.write("w/keep", "x");
+    let (st, _, err) = t.run(&["mv", &format!("{root}/w"), &format!("{root}/moved")]);
+    assert_eq!(st, 0, "{err}");
+    let (st, _, err) = t.run(&["rm", "-rf", &format!("{root}/moved")]);
+    assert_eq!(st, 1, "{err}");
+    assert_eq!(err, format!("kapsel: {root}/moved: {reason}\n"));
+    assert!(
+        t.exists("moved/keep"),
+        "the moved working directory is gone"
+    );
+    // Controls: an ordinary directory, moved, is removed.
+    t.write("c/f", "x");
+    assert_eq!(
+        t.run(&["mv", &format!("{root}/c"), &format!("{root}/d")]).0,
+        0
+    );
+    assert_eq!(t.run(&["rm", "-rf", &format!("{root}/d")]).0, 0);
+    assert!(!t.exists("d"));
+}
+
+/// Third review of PR #174: a long option that takes no value refuses one
+/// as a usage error (status 2), so `--recursive=1` is never `-r`. Planted:
+/// it ran a recursive removal before. Control: `--recursive` alone.
+#[test]
+fn a_value_on_a_long_flag_that_takes_none_is_a_usage_error() {
+    let mut t = T::new();
+    t.write("d/x", "x");
+    let (st, _, err) = t.run(&["rm", "--recursive=1", "d"]);
+    assert_eq!(st, 2, "{err}");
+    assert!(
+        err.contains("option '--recursive' doesn't allow an argument"),
+        "{err}"
+    );
+    assert!(t.exists("d/x"));
+    let (st, _, err) = t.run(&["grep", "--recursive=", "x", "d"]);
+    assert_eq!(st, 2, "{err}");
+    let (st, _, err) = t.run(&["ls", "--all=yes"]);
+    assert_eq!(st, 2, "{err}");
+    // Controls.
+    assert_eq!(t.run(&["grep", "--recursive", "x", "d"]).0, 0);
+    assert_eq!(t.run(&["rm", "--recursive", "d"]).0, 0);
+    assert!(!t.exists("d"));
+}
+
 #[test]
 fn cp_cases() {
     let mut t = T::new();

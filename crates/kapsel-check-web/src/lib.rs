@@ -24,6 +24,10 @@ use serde_json::{Value, json};
 /// Schema id of [`check`]'s result.
 pub const SCHEMA: &str = "kapsel.check-web.v1";
 
+/// The command that panics in a component built with feature `test-trap`.
+/// In any other build it is checked like every other command.
+pub const TRAP_COMMAND: &str = "kapsel-check-web-test-trap";
+
 /// The source name in diagnostics, as `kapsel check -c COMMAND` names it.
 pub const SOURCE_NAME: &str = "-c";
 
@@ -167,6 +171,13 @@ mod component {
 
     impl Guest for CheckWeb {
         fn check(command: String, grants: Option<String>) -> String {
+            // Test builds only (feature `test-trap`, never in the release
+            // bundle): a planted panic, so the smoke test can show what a
+            // trap leaves behind (docs/check-web.md, "After a trap").
+            #[cfg(feature = "test-trap")]
+            if command == super::TRAP_COMMAND {
+                panic!("planted trap (feature test-trap)");
+            }
             super::check(&command, grants.as_deref())
         }
     }

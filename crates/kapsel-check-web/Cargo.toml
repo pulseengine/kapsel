@@ -25,3 +25,9 @@ serde_json.workspace = true
 # The version Cargo.lock already carries (through wasip2); `macros` for
 # generate!, `realloc` for the canonical ABI's cabi_realloc export.
 wit-bindgen = { version = "=0.57.1", default-features = false, features = ["macros", "realloc"] }
+
+[features]
+# Test builds only: TRAP_COMMAND panics inside the component, for the smoke
+# test's trap case (scripts/check-web-smoke.mjs, CHECK_WEB_TRAP=1). The
+# release bundle is built without it.
+test-trap = []

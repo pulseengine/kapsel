@@ -3,7 +3,7 @@
 # (REQ-KS-067, kapsel#185, docs/check-web.md):
 #   scripts/build-check-web.sh [OUT_DIR]        (default: target/check-web)
 #
-# Needs cargo with the wasm32-wasip2 target, node and npx (the versions are
+# Needs cargo with the wasm32-wasip2 target, node and npm (the versions are
 # those of the caller; CI pins Node.js through setup-node). Writes
 #   OUT_DIR/kapsel-check-web/      the bundle's files, as the tarball holds them
 #   OUT_DIR/kapsel-check-web.tar.gz
@@ -17,22 +17,26 @@
 #   kapsel-check.d.ts, interfaces/   jco's types
 #   index.d.ts                 the API with the kapsel.check-web.v1 result type
 #   preview2-shim/             the WASI imports, from the browser build of
-#                              @bytecodealliance/preview2-shim (pinned below)
+#                              @bytecodealliance/preview2-shim (pinned by
+#                              scripts/check-web/package-lock.json)
 #   VERSION                    the kapsel version
 # Nothing is loaded from elsewhere: kapsel-check.js imports ./preview2-shim/
-# by relative path.
+# by relative path, and scripts/check-web/check-imports.mjs holds every module
+# load to an allowlist.
 set -euo pipefail
 
+# jco and preview2-shim come from scripts/check-web/package-lock.json, which
+# pins the whole npm tree (versions and sha512 integrity). `npm ci
+# --ignore-scripts` installs exactly that tree and runs no package's install
+# script; jco transpile needs none.
 JCO_VERSION=1.42.0
 SHIM_VERSION=0.31.1
-# sha256 of the npm tarball bytecodealliance-preview2-shim-0.31.1.tgz (the
-# registry's sha512 integrity is uDVB/IhExDW70Tqu...Vx9uvA==).
-SHIM_SHA256=e6b1ad5c8bfc306b2792911ab5f67a0439e456b76cf00080e463f770c5d47870
 # The shim modules the component's imports reach (wasi:cli, clocks, io,
 # random) and the modules they import.
 SHIM_FILES="cli.js clocks.js io.js random.js common.js environment.js config.js"
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+tools="$root/scripts/check-web"
 out=${1:-$root/target/check-web}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
@@ -41,43 +45,60 @@ tarball="$out/kapsel-check-web.tar.gz"
 target_dir=${CARGO_TARGET_DIR:-$root/target}
 
 if [ "${CHECK_WEB_SKIP_CARGO:-}" != 1 ]; then
-  (cd "$root" && cargo build --locked --release --target wasm32-wasip2 -p kapsel-check-web)
+  # CHECK_WEB_FEATURES is for test builds only (test-trap); the release
+  # workflow never sets it.
+  (cd "$root" && cargo build --locked --release --target wasm32-wasip2 -p kapsel-check-web \
+    ${CHECK_WEB_FEATURES:+--features "$CHECK_WEB_FEATURES"})
 fi
 wasm="$target_dir/wasm32-wasip2/release/kapsel_check_web.wasm"
 [ -f "$wasm" ] || { echo "build-check-web: $wasm is missing" >&2; exit 1; }
+
+(cd "$tools" && npm ci --ignore-scripts --no-audit --no-fund --silent)
+jco="$tools/node_modules/.bin/jco"
+shim="$tools/node_modules/@bytecodealliance/preview2-shim"
+[ "$("$jco" --version)" = "$JCO_VERSION" ] || { echo "build-check-web: jco is not $JCO_VERSION" >&2; exit 1; }
+[ "$(node -p "require('$shim/package.json').version")" = "$SHIM_VERSION" ] \
+  || { echo "build-check-web: preview2-shim is not $SHIM_VERSION" >&2; exit 1; }
 
 rm -rf "$stage" "$tarball"
 mkdir -p "$stage"
 cp "$wasm" "$stage/kapsel-check.wasm"
 
-# jco runs in an empty work directory, so no package.json or node_modules of
-# the checkout is consulted.
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-(cd "$work" && npx --yes "@bytecodealliance/jco@$JCO_VERSION" transpile "$stage/kapsel-check.wasm" \
+(cd "$work" && "$jco" transpile "$stage/kapsel-check.wasm" \
   --name kapsel-check -q -o "$stage" \
   --map 'wasi:cli/*=./preview2-shim/cli.js#*' \
   --map 'wasi:clocks/*=./preview2-shim/clocks.js#*' \
   --map 'wasi:io/*=./preview2-shim/io.js#*' \
   --map 'wasi:random/*=./preview2-shim/random.js#*')
 
-# Any import outside ./preview2-shim/ would be a load from elsewhere.
-if grep -E '^import ' "$stage/kapsel-check.js" | grep -v 'from "\./preview2-shim/'; then
-  echo "build-check-web: kapsel-check.js imports something outside ./preview2-shim/" >&2
+mkdir -p "$stage/preview2-shim"
+for f in $SHIM_FILES; do
+  cp "$shim/dist/browser/$f" "$stage/preview2-shim/$f"
+done
+cp "$shim/LICENSE" "$stage/preview2-shim/LICENSE"
+echo "@bytecodealliance/preview2-shim $SHIM_VERSION (dist/browser), pinned by scripts/check-web/package-lock.json" \
+  > "$stage/preview2-shim/SOURCE"
+
+# Every module load (static, export-from, dynamic) must be on the allowlist
+# of check-imports.mjs, so the bundle loads nothing from elsewhere and a new
+# WASI import (which jco would map to an unmapped shim module) fails here.
+node "$tools/check-imports.mjs" "$stage"
+# Planted case: the same bundle with jco's dynamic import rewritten to
+# another target must fail the check, or the check is not working.
+cp -R "$stage" "$work/planted"
+sed 's#import("node:fs/promises")#import("https://example.invalid/fs.js")#' \
+  "$stage/kapsel-check.js" > "$work/planted/kapsel-check.js"
+if cmp -s "$stage/kapsel-check.js" "$work/planted/kapsel-check.js"; then
+  echo "build-check-web: planted case: jco's dynamic import was not found to rewrite" >&2
   exit 1
 fi
-
-(cd "$work" && npm pack --silent "@bytecodealliance/preview2-shim@$SHIM_VERSION" >/dev/null)
-shim_tgz="$work/bytecodealliance-preview2-shim-$SHIM_VERSION.tgz"
-echo "$SHIM_SHA256  $shim_tgz" | shasum -a 256 -c - >/dev/null
-mkdir -p "$work/shim" "$stage/preview2-shim"
-tar xzf "$shim_tgz" -C "$work/shim"
-for f in $SHIM_FILES; do
-  cp "$work/shim/package/dist/browser/$f" "$stage/preview2-shim/$f"
-done
-cp "$work/shim/package/LICENSE" "$stage/preview2-shim/LICENSE"
-echo "@bytecodealliance/preview2-shim $SHIM_VERSION (dist/browser), npm tarball sha256 $SHIM_SHA256" \
-  > "$stage/preview2-shim/SOURCE"
+if node "$tools/check-imports.mjs" "$work/planted" 2>/dev/null; then
+  echo "build-check-web: planted case: a rewritten dynamic import passed the import check" >&2
+  exit 1
+fi
+echo "check-imports: planted rewritten dynamic import fails, as it must"
 
 version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$root/Cargo.toml")
 [ -n "$version" ] || { echo "build-check-web: no workspace version" >&2; exit 1; }
@@ -89,7 +110,10 @@ cat > "$stage/index.d.ts" <<'EOF'
 //   import { check } from "./kapsel-check.js";
 //   const r: CheckWebResult = JSON.parse(check("cat x || true"));
 //
-// check() runs nothing and touches no file.
+// check() runs nothing and touches no file. It is synchronous and has no time
+// limit: call it in a Web Worker. After a trap (a thrown RuntimeError) the
+// instance cannot be used again: start a new worker. Serve .wasm as
+// application/wasm.
 
 /** One finding, in span order. `line` and `col` are 1-based (col in characters). */
 export interface CheckWebFinding {

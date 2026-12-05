@@ -570,7 +570,7 @@ artifacts:
     fields:
       priority: should
       category: functional
-      verification-criteria: "Fails if the bundle's plan for a committed check input differs from `kapsel check --json -c` at the same commit, a refused, parse-error, profile or invalid-profile case gives another outcome, rule or position than the native function, a profile kapsel refuses is accepted or reported with other text, the component imports wasi:filesystem or the JS imports anything outside ./preview2-shim/, the tarball exceeds 5 MB compressed, or the release uploads it without a signature that verifies against release.yml at a v* tag."
+      verification-criteria: "Fails if the bundle's plan for a committed check input differs from `kapsel check --json -c` at the same commit, a refused, parse-error, profile or invalid-profile case gives another outcome, rule or position than the native function, a profile kapsel refuses is accepted or reported with other text, the component imports wasi:filesystem, the bundle loads a module (static, export-from or dynamic import) outside its allowlist, the npm tools are installed other than from the committed lockfile with install scripts off, the tarball exceeds 5 MB compressed, or the release uploads it without a signature that verifies against release.yml at a v* tag."
       upstream-ref: "kapsel#185"
     links:
       - type: derives-from

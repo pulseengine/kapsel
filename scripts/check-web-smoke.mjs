@@ -149,11 +149,35 @@ if (process.env.KAPSEL_BIN) {
   };
 }
 
+// After a trap (docs/check-web.md). Runs last: a trap leaves the instance
+// unusable. A release bundle has no planted trap, so TRAP_COMMAND is checked
+// like any command (control). A bundle built with CHECK_WEB_FEATURES=test-trap
+// and run with CHECK_WEB_TRAP=1 traps on it (planted): the call throws, every
+// later call on that instance throws "cannot enter component instance", and
+// a fresh instance (the module imported again, as a new Web Worker would)
+// works.
+const TRAP_COMMAND = "kapsel-check-web-test-trap";
+if (process.env.CHECK_WEB_TRAP === "1") {
+  cases["after a trap the instance is unusable and a fresh one works"] = async () => {
+    assert.throws(() => check(TRAP_COMMAND), /unreachable/);
+    assert.throws(() => check("echo hi"), /cannot enter component instance/);
+    const url = pathToFileURL(join(dir, "kapsel-check.js")).href + "?fresh";
+    const fresh = await import(url);
+    assert.equal(JSON.parse(fresh.check("echo hi")).outcome, "plan");
+  };
+} else {
+  cases["the trap command does not trap in this build"] = () => {
+    const r = run(TRAP_COMMAND);
+    assert.ok(["plan", "refused"].includes(r.outcome), r.outcome);
+    assert.equal(run("echo hi").outcome, "plan");
+  };
+}
+
 const version = readFileSync(join(dir, "VERSION"), "utf8").trim();
 let failed = 0;
 for (const [name, fn] of Object.entries(cases)) {
   try {
-    fn();
+    await fn();
     console.log(`ok   ${name}`);
   } catch (e) {
     failed += 1;

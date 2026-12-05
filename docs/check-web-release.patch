@@ -1,0 +1,118 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 4d214b9..1a09ecd 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -156,6 +156,21 @@ jobs:
+         wasmtime run --allow-precompiled --dir "$T::/w" "$RUNNER_TEMP/linux-x64.cwasm" /w/c.json
+         test "$(cat "$T/ws/a.txt")" = hello
+ 
++    - name: Setup Node.js (jco, for kapsel-check-web)
++      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
++      with:
++        node-version: 26.13.1
++
++    - name: Browser check bundle builds and agrees with kapsel check --json
++      # REQ-KS-067 (docs/check-web.md): the bundle as packed into
++      # kapsel-check-web.tar.gz, run under node, on the smoke cases and on
++      # every committed check input against the native kapsel built above.
++      run: |
++        scripts/build-check-web.sh "$RUNNER_TEMP/check-web"
++        mkdir -p "$RUNNER_TEMP/check-web-extracted"
++        tar xzf "$RUNNER_TEMP/check-web/kapsel-check-web.tar.gz" -C "$RUNNER_TEMP/check-web-extracted"
++        KAPSEL_BIN="$PWD/target/debug/kapsel" node scripts/check-web-smoke.mjs "$RUNNER_TEMP/check-web-extracted"
++
+   # Code quality checks
+   quality-gate:
+     name: Quality & Security Gate
+@@ -181,7 +196,7 @@ jobs:
+       run: cargo clippy --locked --workspace --all-targets -- -D warnings
+ 
+     - name: Clippy (component, wasm32-wasip2)
+-      run: cargo clippy --locked -p kapsel-fileops -p kapsel-config --target wasm32-wasip2 --release -- -D warnings
++      run: cargo clippy --locked -p kapsel-fileops -p kapsel-config -p kapsel-check-web --target wasm32-wasip2 --release -- -D warnings
+ 
+     - name: Every crate takes the workspace license
+       run: |
+diff --git a/.github/workflows/release.yml b/.github/workflows/release.yml
+index 6ad035f..ae21f44 100644
+--- a/.github/workflows/release.yml
++++ b/.github/workflows/release.yml
+@@ -80,6 +80,26 @@ jobs:
+         wasmtime run --dir ".::/w/kapsel" ./kapsel-scan.wasm --root /w/kapsel --rule fork-guard
+         ls -lh ./kapsel-scan.wasm
+ 
++    - name: Setup Node.js (jco, for kapsel-check-web)
++      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
++      with:
++        node-version: 26.13.1
++
++    - name: Build kapsel-check-web.tar.gz (blocks the release)
++      # REQ-KS-067, kapsel#185: the browser bundle of the check stage
++      # (docs/check-web.md). The bundle as packed must pass the smoke test and
++      # give the native kapsel's `check --json` plan on every committed check
++      # input before it is signed or uploaded.
++      run: |
++        SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) scripts/build-check-web.sh "$RUNNER_TEMP/check-web"
++        cp "$RUNNER_TEMP/check-web/kapsel-check-web.tar.gz" ./kapsel-check-web.tar.gz
++        mkdir -p "$RUNNER_TEMP/check-web-extracted"
++        tar xzf kapsel-check-web.tar.gz -C "$RUNNER_TEMP/check-web-extracted"
++        cargo build --locked -p kapsel-cli --release
++        KAPSEL_BIN="$PWD/target/release/kapsel" node scripts/check-web-smoke.mjs "$RUNNER_TEMP/check-web-extracted"
++        sha256sum kapsel-check-web.tar.gz > kapsel-check-web.tar.gz.sha256
++        cat kapsel-check-web.tar.gz.sha256
++
+     - name: Build AOT-Embedded WASM Component
+       run: |
+         # wasmtime compile (opt-level=2, no debug info) for linux-x64,
+@@ -222,6 +242,12 @@ jobs:
+           --bundle kapsel-compile-proofs.tar.gz.sigstore.json \
+           kapsel-compile-proofs.tar.gz
+ 
++    - name: Sign kapsel-check-web bundle with Cosign
++      run: |
++        cosign sign-blob --yes \
++          --bundle kapsel-check-web.tar.gz.sigstore.json \
++          kapsel-check-web.tar.gz
++
+     - name: Generate SLSA Provenance
+       run: |
+         # Create provenance attestation
+@@ -295,13 +321,27 @@ jobs:
+           --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+           kapsel-compile-proofs.tar.gz
+ 
++    - name: Verify kapsel-check-web bundle signature and checksum
++      run: |
++        # Fails the release unless the bundle verifies exactly as
++        # pulseengine.eu verifies it before mirroring (docs/check-web.md,
++        # kapsel#185): the identity is anchored to a v* tag of this workflow,
++        # so a workflow_dispatch run from a branch ref fails here.
++        IDENTITY="^https://github\\.com/${GITHUB_REPOSITORY}/\\.github/workflows/release\\.yml@refs/tags/v"
++        cosign verify-blob \
++          --bundle kapsel-check-web.tar.gz.sigstore.json \
++          --certificate-identity-regexp="${IDENTITY}" \
++          --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
++          kapsel-check-web.tar.gz
++        sha256sum -c kapsel-check-web.tar.gz.sha256
++
+     - name: Sign SHA256SUMS.txt and attest kapsel-scan.wasm
+       # One checksums file for every release asset, signed keyless, plus a
+       # SLSA provenance attestation for the scanner component; both are
+       # verified against this workflow's identity before anything is uploaded.
+       run: |
+         sha256sum file_ops_component.wasm file_ops_component_aot.wasm \
+-          kapsel-compile-proofs.tar.gz kapsel-scan.wasm > SHA256SUMS.txt
++          kapsel-compile-proofs.tar.gz kapsel-scan.wasm kapsel-check-web.tar.gz > SHA256SUMS.txt
+         cat SHA256SUMS.txt
+         cosign sign-blob --yes --bundle SHA256SUMS.txt.sigstore.json SHA256SUMS.txt
+         cosign attest-blob --yes \
+@@ -335,6 +375,9 @@ jobs:
+           kapsel-compile-proofs.tar.gz.sigstore.json
+           kapsel-scan.wasm
+           kapsel-scan.wasm.intoto.sigstore.json
++          kapsel-check-web.tar.gz
++          kapsel-check-web.tar.gz.sha256
++          kapsel-check-web.tar.gz.sigstore.json
+           SHA256SUMS.txt
+           SHA256SUMS.txt.sigstore.json
+         tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}

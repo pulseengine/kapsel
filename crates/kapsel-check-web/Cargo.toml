@@ -1,0 +1,27 @@
+[package]
+name = "kapsel-check-web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "kapsel's check stage as a wasm32-wasip2 component for the browser playground (REQ-KS-067)"
+
+[lib]
+# cdylib: the component built for wasm32-wasip2 (scripts/build-check-web.sh).
+# rlib: the same `check` function, called natively by the tests here and by
+# kapsel-cli's equivalence test.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+kapsel-syntax.workspace = true
+kapsel-check.workspace = true
+kapsel-plan.workspace = true
+kapsel-analysis.workspace = true
+kapsel-diag = { path = "../kapsel-diag" }
+serde_json.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# The version Cargo.lock already carries (through wasip2); `macros` for
+# generate!, `realloc` for the canonical ABI's cabi_realloc export.
+wit-bindgen = { version = "=0.57.1", default-features = false, features = ["macros", "realloc"] }

@@ -156,10 +156,17 @@ CHECK_WEB_TRAP=1 node scripts/check-web-smoke.mjs target/check-web-trap/kapsel-c
 ```
 
 - **Requirements:** the `wasm32-wasip2` target, plus Node.js with npm.
-- **Pinned tools:** jco 1.42.0 and preview2-shim 0.31.1 come from
-  `scripts/check-web/package-lock.json`, which pins the whole npm tree (versions and sha512
-  integrity). The build installs that tree with `npm ci --ignore-scripts`. No package in the
-  tree declares an install script, and `jco transpile` works without one.
+- **Pinned tools:** `@bytecodealliance/jco-transpile` 0.24.0 and preview2-shim 0.31.1 come
+  from `scripts/check-web/package-lock.json`, which pins the whole npm tree (versions and
+  sha512 integrity). jco-transpile is the library behind `jco transpile`, the version jco
+  1.42.0 uses. `scripts/check-web/transpile.mjs` calls it with the options the CLI sets, and
+  its output is byte-identical to `jco transpile` (all 19 files compared). The jco CLI is not
+  installed, because its tree (componentize-js, rolldown, weval with a vulnerable `tar`) is
+  not needed. The lockfile has 33 packages, most of them platform bindings.
+- **Install:** the build installs that tree with `npm ci --ignore-scripts`. No package in the
+  tree declares an install script.
+- **Scan:** `trivy fs --severity HIGH,CRITICAL scripts/check-web` (trivy 0.70.0) finds
+  nothing.
 - **Import check:** `scripts/check-web/check-imports.mjs` holds every module load in the
   bundle to an allowlist: static `import ... from`, `import "x"`, `export ... from` and
   dynamic `import(...)`.
@@ -220,7 +227,7 @@ Measured for 0.3.1 (the numbers each build prints):
 |---|---|---|
 | `kapsel-check.wasm` | 2,058,282 | 592,818 |
 | `kapsel-check.core.wasm` | 2,049,724 | 590,293 |
-| `kapsel-check-web.tar.gz` | 1,236,414 | (is gzip) |
+| `kapsel-check-web.tar.gz` | 1,236,407 | (is gzip) |
 
 The tarball size moves by a few bytes between macOS builds (bsdtar keeps file mtimes; GNU tar
 in CI writes them as SOURCE_DATE_EPOCH). REQ-KS-028 caps stage 1 at 5 MB compressed.

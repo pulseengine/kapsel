@@ -25,11 +25,13 @@
 # load to an allowlist.
 set -euo pipefail
 
-# jco and preview2-shim come from scripts/check-web/package-lock.json, which
+# jco-transpile (the library behind `jco transpile`, the version jco 1.42.0
+# uses) and preview2-shim come from scripts/check-web/package-lock.json, which
 # pins the whole npm tree (versions and sha512 integrity). `npm ci
 # --ignore-scripts` installs exactly that tree and runs no package's install
-# script; jco transpile needs none.
-JCO_VERSION=1.42.0
+# script; none declares one. The jco CLI is not installed: its tree
+# (componentize-js, rolldown, weval and its tar) is not needed to transpile.
+JCO_TRANSPILE_VERSION=0.24.0
 SHIM_VERSION=0.31.1
 # The shim modules the component's imports reach (wasi:cli, clocks, io,
 # random) and the modules they import.
@@ -54,9 +56,9 @@ wasm="$target_dir/wasm32-wasip2/release/kapsel_check_web.wasm"
 [ -f "$wasm" ] || { echo "build-check-web: $wasm is missing" >&2; exit 1; }
 
 (cd "$tools" && npm ci --ignore-scripts --no-audit --no-fund --silent)
-jco="$tools/node_modules/.bin/jco"
 shim="$tools/node_modules/@bytecodealliance/preview2-shim"
-[ "$("$jco" --version)" = "$JCO_VERSION" ] || { echo "build-check-web: jco is not $JCO_VERSION" >&2; exit 1; }
+[ "$(node -p "require('$tools/node_modules/@bytecodealliance/jco-transpile/package.json').version")" = "$JCO_TRANSPILE_VERSION" ] \
+  || { echo "build-check-web: jco-transpile is not $JCO_TRANSPILE_VERSION" >&2; exit 1; }
 [ "$(node -p "require('$shim/package.json').version")" = "$SHIM_VERSION" ] \
   || { echo "build-check-web: preview2-shim is not $SHIM_VERSION" >&2; exit 1; }
 
@@ -66,12 +68,7 @@ cp "$wasm" "$stage/kapsel-check.wasm"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-(cd "$work" && "$jco" transpile "$stage/kapsel-check.wasm" \
-  --name kapsel-check -q -o "$stage" \
-  --map 'wasi:cli/*=./preview2-shim/cli.js#*' \
-  --map 'wasi:clocks/*=./preview2-shim/clocks.js#*' \
-  --map 'wasi:io/*=./preview2-shim/io.js#*' \
-  --map 'wasi:random/*=./preview2-shim/random.js#*')
+(cd "$work" && node "$tools/transpile.mjs" "$stage/kapsel-check.wasm" "$stage" >/dev/null)
 
 mkdir -p "$stage/preview2-shim"
 for f in $SHIM_FILES; do
@@ -167,7 +164,7 @@ fi
 
 size() { wc -c < "$1" | tr -d ' '; }
 gz() { gzip -9 -n -c "$1" | wc -c | tr -d ' '; }
-echo "kapsel-check-web $version (jco $JCO_VERSION, preview2-shim $SHIM_VERSION)"
+echo "kapsel-check-web $version (jco-transpile $JCO_TRANSPILE_VERSION, preview2-shim $SHIM_VERSION)"
 printf '%-34s %10s %10s\n' file raw gzip
 for f in "$stage/kapsel-check.wasm" "$stage"/*.core*.wasm; do
   printf '%-34s %10s %10s\n' "$(basename "$f")" "$(size "$f")" "$(gz "$f")"

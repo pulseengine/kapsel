@@ -1,3 +1,4 @@
+// rivet: verifies VER-KS-037
 //! REQ-KS-029: KS-R001 decided by ordeal over the status model.
 //!
 //! - every refusal carries a checkable certificate: ordeal's trusted checker

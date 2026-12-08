@@ -1,3 +1,4 @@
+// rivet: verifies VER-KS-036
 //! REQ-KS-023 / DD-KS-007: under zwinger the grants come from
 //! ZWINGER_GRANTS only, and a plan kapsel cannot read exits 78 before
 //! anything runs. Without ZWINGER_PROFILE and ZWINGER_GRANTS, v0.3's

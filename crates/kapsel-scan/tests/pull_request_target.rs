@@ -1,3 +1,4 @@
+// rivet: verifies VER-KS-035
 //! Rule `pull-request-target` (REQ-KS-066, kapsel#159) over the fixtures in
 //! testdata/kapsel/scan/pull-request-target. The passing reference is a
 //! verbatim copy of pulseengine/synth's dependabot-auto-merge.yml (see

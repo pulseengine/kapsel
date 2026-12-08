@@ -1,3 +1,4 @@
+// rivet: verifies VER-KS-037
 //! REQ-KS-029's differential test: every entry of KS-R001's status model
 //! (`kapsel_check::model::MODEL`) against the host. Each entry's probes run
 //! through the binary in environments that make built-ins succeed, fail,

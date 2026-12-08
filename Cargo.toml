@@ -20,7 +20,7 @@ kapsel-analysis = { path = "crates/kapsel-analysis" }
 salsa = "0.28.5"
 annotate-snippets = "0.12.17"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 sha2 = "0.10"
 
 # ordeal re-checks the kapsel-compile proof certificates in `cargo test` and solves

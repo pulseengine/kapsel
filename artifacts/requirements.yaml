@@ -394,7 +394,7 @@ artifacts:
   - id: REQ-KS-023
     type: requirement
     title: "The host takes its grants from ZWINGER_GRANTS and fails closed"
-    status: implemented
+    status: verified
     release: v0.4.0
     description: >
       The native host binary embeds the runtime and reads ZWINGER_GRANTS (schema
@@ -499,7 +499,7 @@ artifacts:
   - id: REQ-KS-029
     type: requirement
     title: "ordeal decides whether a right-hand side of || can ever fail, over a per-built-in status model"
-    status: implemented
+    status: verified
     release: v0.4.0
     description: >
       Three independent reviews of v0.3.0 each found new `||` right-hand sides that always exit 0
@@ -523,7 +523,7 @@ artifacts:
   - id: REQ-KS-066
     type: requirement
     title: "The workflow scanner fails a pull_request_target workflow unless it is allowed and guarded"
-    status: implemented
+    status: verified
     release: v0.4.0
     description: >
       Requested by smithy (kapsel#159), which pins the release that has the rule and runs it. A

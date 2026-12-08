@@ -1,3 +1,4 @@
+// rivet: verifies VER-KS-038
 //! ordeal proofs for kapsel-compile (v0.3.0, owner decision 2026-11-28).
 //!
 //! Two families of QF_BV obligations, each committed under `proofs/` as its

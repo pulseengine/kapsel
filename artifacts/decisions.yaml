@@ -149,7 +149,7 @@ artifacts:
   - id: DD-KS-007
     type: design-decision
     title: "Grants arrive as ZWINGER_GRANTS JSON with identity preopens"
-    status: approved
+    status: implemented
     release: v0.4.0
     description: "How kapsel learns what it may touch."
     fields:

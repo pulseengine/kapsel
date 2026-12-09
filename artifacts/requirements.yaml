@@ -547,6 +547,35 @@ artifacts:
       - type: derives-from
         target: REQ-KS-015
 
+  - id: REQ-KS-067
+    type: requirement
+    title: "Each release carries a signed browser bundle of the check stage (playground stage 1)"
+    status: implemented
+    release: v0.5.0
+    description: >
+      Stage 1 of the browser playground (REQ-KS-028), decided by the owner on 2026-12-05 as the
+      playground's first version (kapsel#185): kapsel-check-web.tar.gz holds kapsel-check.wasm, a
+      wasm32-wasip2 component of world check-web (wit/kapsel-check-web.wit), its jco-transpiled
+      ES module kapsel-check.js with the core wasm, the browser build of the WASI shim it imports
+      (by relative path, nothing from elsewhere), index.d.ts and VERSION. check(command, grants?)
+      returns JSON kapsel.check-web.v1: outcome plan, refused or error; plan, the object
+      `kapsel check --json -c COMMAND` prints; the grants (a zwinger.grants.v1 profile read by
+      kapsel's own parser, or the current directory); the findings with rule, severity, message,
+      line, column and help; and the rendered diagnostics without colour. A profile kapsel
+      refuses under zwinger is outcome error with kapsel's grants message. The call runs nothing
+      and touches no file: no filesystem import. Each release attaches the tarball with its
+      .sha256 and a keyless cosign bundle signed by release.yml at a v* tag; pulseengine.eu
+      verifies both before mirroring it under /kapsel/playground/ (docs/check-web.md). At most
+      5 MB compressed, as REQ-KS-028 sets for stage 1.
+    fields:
+      priority: should
+      category: functional
+      verification-criteria: "Fails if the bundle's plan for a committed check input differs from `kapsel check --json -c` at the same commit, a refused, parse-error, profile or invalid-profile case gives another outcome, rule or position than the native function, a profile kapsel refuses is accepted or reported with other text, the component imports wasi:filesystem, the bundle loads a module (static, export-from or dynamic import) outside its allowlist, the npm tools are installed other than from the committed lockfile with install scripts off, the tarball exceeds 5 MB compressed, or the release uploads it without a signature that verifies against release.yml at a v* tag."
+      upstream-ref: "kapsel#185"
+    links:
+      - type: derives-from
+        target: REQ-KS-028
+
   # --- v0.5.0: native tools ---
 
   - id: REQ-KS-030

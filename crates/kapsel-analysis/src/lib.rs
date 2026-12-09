@@ -37,11 +37,52 @@ pub const RULES: &[&str] = &[
 ];
 
 use kapsel_ast::Script;
-use kapsel_plan::Finding;
+use kapsel_plan::{CheckOutcome, Finding, PLAN_SCHEMA, Refusal, Severity};
 
 /// Shapes `script` and runs KS-S002..S005 over it.
 pub fn analyze_script(source: &str, script: &Script) -> Vec<Finding> {
     analyze_shapes(source, &shapes(source, script))
+}
+
+/// Adds `extra` findings (this crate's KS-S findings for the same text) to a
+/// check outcome: the full check is the check stage merged with them. A
+/// refuse-level finding (KS-S005) turns a plan into a refusal; warn-level
+/// ones join the plan's warnings. `kapsel_db::check` and the browser check
+/// bundle both end with this call.
+pub fn merge(outcome: CheckOutcome, extra: &[Finding]) -> CheckOutcome {
+    if extra.is_empty() {
+        return outcome;
+    }
+    match outcome {
+        CheckOutcome::Refused(mut r) => {
+            r.findings.extend(extra.iter().cloned());
+            CheckOutcome::Refused(r)
+        }
+        CheckOutcome::Plan(mut plan) => {
+            if extra.iter().any(|f| f.severity == Severity::Refuse) {
+                let mut findings: Vec<Finding> = extra
+                    .iter()
+                    .filter(|f| f.severity == Severity::Refuse)
+                    .cloned()
+                    .collect();
+                findings.extend(plan.warnings);
+                findings.extend(
+                    extra
+                        .iter()
+                        .filter(|f| f.severity != Severity::Refuse)
+                        .cloned(),
+                );
+                CheckOutcome::Refused(Refusal {
+                    schema: PLAN_SCHEMA.into(),
+                    source_sha256: plan.source_sha256,
+                    findings,
+                })
+            } else {
+                plan.warnings.extend(extra.iter().cloned());
+                CheckOutcome::Plan(plan)
+            }
+        }
+    }
 }
 
 #[cfg(test)]

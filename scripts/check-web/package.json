@@ -1,0 +1,10 @@
+{
+  "name": "kapsel-check-web-build",
+  "private": true,
+  "description": "Build tools for kapsel-check-web.tar.gz (scripts/build-check-web.sh). Installed with npm ci --ignore-scripts; package-lock.json pins the whole tree.",
+  "license": "Apache-2.0",
+  "dependencies": {
+    "@bytecodealliance/jco-transpile": "0.24.0",
+    "@bytecodealliance/preview2-shim": "0.31.1"
+  }
+}

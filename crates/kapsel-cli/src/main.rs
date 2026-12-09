@@ -182,28 +182,11 @@ fn render_opts() -> Options {
     }
 }
 
-/// The findings an outcome carries: a refusal's findings or a plan's warnings.
-fn outcome_findings(outcome: &CheckOutcome) -> &[Finding] {
-    match outcome {
-        CheckOutcome::Refused(r) => &r.findings,
-        CheckOutcome::Plan(p) => &p.warnings,
-    }
-}
-
 /// `check --json`: the CheckOutcome object exactly as before (plan schema
 /// unchanged), plus one extra top-level `diagnostics` field holding the
-/// kapsel-diag JSON (`kapsel.diag.v0`).
+/// kapsel-diag JSON (`kapsel.diag.v0`); see [`kapsel_diag::check_json`].
 fn outcome_json(src: Source<'_>, outcome: &CheckOutcome) -> Result<String, String> {
-    let mut v = serde_json::to_value(outcome).map_err(|e| e.to_string())?;
-    let diag: serde_json::Value =
-        serde_json::from_str(&kapsel_diag::render_json(src, outcome_findings(outcome)))
-            .map_err(|e| e.to_string())?;
-    match v.as_object_mut() {
-        Some(o) => {
-            o.insert("diagnostics".into(), diag);
-        }
-        None => return Err("outcome is not a JSON object".into()),
-    }
+    let v = kapsel_diag::check_json(src, outcome)?;
     serde_json::to_string_pretty(&v).map_err(|e| e.to_string())
 }
 

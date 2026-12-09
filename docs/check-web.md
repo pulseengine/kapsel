@@ -136,8 +136,7 @@ tar xzf kapsel-check-web.tar.gz -C site/kapsel/playground
 ```
 
 Both commands must exit 0 before the tarball is served. The release steps in
-[check-web-release.patch](check-web-release.patch) (to be applied to `release.yml` by the
-owner) build the bundle only on a `v*` tag ref. They build it in a job without a signing
+`.github/workflows/release.yml` build the bundle only on a `v*` tag ref. They build it in a job without a signing
 token, and the signing job runs the same `cosign verify-blob` with the same identity before
 anything is pushed or uploaded. A release whose bundle would not verify here is therefore not
 published.

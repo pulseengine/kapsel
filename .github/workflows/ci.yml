@@ -202,6 +202,21 @@ jobs:
         wasmtime run --allow-precompiled --dir "$T::/w" "$RUNNER_TEMP/linux-x64.cwasm" /w/c.json
         test "$(cat "$T/ws/a.txt")" = hello
 
+    - name: Setup Node.js (jco, for kapsel-check-web)
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: 26.13.1
+
+    - name: Browser check bundle builds and agrees with kapsel check --json
+      # REQ-KS-067 (docs/check-web.md): the bundle as packed into
+      # kapsel-check-web.tar.gz, run under node, on the smoke cases and on
+      # every committed check input against the native kapsel built above.
+      run: |
+        scripts/build-check-web.sh "$RUNNER_TEMP/check-web"
+        mkdir -p "$RUNNER_TEMP/check-web-extracted"
+        tar xzf "$RUNNER_TEMP/check-web/kapsel-check-web.tar.gz" -C "$RUNNER_TEMP/check-web-extracted"
+        KAPSEL_BIN="$PWD/target/debug/kapsel" node scripts/check-web-smoke.mjs "$RUNNER_TEMP/check-web-extracted"
+
   # Code quality checks
   quality-gate:
     name: Quality & Security Gate
@@ -227,7 +242,7 @@ jobs:
       run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
     - name: Clippy (component, wasm32-wasip2)
-      run: cargo clippy --locked -p kapsel-fileops -p kapsel-config --target wasm32-wasip2 --release -- -D warnings
+      run: cargo clippy --locked -p kapsel-fileops -p kapsel-config -p kapsel-check-web --target wasm32-wasip2 --release -- -D warnings
 
     - name: Every crate takes the workspace license
       run: |

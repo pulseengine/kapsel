@@ -3,9 +3,11 @@ name: CI/CD Pipeline
 # Required status checks for main: ruleset "main-required-checks" (id
 # 28146575, owner approved the list 2026-11-26), mirrored one context per line
 # in .github/required-contexts.txt. That file holds context names only, no
-# comments: sieve v0.4.4 reads every non-empty line as a context. Each required
-# job (here and in security.yml) runs on every pull request to main, with no
-# paths filter and no job-level `if:`.
+# comments: sieve v0.4.4 reads every non-empty line as a context. Main has a
+# merge queue: each required job (here and in security.yml) runs on its
+# merge_group event and on every push to main, with no paths filter. Each also
+# runs on every pull request to main, except "Component Build & Test
+# (macos-latest)", which is skipped on pull requests (see component-macos).
 #
 # v0.3.0: the JSON-config component is crates/kapsel-fileops (Rust), which
 # replaced the TinyGo component under the same asset names (REQ-KS-041).
@@ -17,6 +19,9 @@ on:
     branches: [ main, develop ]
   pull_request:
     branches: [ main, develop ]
+  # The merge queue on main runs the required checks on its merge_group
+  # event; without this trigger a queued entry waits forever.
+  merge_group:
   release:
     types: [published]
 
@@ -37,25 +42,15 @@ concurrency:
 jobs:
   # Build the JSON-config component and prove it equivalent to the released
   # TinyGo v0.2.2 artifact.
+  #
+  # Two jobs with the same steps, one per required context. They are not a
+  # matrix because a job-level `if:` cannot read matrix values, and the macOS
+  # job needs one (see component-macos).
   component:
-    # The name keeps matrix.os so the required contexts stay
-    # "Component Build & Test (ubuntu-24.04)" and "(macos-latest)".
-    name: Component Build & Test (${{ matrix.os }})
-    # Stays on hosted: macOS matrix, and the oracle is fetched with gh.
-    # The macos-latest leg runs on macos-15-intel while the hosted arm64 pool
-    # is short (owner, 2026-12-03); set runner back to macos-latest once it
-    # recovers. release.yml keeps an arm64 smoke test of the released assets.
-    runs-on: ${{ matrix.runner }}
+    name: Component Build & Test (ubuntu-24.04)
+    # Stays on hosted: the oracle is fetched with gh.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-        - os: ubuntu-24.04
-          runner: ubuntu-24.04
-        - os: macos-latest
-          runner: macos-15-intel
-
     steps:
     - name: Checkout code
       uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -88,7 +83,58 @@ jobs:
     - name: Upload component
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       with:
-        name: kapsel-fileops-${{ matrix.os }}
+        name: kapsel-fileops-ubuntu-24.04
+        path: target/wasm32-wasip2/release/kapsel-fileops.wasm
+        retention-days: 7
+        if-no-files-found: error
+
+  # The macOS leg of the component build. Hosted macOS runners queue for 1-2 h
+  # org-wide, so on pull requests this job is skipped: a skipped required job
+  # counts as passed there, and the merge queue (merge_group) and every push to
+  # main run it and gate on it (owner decisions macos-queue-only and
+  # macos-no-queue, 2026-12-09). It stays a required context.
+  component-macos:
+    name: Component Build & Test (macos-latest)
+    if: github.event_name != 'pull_request'
+    # Stays on hosted: macOS, and the oracle is fetched with gh.
+    # Runs on macos-15-intel while the hosted arm64 pool is short (owner,
+    # 2026-12-03); set it back to macos-latest once it recovers. release.yml
+    # keeps an arm64 smoke test of the released assets.
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+    - name: Setup Rust
+      uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable (2026-10-16)
+      with:
+        toolchain: 1.100.0
+        targets: wasm32-wasip2
+
+    - name: Install wasmtime
+      run: scripts/install-wasmtime.sh
+
+    - name: Build WebAssembly component
+      run: |
+        cargo build --locked -p kapsel-fileops --target wasm32-wasip2 --release
+        ls -l target/wasm32-wasip2/release/kapsel-fileops.wasm
+
+    - name: Test kapsel-config and kapsel-fileops
+      run: cargo test --locked -p kapsel-config -p kapsel-fileops --no-fail-fast
+
+    - name: Equivalence with the TinyGo v0.2.2 artifact
+      # The test downloads the v0.2.2 asset and its .sha256 with gh and
+      # refuses to run unless both match the pinned sha256.
+      env:
+        GH_TOKEN: ${{ github.token }}
+        KAPSEL_FILEOPS_ORACLE_DIR: ${{ runner.temp }}/oracle-v0.2.2
+      run: cargo test --locked -p kapsel-fileops --test equivalence -- --ignored --nocapture
+
+    - name: Upload component
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: kapsel-fileops-macos-latest
         path: target/wasm32-wasip2/release/kapsel-fileops.wasm
         retention-days: 7
         if-no-files-found: error

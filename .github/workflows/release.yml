@@ -492,7 +492,7 @@ jobs:
         echo "- [Pull OCI (Regular)](${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${TAG})" >> $GITHUB_STEP_SUMMARY
         echo "- [Pull OCI (AOT)](${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${TAG}-aot)" >> $GITHUB_STEP_SUMMARY
 
-  # PR checks run the macOS leg on macos-15-intel while the hosted arm64 pool
+  # macos.yml runs the macOS leg on macos-15-intel while the hosted arm64 pool
   # is short (owner, 2026-12-03). This job keeps one arm64 check, at release
   # time only: the published assets run on Apple silicon. It runs after the
   # upload, so a stuck arm64 queue does not hold the release back.

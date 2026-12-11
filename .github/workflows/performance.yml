@@ -35,7 +35,7 @@ jobs:
     name: Performance Benchmark (${{ matrix.os }})
     # Stays on hosted: sudo dpkg/brew + macOS matrix; smithy has none of these.
     # macos-latest runs on macos-15-intel while the hosted arm64 pool is short
-    # (owner, 2026-12-03); revert runner with ci.yml.
+    # (owner, 2026-12-03); revert runner with macos.yml.
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read

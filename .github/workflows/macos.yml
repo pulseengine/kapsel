@@ -1,0 +1,101 @@
+name: macOS (advisory)
+
+# Hosted macOS is not a merge gate (owner decision macos-off-gate,
+# 2026-12-10): hosted macOS runners queue for hours org-wide, so Linux gates
+# merges and this workflow runs on push to main, nightly and on demand. A
+# failed or cancelled macOS job (a cancelled job with no steps is a runner
+# that never arrived) opens an issue, or comments on the open one. If
+# macOS-only regressions show up often in those issues, the decision goes
+# back to the owner.
+
+on:
+  push:
+    branches: [ main ]
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  # scripts/install-wasmtime.sh pins the binary and its sha256.
+  WASMTIME_VERSION: "50.0.3"
+
+jobs:
+  # The steps of ci.yml's "Component Build & Test (ubuntu-24.04)" on macOS.
+  component-macos:
+    name: Component Build & Test (macOS)
+    # Stays on hosted: macOS, and the oracle is fetched with gh.
+    # Runs on macos-15-intel while the hosted arm64 pool is short (owner,
+    # 2026-12-03); set it back to macos-latest once it recovers. release.yml
+    # keeps an arm64 smoke test of the released assets.
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+    - name: Setup Rust
+      uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # stable (2026-10-16)
+      with:
+        toolchain: 1.100.0
+        targets: wasm32-wasip2
+
+    - name: Install wasmtime
+      run: scripts/install-wasmtime.sh
+
+    - name: Build WebAssembly component
+      run: |
+        cargo build --locked -p kapsel-fileops --target wasm32-wasip2 --release
+        ls -l target/wasm32-wasip2/release/kapsel-fileops.wasm
+
+    - name: Test kapsel-config and kapsel-fileops
+      run: cargo test --locked -p kapsel-config -p kapsel-fileops --no-fail-fast
+
+    - name: Equivalence with the TinyGo v0.2.2 artifact
+      # The test downloads the v0.2.2 asset and its .sha256 with gh and
+      # refuses to run unless both match the pinned sha256.
+      env:
+        GH_TOKEN: ${{ github.token }}
+        KAPSEL_FILEOPS_ORACLE_DIR: ${{ runner.temp }}/oracle-v0.2.2
+      run: cargo test --locked -p kapsel-fileops --test equivalence -- --ignored --nocapture
+
+    - name: Upload component
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: kapsel-fileops-macos
+        path: target/wasm32-wasip2/release/kapsel-fileops.wasm
+        retention-days: 7
+        if-no-files-found: error
+
+  # One open issue collects every red or missing macOS run; a new failure
+  # comments on it instead of opening another.
+  report:
+    name: Report a red or missing macOS run
+    needs: [component-macos]
+    if: always() && (needs.component-macos.result == 'failure' || needs.component-macos.result == 'cancelled')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RESULT: ${{ needs.component-macos.result }}
+      EVENT: ${{ github.event_name }}
+      SHA: ${{ github.sha }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+    - name: Open or update the macOS issue
+      run: |
+        title='macOS (advisory): Component Build & Test is red or did not run'
+        body=$(printf '`Component Build & Test (macOS)` ended `%s` on %s (event `%s`).\n\nRun: %s\n\nA cancelled job with no steps means no hosted macOS runner picked it up. macOS does not gate merges (owner decision macos-off-gate, 2026-12-10).\n' "$RESULT" "$SHA" "$EVENT" "$RUN_URL")
+        n=$(gh issue list --state open --search "in:title macOS advisory Component Build" --json number,title \
+          --jq '.[] | select(.title == "macOS (advisory): Component Build & Test is red or did not run") | .number' | head -n1)
+        if [ -n "$n" ]; then
+          gh issue comment "$n" --body "$body"
+        else
+          gh issue create --title "$title" --body "$body"
+        fi

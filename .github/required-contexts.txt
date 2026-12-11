@@ -1,6 +1,5 @@
 Quality & Security Gate
 Component Build & Test (ubuntu-24.04)
-Component Build & Test (macos-latest)
 Integration Testing
 Dependency Security Check
 Security Vulnerability Scan

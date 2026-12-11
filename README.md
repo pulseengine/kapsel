@@ -16,7 +16,7 @@ The goal is a WASM capability shell for AI agents running under [zwinger](https:
 
 ## Quick start
 
-You need Rust 1.100 (`rustup` reads `rust-toolchain.toml`).
+From v0.4.1 each release carries a static binary for Linux (x86_64, arm64) and one for macOS (arm64), with a cosign-signed `SHA256SUMS.txt`: download `kapsel-<version>-<target>.tar.gz` from the release page. To build it yourself you need Rust 1.100 (`rustup` reads `rust-toolchain.toml`).
 
 ```sh
 cargo build --release -p kapsel-cli

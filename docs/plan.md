@@ -20,6 +20,7 @@ rules_wasm_component, are in [kapsel#140](https://github.com/pulseengine/kapsel/
 | v0.2.1, v0.2.2 | Path confinement of the JSON-config mode (shipped) | REQ-KS-001 to 005 |
 | v0.3.0 | **first shell**: check a command, compile it to a WASM component and run it | REQ-KS-010 to 019, 020, 022, 025 |
 | v0.4.0 | **wider and granted**: the wider shell subset, grants from zwinger, the `||` status model in ordeal | REQ-KS-023, 027, 029 |
+| v0.4.1 | **installable, for re**: signed binaries for Linux x86_64, Linux arm64 and macOS arm64, `--version`, XDG paths, `grep -r --exclude-dir/--include`, `lines -n` | REQ-KS-068 to 071 |
 | v0.5.0 | **composed and native**: the `command` WIT, wasmtime and kiln differential, the playground, allowlisted native tools, git through the broker, kapsel in CI | REQ-KS-024, 026, 028, 030 to 035 |
 | v1.0.0 | **protected**: every kapsel step earns the word | REQ-KS-040, 041 |
 | backlog | gale and synth, Bazel under kapsel, the second batch of built-ins | REQ-KS-050 to 052 |

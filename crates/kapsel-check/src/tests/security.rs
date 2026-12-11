@@ -66,6 +66,17 @@ const GRANTS2: &[(&str, &[&str], &[&str], bool)] = &[
     ("cp -t $D a", &["a"], &[], true),
     ("sort --output=$F in", &["in"], &[], true),
     ("grep -rn foo --include=*.rs .", &["."], &[], false),
+    // REQ-KS-070: the glob values are never paths, in either form.
+    ("grep -rn --exclude-dir target foo .", &["."], &[], false),
+    (
+        "grep -r --exclude-dir=target --include '*.rs' foo src",
+        &["src"],
+        &[],
+        false,
+    ),
+    ("grep -r --include x foo", &["."], &[], false),
+    // REQ-KS-071: `-n` is a flag, the range is not a path.
+    ("lines -n 1:2 f", &["f"], &[], false),
     ("sed -e s/a/b/ -ibak f", &["f"], &["f"], false),
     // Options the analysis does not know: assume anything.
     ("cat --weird f", &["f"], &[], true),

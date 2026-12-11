@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use crate::grants::{DirH, Target};
+use crate::shell::fnmatch;
 
 pub fn lines(data: &[u8]) -> Vec<&[u8]> {
     if data.is_empty() {
@@ -518,18 +519,77 @@ fn sorted_names(ctx: &mut Ctx, dir: &str, d: &DirH) -> Option<Vec<OsString>> {
     }
 }
 
+/// grep's `--include=GLOB` and `--exclude-dir=GLOB` (REQ-KS-070), as GNU
+/// grep has them: wildcard patterns (a backslash quotes the next character;
+/// `*` matches `/` and a leading `.`). The walk matches an entry's base name;
+/// a command-line operand matches when its whole name, or the part after any
+/// `/`, does. A file is searched only when some `--include` matches it (all
+/// files when there is none); a directory any `--exclude-dir` matches is
+/// skipped before it is opened, so the patterns only ever narrow the walk.
+#[derive(Default)]
+struct Skip {
+    include: Vec<Vec<(char, bool)>>,
+    exclude_dir: Vec<Vec<(char, bool)>>,
+}
+
+impl Skip {
+    fn glob(p: &str) -> Vec<(char, bool)> {
+        let mut out = Vec::new();
+        let mut it = p.chars();
+        while let Some(c) = it.next() {
+            match c {
+                '\\' => out.push((it.next().unwrap_or('\\'), false)),
+                c => out.push((c, true)),
+            }
+        }
+        out
+    }
+
+    /// True when a pattern matches `name` (a base name) or, for a
+    /// command-line name, any of its `/`-suffixes.
+    fn matches(pats: &[Vec<(char, bool)>], name: &str, command_line: bool) -> bool {
+        let chars: Vec<char> = name.chars().collect();
+        let mut starts = vec![0];
+        if command_line {
+            for (i, w) in chars.windows(2).enumerate() {
+                if w[0] == '/' && w[1] != '/' {
+                    starts.push(i + 1);
+                }
+            }
+        }
+        starts
+            .iter()
+            .any(|&s| pats.iter().any(|p| fnmatch(p, &chars[s..])))
+    }
+
+    fn file(&self, name: &str, command_line: bool) -> bool {
+        !self.include.is_empty() && !Self::matches(&self.include, name, command_line)
+    }
+
+    fn dir(&self, name: &str, command_line: bool) -> bool {
+        Self::matches(&self.exclude_dir, name, command_line)
+    }
+
+    fn active(&self) -> bool {
+        !self.include.is_empty() || !self.exclude_dir.is_empty()
+    }
+}
+
 /// Calls `f` on every regular file under the checked directory `r` (named
 /// `dir`, "" for the current directory of a bare `grep -r`), reached by
 /// descriptor from it, one directory held open whatever the depth. With
 /// `follow` (`-R`) a symlink is followed from the directory that holds it;
 /// a directory already on the walk's stack is a loop, reported and
-/// skipped. Returns true when `f` asked to stop.
+/// skipped. `skip` leaves out files by `--include` and directories by
+/// `--exclude-dir`, matched on the entry's base name. Returns true when `f`
+/// asked to stop.
 fn walk(
     ctx: &mut Ctx,
     dir: &str,
     r: &Target,
     follow: bool,
     silent: bool,
+    skip: &Skip,
     f: &mut dyn FnMut(&mut Ctx, &str, &Target) -> bool,
 ) -> bool {
     let mut cur = match r.open_dir(&ctx.sh.grants) {
@@ -591,13 +651,17 @@ fn walk(
         } else {
             (md, c, false)
         };
+        let base = n.to_string_lossy();
         if md.is_file() {
+            if skip.file(&base, false) {
+                continue;
+            }
             if f(ctx, &child, &c) {
                 return true;
             }
             continue;
         }
-        if !md.is_dir() {
+        if !md.is_dir() || skip.dir(&base, false) {
             continue;
         }
         if stack.iter().any(|l| l.id == md.id()) {
@@ -638,9 +702,14 @@ fn walk(
     false
 }
 
+/// getopt keys of grep's long-only options.
+const INCLUDE: char = '\u{1}';
+const EXCLUDE_DIR: char = '\u{2}';
+
 pub fn grep(ctx: &mut Ctx, a: &[String]) -> i32 {
     let spec = Spec {
-        short: "EFGnivrRlcoqhHswxe:",
+        // INCLUDE and EXCLUDE_DIR are long-only (keys outside [A-Za-z0-9]).
+        short: "EFGnivrRlcoqhHswxe:\u{1}:\u{2}:",
         long: &[
             ("extended-regexp", 'E'),
             ("fixed-strings", 'F'),
@@ -661,9 +730,12 @@ pub fn grep(ctx: &mut Ctx, a: &[String]) -> i32 {
             ("word-regexp", 'w'),
             ("line-regexp", 'x'),
             ("regexp", 'e'),
+            ("include", INCLUDE),
+            ("exclude-dir", EXCLUDE_DIR),
         ],
         numeric: false,
-        supported: "-E -F -G -n -i -v -r -R -l -c -o -q -h -H -s -w -x -e PATTERN",
+        supported: "-E -F -G -n -i -v -r -R -l -c -o -q -h -H -s -w -x -e PATTERN \
+                    --include=GLOB --exclude-dir=GLOB",
     };
     let Ok(p) = getopt(ctx, a, &spec) else {
         return 2;
@@ -738,6 +810,18 @@ pub fn grep(ctx: &mut Ctx, a: &[String]) -> i32 {
     let recursive = p.has('r') || p.has('R');
     let follow = p.has('R');
     let silent = p.has('s');
+    let skip = Skip {
+        include: p.vals(INCLUDE).iter().map(|g| Skip::glob(g)).collect(),
+        // GNU strips trailing slashes: `--exclude-dir=target/` is `target`.
+        exclude_dir: p
+            .vals(EXCLUDE_DIR)
+            .iter()
+            .map(|g| match g.trim_end_matches('/') {
+                "" => Skip::glob(g),
+                t => Skip::glob(t),
+            })
+            .collect(),
+    };
     // An operand: a file to read (or `-`), or a directory to walk.
     enum Op {
         File(String),
@@ -800,8 +884,13 @@ pub fn grep(ctx: &mut Ctx, a: &[String]) -> i32 {
     for op in ops {
         match op {
             Op::Dir(name, r) => {
+                // A directory operand is matched by its name (the bare `grep -r`
+                // of the current directory, named "", never is).
+                if !name.is_empty() && skip.dir(&name, true) {
+                    continue;
+                }
                 let mut err = false;
-                let stop = walk(ctx, &name, &r, follow, silent, &mut |ctx, f, t| {
+                let stop = walk(ctx, &name, &r, follow, silent, &skip, &mut |ctx, f, t| {
                     let data = match t.read_all(&ctx.sh.grants) {
                         Ok(d) => Some(d),
                         Err(_) if silent => None,
@@ -818,6 +907,25 @@ pub fn grep(ctx: &mut Ctx, a: &[String]) -> i32 {
                 }
             }
             Op::File(f) => {
+                if f != "-" && skip.active() {
+                    // GNU opens the file first: a missing one is still an error.
+                    let Some(r) = ctx.rpath(&f) else {
+                        status_err = true;
+                        continue;
+                    };
+                    match r.lstat(&ctx.sh.grants) {
+                        Ok(m) if m.is_dir() && skip.dir(&f, true) => continue,
+                        Ok(m) if !m.is_dir() && skip.file(&f, true) => continue,
+                        Ok(_) => {}
+                        Err(e) => {
+                            if !silent {
+                                ctx.fs_msg(&f, e);
+                            }
+                            status_err = true;
+                            continue;
+                        }
+                    }
+                }
                 let data = if f == "-" {
                     Some(ctx.stdin_all())
                 } else if silent {

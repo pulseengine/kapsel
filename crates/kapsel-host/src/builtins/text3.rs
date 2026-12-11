@@ -164,13 +164,17 @@ fn parse_sel(spec: &str) -> Result<Sel, String> {
 /// `lines A:B [FILE…]` prints lines A to B (1-based, inclusive; `$` is the
 /// last line, `A:` runs to the end). `lines /RE1/,/RE2/` prints each block
 /// from a line matching RE1 through the next line matching RE2, like awk's
-/// `/a/,/b/`. `lines $` is the last line.
+/// `/a/,/b/`. `lines $` is the last line. `-n` (REQ-KS-071) prefixes each
+/// line with its 1-based number and a colon, as `grep -n` does (`12:text`);
+/// the number counts lines of the input as the range does, across files.
 pub fn lines(ctx: &mut Ctx, a: &[String]) -> i32 {
     let Ok(p) = xgetopt(ctx, a) else {
         return 2;
     };
     let Some((spec, files)) = p.operands.split_first() else {
-        ctx.msg("missing range; usage: lines A:B [FILE...] or lines /RE1/,/RE2/ [FILE...]");
+        ctx.msg(
+            "missing range; usage: lines [-n] A:B [FILE...] or lines [-n] /RE1/,/RE2/ [FILE...]",
+        );
         return 2;
     };
     let sel = match parse_sel(spec) {
@@ -180,6 +184,7 @@ pub fn lines(ctx: &mut Ctx, a: &[String]) -> i32 {
             return 2;
         }
     };
+    let number = p.has("-n");
     let (ins, status) = inputs(ctx, files);
     let mut data = Vec::new();
     for (_, d) in ins {
@@ -190,32 +195,39 @@ pub fn lines(ctx: &mut Ctx, a: &[String]) -> i32 {
     }
     let all: Vec<&[u8]> = data.split_inclusive(|&b| b == b'\n').collect();
     let mut out = Vec::new();
+    // Line `n` (1-based) of the input, with its number under `-n`.
+    let put = |out: &mut Vec<u8>, n: usize, l: &[u8]| {
+        if number {
+            out.extend_from_slice(format!("{n}:").as_bytes());
+        }
+        out.extend_from_slice(l);
+    };
     match sel {
         Sel::Range(a, b) => {
             let n = all.len();
             let a = if a == usize::MAX { n } else { a };
             let b = b.unwrap_or(n).min(n);
             if a >= 1 && a <= b {
-                for l in &all[a - 1..b] {
-                    out.extend_from_slice(l);
+                for (k, l) in all[a - 1..b].iter().enumerate() {
+                    put(&mut out, a + k, l);
                 }
             }
         }
         Sel::Between(r1, r2) => {
             let mut inside = false;
-            for l in &all {
+            for (k, l) in all.iter().enumerate() {
                 let body = l.strip_suffix(b"\n").unwrap_or(l);
                 if !inside {
                     if r1.is_match(body) {
                         inside = true;
-                        out.extend_from_slice(l);
+                        put(&mut out, k + 1, l);
                         // awk: a line matching both starts and ends the range.
                         if r2.is_match(body) {
                             inside = false;
                         }
                     }
                 } else {
-                    out.extend_from_slice(l);
+                    put(&mut out, k + 1, l);
                     if r2.is_match(body) {
                         inside = false;
                     }

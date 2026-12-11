@@ -723,7 +723,7 @@ pub fn xflags_for(tool: &str) -> Option<&'static [XFlag]> {
         "yaml" => &[("-j", NO), ("--str", NO)],
         "toml" => &[("--str", NO)],
         "field" => &[("-d", T1), ("-o", T1)],
-        "lines" => &[],
+        "lines" => &[("-n", NO)],
         "base64" => &[("-d", NO), ("--decode", NO), ("-w", T1)],
         "sha256sum" => &[("-c", NO), ("--check", NO)],
         _ => return None,

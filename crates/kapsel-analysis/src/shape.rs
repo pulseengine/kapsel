@@ -161,6 +161,11 @@ fn value_flags(tool: &str) -> &'static str {
     }
 }
 
+/// Long options that take a value, which may be the next word (`--name v`).
+fn long_value(tool: &str, name: &str) -> bool {
+    matches!((tool, name), ("grep", "include" | "exclude-dir"))
+}
+
 /// Letters that are aliases of another letter for this tool.
 fn alias(tool: &str, letter: char) -> char {
     match (tool, letter) {
@@ -496,10 +501,21 @@ fn simple_shape(
             continue;
         }
         if let Some(long) = text.strip_prefix("--") {
-            let (name, value) = match long.split_once('=') {
+            let (name, mut value) = match long.split_once('=') {
                 Some((n, v)) => (n.to_string(), Some(v.to_string())),
                 None => (long.to_string(), None),
             };
+            // `--exclude-dir target`: the value is the next word, not an operand.
+            let mut step = 1;
+            if value.is_none()
+                && long_value(&t, &name)
+                && let Some(next) = rest.get(i + 1)
+            {
+                let (_, v, vars) = classify(next);
+                vars_used.extend(vars);
+                value = Some(v);
+                step = 2;
+            }
             // A few long spellings of short value flags.
             let short = match (t.as_str(), name.as_str()) {
                 ("head" | "tail", "lines") => Some('n'),
@@ -532,7 +548,7 @@ fn simple_shape(
                 raw: excerpt(source, w.span).to_string(),
                 span: w.span,
             });
-            i += 1;
+            i += step;
             continue;
         }
         let body = &text[1..];

@@ -268,7 +268,9 @@ impl Parsed {
 
 pub struct Spec<'a> {
     /// Short flags; a trailing `:` takes an argument, a trailing `?` takes an
-    /// optional attached argument.
+    /// optional attached argument. A key that is not an ASCII letter or digit
+    /// names a long-only option (grep's `--exclude-dir`): `long` maps to it,
+    /// and it is never matched as a short flag.
     pub short: &'a str,
     pub long: &'a [(&'a str, char)],
     /// `-5` means `-n 5`.
@@ -372,7 +374,12 @@ pub fn getopt(ctx: &mut Ctx, args: &[String], spec: &Spec) -> Result<Parsed, ()>
         while k < body.len() {
             let c = body[k];
             k += 1;
-            match takes(c) {
+            let short = if c.is_ascii_alphanumeric() {
+                takes(c)
+            } else {
+                None
+            };
+            match short {
                 None => {
                     unknown(ctx, &format!("-{c}"));
                     return Err(());
@@ -422,7 +429,7 @@ pub fn xflags_for(tool: &str) -> Option<&'static [(&'static str, usize)]> {
         "yaml" => &[("-j", 0), ("--str", 0)],
         "toml" => &[("--str", 0)],
         "field" => &[("-d", 1), ("-o", 1)],
-        "lines" => &[],
+        "lines" => &[("-n", 0)],
         "base64" => &[("-d", 0), ("--decode", 0), ("-w", 1)],
         "sha256sum" => &[("-c", 0), ("--check", 0)],
         _ => return None,

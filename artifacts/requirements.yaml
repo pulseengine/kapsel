@@ -814,3 +814,43 @@ artifacts:
     links:
       - type: derives-from
         target: REQ-KS-025
+
+  - id: REQ-KS-068
+    type: requirement
+    title: "Each release carries signed kapsel binaries for Linux x86_64, Linux arm64 and macOS arm64"
+    status: approved
+    release: v0.4.1
+    description: >
+      Asked by pulseengine.eu on 2026-12-11 for re, kapsel's first outside consumer, which runs
+      kapsel on a Raspberry Pi worker. Each release attaches kapsel-vX.Y.Z-<triple>.tar.gz for
+      x86_64-unknown-linux-musl, aarch64-unknown-linux-musl and aarch64-apple-darwin, a CycloneDX
+      SBOM and a docs archive. Their digests are in SHA256SUMS.txt, signed keyless by release.yml
+      at the v* tag and published both as SHA256SUMS.txt.sigstore.json and under the name
+      varve-producer reads, SHA256SUMS.txt.cosign.bundle. Each archive has a SLSA provenance
+      attestation. The Linux binaries are static (no ELF interpreter, no DT_NEEDED), and each
+      binary's `kapsel --version` must print the tag's version before anything is signed. The
+      pulseengine varve layer can then carry kapsel (pulseengine-layers layer.toml).
+    fields:
+      priority: must
+      category: constraint
+      verification-criteria: "Fails if a release lacks an archive for one of the three triples, an archive's digest is missing from SHA256SUMS.txt, the sums do not verify against release.yml at the v* tag under either bundle name, a Linux binary has an ELF interpreter or a DT_NEEDED entry, or a binary's --version differs from the tag."
+      upstream-ref: "pulseengine.eu, 2026-12-11"
+
+  - id: REQ-KS-069
+    type: requirement
+    title: "Without KAPSEL_HOME, the key and the cache follow XDG_CONFIG_HOME and XDG_CACHE_HOME"
+    status: implemented
+    release: v0.4.1
+    description: >
+      Asked by pulseengine.eu on 2026-12-11 (the fleet CLI baseline expects XDG; kapsel wrote to
+      ~/.config and ~/.cache on a machine whose sessions set XDG_* elsewhere). With KAPSEL_HOME
+      unset, the signing key is under $XDG_CONFIG_HOME/kapsel/keys and the module cache under
+      $XDG_CACHE_HOME/kapsel when those variables hold absolute paths; a relative value is
+      ignored, as the XDG Base Directory specification says. KAPSEL_HOME still wins. The XDG
+      locations join the $HOME defaults that every run keeps outside its grants, because a
+      later run without KAPSEL_HOME trusts what is there.
+    fields:
+      priority: should
+      category: constraint
+      verification-criteria: "Fails if, with KAPSEL_HOME unset and absolute XDG values, the key or a cached module is written under ~/.config or ~/.cache instead; a relative XDG value is used; KAPSEL_HOME does not take precedence; or a run with KAPSEL_HOME set can write into $XDG_CACHE_HOME/kapsel through a grant of its parent."
+      upstream-ref: "kapsel#201"

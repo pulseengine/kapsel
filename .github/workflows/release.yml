@@ -80,15 +80,27 @@ jobs:
         retention-days: 1
         if-no-files-found: error
 
+  # The kapsel binaries (REQ-KS-068): built, checked static and asked for
+  # their version in cli-build.yml, with no write permission and no id-token.
+  # build-and-release signs them; a failed build stops the release before any
+  # push.
+  cli-build:
+    name: kapsel binaries
+    uses: ./.github/workflows/cli-build.yml
+    permissions:
+      contents: read
+    with:
+      tag: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
+
   build-and-release:
     name: Build & Release WASM Component
     # Stays on hosted: id-token signing and the gh-fetched oracle, as before.
     runs-on: ubuntu-24.04
     # Waits for the bundle build; runs when it passed, or was skipped because
-    # the ref is not a v* tag. A failed bundle build stops the release here,
-    # before any push.
-    needs: [check-web-build]
-    if: ${{ !cancelled() && (needs.check-web-build.result == 'success' || needs.check-web-build.result == 'skipped') }}
+    # the ref is not a v* tag. A failed bundle build or binary build stops the
+    # release here, before any push.
+    needs: [check-web-build, cli-build]
+    if: ${{ !cancelled() && needs.cli-build.result == 'success' && (needs.check-web-build.result == 'success' || needs.check-web-build.result == 'skipped') }}
     env:
       CARGO_TERM_COLOR: never
       # scripts/install-wasmtime.sh pins the binary and its sha256;
@@ -149,6 +161,39 @@ jobs:
         # This repository's own self-hosted jobs carry the guard.
         wasmtime run --dir ".::/w/kapsel" ./kapsel-scan.wasm --root /w/kapsel --rule fork-guard
         ls -lh ./kapsel-scan.wasm
+
+    - name: Download the kapsel binaries from cli-build
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: kapsel-bin-*
+        merge-multiple: true
+        path: .
+
+    - name: Three binary archives, a CycloneDX SBOM and a docs archive
+      # REQ-KS-068. All three enter SHA256SUMS.txt below, so they are made
+      # before it.
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        INPUT_TAG: ${{ inputs.tag }}
+        RELEASE_TAG: ${{ github.event.release.tag_name }}
+      run: |
+        if [ "$EVENT_NAME" = "workflow_dispatch" ]; then TAG="$INPUT_TAG"; else TAG="$RELEASE_TAG"; fi
+        BARE="${TAG#v}"
+        for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl aarch64-apple-darwin; do
+          test -f "kapsel-$TAG-$t.tar.gz" || { echo "::error::kapsel-$TAG-$t.tar.gz missing"; exit 1; }
+        done
+        cargo install --locked cargo-cyclonedx --version 0.5.10
+        cargo cyclonedx --manifest-path crates/kapsel-cli/Cargo.toml --format json --spec-version 1.5
+        # One SBOM for kapsel-cli, written next to its manifest.
+        set -- crates/kapsel-cli/*.cdx.json
+        test "$#" = 1 -a -f "$1"
+        cp "$1" "kapsel-$BARE.cdx.json"
+        tar -czf "kapsel-$BARE-docs.tar.gz" README.md LICENSE docs
+        ls -l kapsel-*.tar.gz "kapsel-$BARE.cdx.json"
+        {
+          echo "CLI_TAG=$TAG"
+          echo "CLI_BARE=$BARE"
+        } >> "$GITHUB_ENV"
 
     - name: Download kapsel-check-web.tar.gz from the build job
       # Built and smoke-tested by check-web-build, a job without id-token;
@@ -409,10 +454,21 @@ jobs:
         # kapsel-check-web.tar.gz exists only on a v* tag ref (check-web-build).
         CHECK_WEB=""
         if [ -f kapsel-check-web.tar.gz ]; then CHECK_WEB=kapsel-check-web.tar.gz; fi
+        CLI="kapsel-$CLI_TAG-x86_64-unknown-linux-musl.tar.gz kapsel-$CLI_TAG-aarch64-unknown-linux-musl.tar.gz kapsel-$CLI_TAG-aarch64-apple-darwin.tar.gz kapsel-$CLI_BARE.cdx.json kapsel-$CLI_BARE-docs.tar.gz"
+        # shellcheck disable=SC2086 # CLI and CHECK_WEB are lists of file names
         sha256sum file_ops_component.wasm file_ops_component_aot.wasm \
-          kapsel-compile-proofs.tar.gz kapsel-scan.wasm $CHECK_WEB > SHA256SUMS.txt
+          kapsel-compile-proofs.tar.gz kapsel-scan.wasm $CHECK_WEB $CLI > SHA256SUMS.txt
         cat SHA256SUMS.txt
         cosign sign-blob --yes --bundle SHA256SUMS.txt.sigstore.json SHA256SUMS.txt
+        # varve-producer looks for the bundle under this name (REQ-KS-068).
+        cp SHA256SUMS.txt.sigstore.json SHA256SUMS.txt.cosign.bundle
+        for a in kapsel-"$CLI_TAG"-*.tar.gz; do
+          cosign attest-blob --yes \
+            --predicate provenance.json \
+            --type slsaprovenance \
+            --bundle "$a.intoto.sigstore.json" \
+            "$a"
+        done
         cosign attest-blob --yes \
           --predicate provenance.json \
           --type slsaprovenance \
@@ -430,6 +486,16 @@ jobs:
           --certificate-identity-regexp="${IDENTITY}" \
           --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
           kapsel-scan.wasm
+        cmp SHA256SUMS.txt.sigstore.json SHA256SUMS.txt.cosign.bundle
+        sha256sum -c SHA256SUMS.txt
+        for a in kapsel-"$CLI_TAG"-*.tar.gz; do
+          cosign verify-blob-attestation \
+            --bundle "$a.intoto.sigstore.json" \
+            --type slsaprovenance \
+            --certificate-identity-regexp="${IDENTITY}" \
+            --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
+            "$a"
+        done
 
     - name: Upload Release Assets
       uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
@@ -449,8 +515,13 @@ jobs:
           kapsel-check-web.tar.gz
           kapsel-check-web.tar.gz.sha256
           kapsel-check-web.tar.gz.sigstore.json
+          kapsel-v*-*.tar.gz
+          kapsel-v*-*.tar.gz.intoto.sigstore.json
+          kapsel-*.cdx.json
+          kapsel-*-docs.tar.gz
           SHA256SUMS.txt
           SHA256SUMS.txt.sigstore.json
+          SHA256SUMS.txt.cosign.bundle
         tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.event.release.tag_name }}
 
     - name: Create Release Summary

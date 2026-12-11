@@ -17,7 +17,11 @@ fn run(dir: &Path, home: &Path, kh: Option<&Path>, script: &str) -> Out {
     let mut c = Command::new(assert_cmd::cargo::cargo_bin("kapsel"));
     c.current_dir(dir)
         .env("HOME", home)
-        .env_remove("KAPSEL_HOME");
+        .env_remove("KAPSEL_HOME")
+        // These tests are about the `$HOME` defaults; a set XDG variable
+        // (as on CI runners) would move the key and cache elsewhere.
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_CACHE_HOME");
     if let Some(k) = kh {
         c.env("KAPSEL_HOME", k);
     }

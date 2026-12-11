@@ -495,3 +495,28 @@ artifacts:
     links:
       - type: satisfies
         target: REQ-KS-020
+  - id: DD-KS-022
+    type: design-decision
+    title: "An unknown flag exits 64, not the CLI baseline's 2"
+    status: approved
+    description: >
+      The fleet CLI baseline (pulseengine-cli-conventions) asks for `--version`/`-V`, `--help`
+      exit 0, and exit 2 on an unknown flag. kapsel meets the first two from v0.4.1 and keeps 64
+      for an unknown flag.
+    fields:
+      decision: >
+        Usage errors, an unknown flag included, exit 64 (EX_USAGE). Exit
+        2 is already taken: a failing built-in exits 2, as grep and test do in sh, and a script's
+        own `exit 2` passes through. An agent reading kapsel's status must be able to tell
+        "kapsel was called wrongly" from "the command ran and a built-in failed".
+      rationale: >
+        Coordinator, 2026-12-11: record the deviation so it is not rediscovered. kapsel is a
+        shell, so its exit status is the command's status; the baseline's 2 assumes a tool whose
+        own codes are free.
+      alternatives: >
+        Exit 2 on an unknown flag (not chosen: indistinguishable from a built-in failing); a
+        distinct code above 125 (not chosen: in sh, 126, 127 and 128+N already mean not executable, not found and killed by signal N).
+      source-ref: "pulseengine.eu 2026-12-11; crates/kapsel-cli/tests/exit_codes.rs version_flags_print_the_crate_version_and_exit_0"
+    links:
+      - type: satisfies
+        target: REQ-KS-018

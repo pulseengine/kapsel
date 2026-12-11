@@ -75,8 +75,10 @@ in the PR. A workstream that needs a breaking change stops and reports it instea
   `crates/kapsel-cli/tests/grants_from_plan.rs` runs the dash corpus and the acceptance lines
   both ways.
 - **The signing key and the module cache are outside every grant**: `$KAPSEL_HOME/keys` and
-  `$KAPSEL_HOME/cache` (default `~/.config/kapsel/keys` and `~/.cache/kapsel`), and a `--key`
-  file. When `$KAPSEL_HOME` is set, the default locations under `$HOME` are reserved as well,
+  `$KAPSEL_HOME/cache` (without `$KAPSEL_HOME`: `$XDG_CONFIG_HOME/kapsel/keys` and `$XDG_CACHE_HOME/kapsel` when
+  those are absolute, else `~/.config/kapsel/keys` and `~/.cache/kapsel`), and a `--key`
+  file. When `$KAPSEL_HOME` is set, the default locations under `$HOME` and the XDG
+  directories are reserved as well,
   because a later run without `$KAPSEL_HOME` trusts the key found there. No built-in reads,
   writes, creates, removes, lists or stats anything in them, even when
   the current directory or a `--rw`/`--ro` grant contains them (a run from `$HOME`); the check is

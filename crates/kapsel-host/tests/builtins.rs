@@ -1109,7 +1109,8 @@ fn unknown_flags_are_errors_listing_the_supported_set() {
     let (_, _, err) = t.run(&["grep", "-Z", "x", "f"]);
     assert_eq!(
         err,
-        "grep: unknown flag -Z; kapsel's grep supports: -E -F -G -n -i -v -r -R -l -c -o -q -h -H -s -w -x -e PATTERN\n"
+        "grep: unknown flag -Z; kapsel's grep supports: -E -F -G -n -i -v -r -R -l -c -o -q -h -H -s -w -x -e PATTERN \
+         --include=GLOB --exclude-dir=GLOB\n"
     );
 }
 

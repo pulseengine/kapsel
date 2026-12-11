@@ -576,6 +576,55 @@ artifacts:
       - type: derives-from
         target: REQ-KS-028
 
+  - id: REQ-KS-070
+    type: requirement
+    title: "grep -r leaves out directories by --exclude-dir and searches only files by --include"
+    status: implemented
+    release: v0.4.2
+    description: >
+      A coding agent's `grep -rn PATTERN .` in a Rust or JS workspace walks target/ and
+      node_modules/ and floods the model's context (kapsel#199, from pulseengine/re, which runs
+      its search tool through kapsel). grep takes GNU's --exclude-dir=GLOB and --include=GLOB,
+      repeatable, also as `--exclude-dir GLOB`, with GNU's wildcard matching (a backslash quotes,
+      `*` matches `/` and a leading dot, trailing slashes of an --exclude-dir value dropped).
+      In the walk a directory whose base name matches an --exclude-dir is skipped before it is
+      opened, and a file is searched only when some --include matches its base name (every file
+      when there is none). A command-line operand matches by its name or any part after a `/`;
+      the current directory of a bare `grep -r` is never excluded. The values are globs, never
+      paths: the plan's grants are those of the same command without them, so a filter only
+      narrows what is read. `.gitignore` handling is a separate, later option.
+    fields:
+      priority: should
+      category: functional
+      verification-criteria: "Fails if a file under an excluded directory, or a file no --include matches, is searched; the separated or repeated form is refused or differs; a bare grep -r drops the current directory; an --exclude-dir or --include value appears in the plan's grants or changes them; or an unsupported grep flag stops exiting 2 with the supported list."
+      upstream-ref: "kapsel#199"
+      effect: behaviour
+    links:
+      - type: derives-from
+        target: REQ-KS-025
+
+  - id: REQ-KS-071
+    type: requirement
+    title: "lines -n prefixes each selected line with its number, as grep -n does"
+    status: implemented
+    release: v0.4.2
+    description: >
+      An agent reads a range to cite `path:line` or to edit by line; without numbers it runs
+      `grep -n` as well, or counts (kapsel#200, from pulseengine/re, whose read tool returns
+      numbered lines). `lines -n A:B FILE` and `lines -n /RE1/,/RE2/ FILE` print each selected
+      line as `N:text`, N its 1-based number in the input (across files, as the range counts),
+      the format of `grep -n`, so one parser reads both. Without -n the output is unchanged; any
+      other flag is still a usage error (exit 2).
+    fields:
+      priority: should
+      category: functional
+      verification-criteria: "Fails if lines -n prints a line without its number, with another number or another format than grep -n's N:text, changes the output without -n, or accepts another flag."
+      upstream-ref: "kapsel#200"
+      effect: behaviour
+    links:
+      - type: derives-from
+        target: REQ-KS-063
+
   # --- v0.5.0: native tools ---
 
   - id: REQ-KS-030

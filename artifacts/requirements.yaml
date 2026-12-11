@@ -627,6 +627,29 @@ artifacts:
 
   # --- v0.5.0: native tools ---
 
+  - id: REQ-KS-072
+    type: requirement
+    title: "--status-fd N reports kapsel's own outcome on a channel the command cannot write"
+    status: approved
+    release: v0.5.0
+    description: >
+      A caller cannot tell kapsel's exit 64, 65, 70 or 78 from a command that exits with the
+      same code, and a marker on stderr can be printed by the command itself (kapsel#203, from
+      pulseengine/re). With --status-fd N, kapsel writes exactly one line of JSON with schema
+      kapsel-status/1 to fd N before it exits: whether the command ran, the exit status, and
+      for a refusal the rule ids. Fd N is close-on-exec and is never offered to built-ins,
+      compiled plans or native tools, so only kapsel writes it. Decided for v0.5.0 together
+      with native tools (repo owner, 2026-12-11).
+    fields:
+      priority: must
+      category: functional
+      verification-criteria: "Fails if kapsel exits without exactly one kapsel-status/1 line on fd N, reports ran or exit wrongly, omits the rule ids of a refusal, or if a built-in, plan or native child can write to or inherit fd N."
+      upstream-ref: "kapsel#203"
+      effect: behaviour
+    links:
+      - type: derives-from
+        target: REQ-KS-030
+
   - id: REQ-KS-030
     type: requirement
     title: "Native tools run only through native-exec, enforced by the host"

@@ -818,7 +818,7 @@ artifacts:
   - id: REQ-KS-068
     type: requirement
     title: "Each release carries signed kapsel binaries for Linux x86_64, Linux arm64 and macOS arm64"
-    status: implemented
+    status: verified
     release: v0.4.1
     description: >
       Asked by pulseengine.eu on 2026-12-11 for re, kapsel's first outside consumer, which runs

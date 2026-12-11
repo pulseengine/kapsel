@@ -33,6 +33,7 @@ global flags:
   --ro DIR     grant read access to DIR
   --key FILE   signing key (default: a key under $KAPSEL_HOME/keys, created on first use)
   -h, --help   this text
+  -V, --version  print `kapsel <version>`
 
 under zwinger (ZWINGER_PROFILE or ZWINGER_GRANTS set), the grants are the read and
 write paths of ZWINGER_GRANTS only: the current directory is not granted, and --rw
@@ -92,6 +93,10 @@ fn parse_args(args: &[String]) -> Result<Opts, i32> {
         match a {
             "-h" | "--help" => {
                 print!("{USAGE}");
+                return Err(0);
+            }
+            "-V" | "--version" => {
+                println!("kapsel {}", env!("CARGO_PKG_VERSION"));
                 return Err(0);
             }
             "-c" => {

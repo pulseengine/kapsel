@@ -160,3 +160,18 @@ fn a_script_exit_code_that_collides_is_told_apart_from_kapsel_s_own() {
     assert_eq!(c_code, Some(65));
     assert!(c_out.contains("\"KS-R001\""), "{c_out}");
 }
+
+/// REQ-KS-068: `--version` and `-V` print `kapsel <workspace version>` on
+/// stdout and exit 0, so a release can ask the built binary what it is.
+#[test]
+fn version_flags_print_the_crate_version_and_exit_0() {
+    let want = format!("kapsel {}\n", env!("CARGO_PKG_VERSION"));
+    for flag in ["--version", "-V"] {
+        let (code, out, err) = run(&[flag]);
+        assert_eq!(code, Some(0), "{flag}: {err}");
+        assert_eq!(out, want, "{flag}");
+        assert_eq!(err, "", "{flag}");
+    }
+    // An unknown flag stays a usage error, exit 64 (DD-KS-022).
+    assert_eq!(run(&["--bogus"]).0, Some(64));
+}

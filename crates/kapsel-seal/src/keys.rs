@@ -236,32 +236,53 @@ fn home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// `$KAPSEL_HOME/keys`, default `~/.config/kapsel/keys`.
+/// `$XDG_CONFIG_HOME` or `$XDG_CACHE_HOME` when set to an absolute path. The
+/// XDG Base Directory spec says a relative value is invalid and is ignored.
+fn xdg(var: &str) -> Option<PathBuf> {
+    std::env::var_os(var)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+}
+
+/// `$KAPSEL_HOME/keys`, else `$XDG_CONFIG_HOME/kapsel/keys`, else
+/// `~/.config/kapsel/keys`.
 pub fn keys_dir() -> PathBuf {
     match kapsel_home() {
         Some(h) => h.join("keys"),
-        None => home().join(".config/kapsel/keys"),
+        None => xdg("XDG_CONFIG_HOME")
+            .unwrap_or_else(|| home().join(".config"))
+            .join("kapsel/keys"),
     }
 }
 
-/// `$KAPSEL_HOME/cache`, default `~/.cache/kapsel`.
+/// `$KAPSEL_HOME/cache`, else `$XDG_CACHE_HOME/kapsel`, else
+/// `~/.cache/kapsel`.
 pub fn cache_dir() -> PathBuf {
     match kapsel_home() {
         Some(h) => h.join("cache"),
-        None => home().join(".cache/kapsel"),
+        None => xdg("XDG_CACHE_HOME")
+            .unwrap_or_else(|| home().join(".cache"))
+            .join("kapsel"),
     }
 }
 
-/// The default key and cache directories under `$HOME`, whatever
-/// `$KAPSEL_HOME` says. A run with its own `$KAPSEL_HOME` must not reach
-/// these either: a later run without `$KAPSEL_HOME` trusts what is there.
-/// Empty when `$HOME` is unset.
+/// The default key and cache directories, under `$HOME` and under the XDG
+/// directories when those are set, whatever `$KAPSEL_HOME` says. A run with
+/// its own `$KAPSEL_HOME` must not reach these either: a later run without
+/// `$KAPSEL_HOME` trusts what is there.
 pub fn default_dirs() -> Vec<PathBuf> {
-    match std::env::var_os("HOME").filter(|v| !v.is_empty()) {
-        Some(h) => {
-            let h = PathBuf::from(h);
-            vec![h.join(".config/kapsel/keys"), h.join(".cache/kapsel")]
-        }
-        None => Vec::new(),
+    let mut dirs = Vec::new();
+    if let Some(h) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        let h = PathBuf::from(h);
+        dirs.push(h.join(".config/kapsel/keys"));
+        dirs.push(h.join(".cache/kapsel"));
     }
+    if let Some(c) = xdg("XDG_CONFIG_HOME") {
+        dirs.push(c.join("kapsel/keys"));
+    }
+    if let Some(c) = xdg("XDG_CACHE_HOME") {
+        dirs.push(c.join("kapsel"));
+    }
+    dirs.dedup();
+    dirs
 }

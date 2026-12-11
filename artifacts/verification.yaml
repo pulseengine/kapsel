@@ -669,12 +669,12 @@ artifacts:
   - id: VER-KS-043
     type: verification
     title: "grep -r --exclude-dir and --include through kapsel -c, with the plan's grants"
-    status: implemented
-    release: v0.4.2
+    status: verified
+    release: v0.4.1
     description: "kapsel#199. A scratch tree with src/, src/target/, target/ and node_modules/ is searched through the shipped binary. Negative control: grep -rn alpha . reaches target/debug/o.rs, src/target/n.rs and node_modules/x/i.js; with --exclude-dir=target no line names target (exact output), and the repeated, separated, glob and trailing-slash forms on a bare grep -r give the same three lines. --include='*.rs' searches only .rs files at every depth, combined with --exclude-dir and a second --include; an --include nothing matches exits 1. A directory operand named src or ./src with --exclude-dir=src is skipped (exit 1); a bare grep -r with --exclude-dir='*' still searches the current directory's files; --include applies to a file operand, and a missing one is still exit 2. Grants: the plan of each filtered command equals the plan of the same command without the filters, is not dynamic and holds no glob value; the command runs under --grants-from-plan. Unknown flags (-Z, --exclude, --include-dir, and the long-only key typed as a short flag) still exit 2 with the supported list, which now names --include=GLOB --exclude-dir=GLOB; --exclude-dir without a value exits 2. Check stage: the grants table holds the separated and attached forms. Dash corpus 055 compares the walk with GNU grep on Linux."
     fields:
       method: automated-test
-      steps: "cmd: cargo test --locked --no-fail-fast -p kapsel-cli -p kapsel-host -p kapsel-check -p kapsel-analysis -p kapsel-corpus (KAPSEL_BIN set to the built kapsel): exit 0, 442 passed, 0 failed, 1 ignored, local macOS run 2026-12-11; the corpus on macOS compares with BSD grep (055 agrees), authoritative with GNU grep on the Linux CI runner"
+      steps: "cmd: cargo test --locked --no-fail-fast -p kapsel-cli -p kapsel-host -p kapsel-check -p kapsel-analysis -p kapsel-corpus (KAPSEL_BIN set to the built kapsel): exit 0, 442 passed, 0 failed, 1 ignored, local macOS run 2026-12-11; the corpus on macOS compares with BSD grep (055 agrees), authoritative with GNU grep on the Linux CI runner; ci: main c2665ee, rust.yml run 48873157227 (Rust workspace tests success: 773 passed, 0 failed, 4 ignored; corpus_agrees_with_dash ok on the Linux runner with GNU grep)"
       test-location: crates/kapsel-cli/tests/grep_filters_lines_n.rs; crates/kapsel-check/src/tests/security.rs; crates/kapsel-host/tests/builtins.rs; testdata/kapsel/corpus/055-grep-exclude-include.sh
       test-name: exclude_dir_leaves_out_build_and_dependency_directories, include_searches_only_matching_base_names, command_line_operands_match_by_name_suffix_and_bare_dot_is_kept, the_glob_values_are_never_grants, unknown_grep_flags_still_exit_2_and_name_the_new_ones, grants_review_table, unknown_flags_are_errors_listing_the_supported_set, corpus 055-grep-exclude-include.sh
     links:
@@ -684,14 +684,44 @@ artifacts:
   - id: VER-KS-044
     type: verification
     title: "lines -n prints N:text as grep -n does"
-    status: implemented
-    release: v0.4.2
+    status: verified
+    release: v0.4.1
     description: "kapsel#200. Through kapsel -c on a four-line file: the negative control lines 2:3 prints the bare lines; lines -n 2:3, lines 2:3 -n, lines -n 3:, lines -n '$', lines -n /two/,/three/ and cat f | lines -n 1:1 print N:text with the 1-based input line number, the same as grep -n t on the same file; lines -x still exits 2 and names -n as its only flag. The check stage's and the host's exact-flag tables both hold -n (xflags_tables_agree), and the plan of lines -n 1:2 f reads f only."
     fields:
       method: automated-test
-      steps: "cmd: cargo test --locked --no-fail-fast -p kapsel-cli -p kapsel-host -p kapsel-check: exit 0 within the 442 passed, 0 failed, 1 ignored run of VER-KS-043, local macOS run 2026-12-11"
+      steps: "cmd: cargo test --locked --no-fail-fast -p kapsel-cli -p kapsel-host -p kapsel-check: exit 0 within the 442 passed, 0 failed, 1 ignored run of VER-KS-043, local macOS run 2026-12-11; ci: main c2665ee, rust.yml run 48873157227 (Rust workspace tests success: 773 passed, 0 failed, 4 ignored; corpus_agrees_with_dash ok on the Linux runner with GNU grep)"
       test-location: crates/kapsel-cli/tests/grep_filters_lines_n.rs; crates/kapsel-check/src/tests/security.rs; crates/kapsel-host/tests/builtins2.rs
       test-name: lines_n_prefixes_grep_n_style_numbers, grants_review_table, xflags_tables_agree
     links:
       - type: verifies
         target: REQ-KS-071
+
+  - id: VER-KS-045
+    type: verification
+    title: "Key and cache follow XDG_CONFIG_HOME and XDG_CACHE_HOME when KAPSEL_HOME is unset"
+    status: verified
+    release: v0.4.1
+    description: "kapsel#201. Through the binary: with KAPSEL_HOME unset and both XDG variables absolute, the key is created under $XDG_CONFIG_HOME/kapsel/keys and modules under $XDG_CACHE_HOME/kapsel, and nothing under $HOME/.config or $HOME/.cache; relative XDG values are ignored (the $HOME defaults are used); KAPSEL_HOME wins over both; the XDG cache is outside every grant even with KAPSEL_HOME set, with a control write beside it that succeeds. review9 keeps checking the $HOME defaults with both XDG variables removed. Negative control: review9 without that removal fails 2 of 3 when XDG_CONFIG_HOME is set (reproduced locally on a clean target dir, 2026-12-11), which is how CI on the first push of #206 found it."
+    fields:
+      method: automated-test
+      steps: "ci: main c2665ee, rust.yml run 48873157227 (Rust workspace tests success: 773 passed, 0 failed, 4 ignored), GitHub runners set XDG_CONFIG_HOME; local: cargo test --locked -p kapsel-cli --test review9 --test xdg_dirs with XDG_CONFIG_HOME and XDG_CACHE_HOME set, clean CARGO_TARGET_DIR: 7 passed"
+      test-location: crates/kapsel-cli/tests/xdg_dirs.rs; crates/kapsel-cli/tests/review9.rs
+      test-name: xdg_dirs_hold_the_key_and_the_cache_when_kapsel_home_is_unset, relative_xdg_values_are_ignored, kapsel_home_wins_over_xdg, the_xdg_cache_is_outside_every_grant_even_with_kapsel_home_set, the_default_key_and_cache_are_denied_under_another_kapsel_home, an_existing_default_key_is_unreachable_under_another_kapsel_home
+    links:
+      - type: verifies
+        target: REQ-KS-069
+
+  - id: VER-KS-046
+    type: verification
+    title: "The three kapsel binaries build static (Linux), report the version and run a command"
+    status: implemented
+    release: v0.4.1
+    description: "Pre-tag half of REQ-KS-068. cli-build.yml on main c2665ee: x86_64-unknown-linux-musl, aarch64-unknown-linux-musl and aarch64-apple-darwin each build with --locked, the Linux binaries show no INTERP and no NEEDED entry, each prints `kapsel <workspace version>` for --version, runs `echo hello | wc -c` (6) and exits 65 on `false || true`, and is packaged as kapsel-$V-$TARGET.tar.gz. The signing half (cosign attest-blob per archive, verified before upload; SHA256SUMS.txt and its .cosign.bundle copy) runs only in the release workflow on a tag; this record moves to verified once the v0.4.1 release run completes success and `cosign verify-blob` and each binary's --version are checked against the published assets."
+    fields:
+      method: automated-test
+      steps: "ci: gh workflow run cli-build.yml --ref main, run 48874286631 on c2665ee, success; artifacts kapsel-bin-x86_64-unknown-linux-musl (10.5 MB), kapsel-bin-aarch64-unknown-linux-musl (9.6 MB), kapsel-bin-aarch64-apple-darwin (8.7 MB)"
+      test-location: .github/workflows/cli-build.yml; .github/workflows/release.yml
+      test-name: cli-build matrix steps (static check, version and smoke)
+    links:
+      - type: verifies
+        target: REQ-KS-068

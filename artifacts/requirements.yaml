@@ -579,8 +579,8 @@ artifacts:
   - id: REQ-KS-070
     type: requirement
     title: "grep -r leaves out directories by --exclude-dir and searches only files by --include"
-    status: implemented
-    release: v0.4.2
+    status: verified
+    release: v0.4.1
     description: >
       A coding agent's `grep -rn PATTERN .` in a Rust or JS workspace walks target/ and
       node_modules/ and floods the model's context (kapsel#199, from pulseengine/re, which runs
@@ -606,8 +606,8 @@ artifacts:
   - id: REQ-KS-071
     type: requirement
     title: "lines -n prefixes each selected line with its number, as grep -n does"
-    status: implemented
-    release: v0.4.2
+    status: verified
+    release: v0.4.1
     description: >
       An agent reads a range to cite `path:line` or to edit by line; without numbers it runs
       `grep -n` as well, or counts (kapsel#200, from pulseengine/re, whose read tool returns
@@ -818,7 +818,7 @@ artifacts:
   - id: REQ-KS-068
     type: requirement
     title: "Each release carries signed kapsel binaries for Linux x86_64, Linux arm64 and macOS arm64"
-    status: approved
+    status: implemented
     release: v0.4.1
     description: >
       Asked by pulseengine.eu on 2026-12-11 for re, kapsel's first outside consumer, which runs
@@ -839,7 +839,7 @@ artifacts:
   - id: REQ-KS-069
     type: requirement
     title: "Without KAPSEL_HOME, the key and the cache follow XDG_CONFIG_HOME and XDG_CACHE_HOME"
-    status: implemented
+    status: verified
     release: v0.4.1
     description: >
       Asked by pulseengine.eu on 2026-12-11 (the fleet CLI baseline expects XDG; kapsel wrote to

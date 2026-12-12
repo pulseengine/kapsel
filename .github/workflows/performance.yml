@@ -263,12 +263,14 @@ jobs:
           CHANGE=0
         fi
 
-        echo "## 📈 Performance Regression Analysis" > regression_report.md
-        echo "" >> regression_report.md
-        echo "| Metric | Baseline | PR | Change |" >> regression_report.md
-        echo "|--------|----------|----| -------|" >> regression_report.md
-        echo "| Execution Time | ${BASELINE_TIME}s | ${PR_TIME}s | ${CHANGE}% |" >> regression_report.md
-        echo "" >> regression_report.md
+        {
+          echo "## 📈 Performance Regression Analysis"
+          echo ""
+          echo "| Metric | Baseline | PR | Change |"
+          echo "|--------|----------|----| -------|"
+          echo "| Execution Time | ${BASELINE_TIME}s | ${PR_TIME}s | ${CHANGE}% |"
+          echo ""
+        } > regression_report.md
 
         # Check for significant regression (>5% slower)
         if (( $(echo "$CHANGE > 5" | bc -l) )); then

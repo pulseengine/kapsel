@@ -91,6 +91,7 @@ jobs:
     - name: Open or update the macOS issue
       run: |
         title='macOS (advisory): Component Build & Test is red or did not run'
+        # shellcheck disable=SC2016 # the backticks are Markdown, not command substitution
         body=$(printf '`Component Build & Test (macOS)` ended `%s` on %s (event `%s`).\n\nRun: %s\n\nA cancelled job with no steps means no hosted macOS runner picked it up. macOS does not gate merges (owner decision macos-off-gate, 2026-12-10).\n' "$RESULT" "$SHA" "$EVENT" "$RUN_URL")
         n=$(gh issue list --state open --search "in:title macOS advisory Component Build" --json number,title \
           --jq '.[] | select(.title == "macOS (advisory): Component Build & Test is red or did not run") | .number' | head -n1)

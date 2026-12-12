@@ -203,6 +203,32 @@ jobs:
         test -f LICENSE || { echo "::error::LICENSE missing"; status=1; }
         exit $status
 
+    - name: actionlint, with shellcheck, over every workflow (#202)
+      run: |
+        # actionlint skips run: scripts when the shellcheck binary is missing,
+        # so its absence fails the step.
+        command -v shellcheck
+        V=1.7.12
+        SUM=8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        D="$RUNNER_TEMP/actionlint"
+        mkdir -p "$D"
+        curl -fsSL -o "$D/a.tar.gz" "https://github.com/rhysd/actionlint/releases/download/v${V}/actionlint_${V}_linux_amd64.tar.gz"
+        echo "$SUM  $D/a.tar.gz" | sha256sum -c -
+        tar -xzf "$D/a.tar.gz" -C "$D" actionlint
+        # Planted control: an unquoted variable must fail the lint with exit 1
+        # (exit 3 is a fatal error, not a finding).
+        mkdir -p "$D/plant/.github/workflows"
+        git -C "$D/plant" init -q
+        # shellcheck disable=SC2016 # the plant must contain the literal $HOME
+        printf 'on: push\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo $HOME >> $GITHUB_ENV\n' > "$D/plant/.github/workflows/p.yml"
+        rc=0
+        (cd "$D/plant" && "$D/actionlint" -oneline) || rc=$?
+        if [ "$rc" -ne 1 ]; then
+          echo "::error::actionlint on the planted SC2086 workflow exited $rc, expected 1"
+          exit 1
+        fi
+        "$D/actionlint" -oneline
+
     - name: No Go or Python sources (REQ-KS-041, REQ-KS-064)
       run: |
         found=$(git ls-files '*.go' '*.py')

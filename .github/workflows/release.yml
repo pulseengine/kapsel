@@ -243,8 +243,8 @@ jobs:
         ls -lh ./file_ops_component_aot.wasm
 
         echo "Size comparison:"
-        echo "  Regular WASM: $(ls -lh file_ops_component.wasm | awk '{print $5}')"
-        echo "  AOT-embedded: $(ls -lh file_ops_component_aot.wasm | awk '{print $5}')"
+        echo "  Regular WASM: $(du -h file_ops_component.wasm | cut -f1)"
+        echo "  AOT-embedded: $(du -h file_ops_component_aot.wasm | cut -f1)"
 
     - name: Equivalence with the TinyGo v0.2.2 artifact (blocks the release)
       # Both assets run the whole corpus against the released v0.2.2
@@ -331,33 +331,31 @@ jobs:
         IMAGE_AOT_LATEST="${REGISTRY}/${IMAGE_NAME}:latest-aot"
         MEDIA=application/vnd.wasm.component.layer.v1+wasm
 
-        SIGN_REFS=""
-        VERIFY_REFS=""
-        for NAME in "${IMAGE_NAME}"; do
-          REF="${REGISTRY}/${NAME}"
+        REF="${REGISTRY}/${IMAGE_NAME}"
 
-          echo "Publishing regular WASM component to ${REF}:${TAG}"
-          oras push "${REF}:${TAG}" \
-            --artifact-type "${MEDIA}" \
-            "file_ops_component.wasm:${MEDIA}"
-          oras tag "${REF}:${TAG}" latest
+        echo "Publishing regular WASM component to ${REF}:${TAG}"
+        oras push "${REF}:${TAG}" \
+          --artifact-type "${MEDIA}" \
+          "file_ops_component.wasm:${MEDIA}"
+        oras tag "${REF}:${TAG}" latest
 
-          echo "Publishing AOT-embedded WASM component to ${REF}:${TAG}-aot"
-          oras push "${REF}:${TAG}-aot" \
-            --artifact-type "${MEDIA}" \
-            "file_ops_component_aot.wasm:${MEDIA}"
-          oras tag "${REF}:${TAG}-aot" latest-aot
+        echo "Publishing AOT-embedded WASM component to ${REF}:${TAG}-aot"
+        oras push "${REF}:${TAG}-aot" \
+          --artifact-type "${MEDIA}" \
+          "file_ops_component_aot.wasm:${MEDIA}"
+        oras tag "${REF}:${TAG}-aot" latest-aot
 
-          SIGN_REFS="${SIGN_REFS} ${REF}:${TAG} ${REF}:latest ${REF}:${TAG}-aot ${REF}:latest-aot"
-          VERIFY_REFS="${VERIFY_REFS} ${REF}:${TAG} ${REF}:${TAG}-aot"
-        done
+        SIGN_REFS="${REF}:${TAG} ${REF}:latest ${REF}:${TAG}-aot ${REF}:latest-aot"
+        VERIFY_REFS="${REF}:${TAG} ${REF}:${TAG}-aot"
 
-        echo "IMAGE_TAG=${IMAGE_TAG}" >> $GITHUB_ENV
-        echo "IMAGE_LATEST=${IMAGE_LATEST}" >> $GITHUB_ENV
-        echo "IMAGE_AOT_TAG=${IMAGE_AOT_TAG}" >> $GITHUB_ENV
-        echo "IMAGE_AOT_LATEST=${IMAGE_AOT_LATEST}" >> $GITHUB_ENV
-        echo "SIGN_REFS=${SIGN_REFS# }" >> $GITHUB_ENV
-        echo "VERIFY_REFS=${VERIFY_REFS# }" >> $GITHUB_ENV
+        {
+          echo "IMAGE_TAG=${IMAGE_TAG}"
+          echo "IMAGE_LATEST=${IMAGE_LATEST}"
+          echo "IMAGE_AOT_TAG=${IMAGE_AOT_TAG}"
+          echo "IMAGE_AOT_LATEST=${IMAGE_AOT_LATEST}"
+          echo "SIGN_REFS=${SIGN_REFS}"
+          echo "VERIFY_REFS=${VERIFY_REFS}"
+        } >> "$GITHUB_ENV"
 
     - name: Sign OCI Image with Cosign
       run: |
@@ -537,31 +535,33 @@ jobs:
           TAG="$RELEASE_TAG"
         fi
 
-        echo "## 🚀 Release Summary" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo "### 📦 Published Artifacts" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo "**Regular WASM Component:**" >> $GITHUB_STEP_SUMMARY
-        echo "- **File**: \`file_ops_component.wasm\` ($(ls -lh file_ops_component.wasm | awk '{print $5}'))" >> $GITHUB_STEP_SUMMARY
-        echo "- **OCI Artifact**: \`${IMAGE_TAG}\`" >> $GITHUB_STEP_SUMMARY
-        echo "- **OCI Artifact (latest)**: \`${IMAGE_LATEST}\`" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo "**AOT-Embedded WASM Component:**" >> $GITHUB_STEP_SUMMARY
-        echo "- **File**: \`file_ops_component_aot.wasm\` ($(ls -lh file_ops_component_aot.wasm | awk '{print $5}'))" >> $GITHUB_STEP_SUMMARY
-        echo "- **OCI Artifact**: \`${IMAGE_AOT_TAG}\`" >> $GITHUB_STEP_SUMMARY
-        echo "- **OCI Artifact (latest)**: \`${IMAGE_AOT_LATEST}\`" >> $GITHUB_STEP_SUMMARY
-        echo "- **Platforms**: Linux x64/ARM64, macOS x64/ARM64, Windows x64, Pulley64 (compiled by wasmtime ${WASMTIME_VERSION}; loads only in that version)" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo "### 🔐 Security" >> $GITHUB_STEP_SUMMARY
-        echo "- ✅ All OCI artifacts signed with Cosign (keyless OIDC)" >> $GITHUB_STEP_SUMMARY
-        echo "- ✅ SLSA provenance attestation for all variants" >> $GITHUB_STEP_SUMMARY
-        echo "- ✅ SHA256 checksums provided for all files" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
-        echo "### 🔗 Links" >> $GITHUB_STEP_SUMMARY
-        echo "- [Download WASM (Regular)](https://github.com/${{ github.repository }}/releases/tag/${TAG})" >> $GITHUB_STEP_SUMMARY
-        echo "- [Download WASM (AOT)](https://github.com/${{ github.repository }}/releases/tag/${TAG})" >> $GITHUB_STEP_SUMMARY
-        echo "- [Pull OCI (Regular)](${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${TAG})" >> $GITHUB_STEP_SUMMARY
-        echo "- [Pull OCI (AOT)](${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${TAG}-aot)" >> $GITHUB_STEP_SUMMARY
+        {
+          echo "## 🚀 Release Summary"
+          echo ""
+          echo "### 📦 Published Artifacts"
+          echo ""
+          echo "**Regular WASM Component:**"
+          echo "- **File**: \`file_ops_component.wasm\` ($(du -h file_ops_component.wasm | cut -f1))"
+          echo "- **OCI Artifact**: \`${IMAGE_TAG}\`"
+          echo "- **OCI Artifact (latest)**: \`${IMAGE_LATEST}\`"
+          echo ""
+          echo "**AOT-Embedded WASM Component:**"
+          echo "- **File**: \`file_ops_component_aot.wasm\` ($(du -h file_ops_component_aot.wasm | cut -f1))"
+          echo "- **OCI Artifact**: \`${IMAGE_AOT_TAG}\`"
+          echo "- **OCI Artifact (latest)**: \`${IMAGE_AOT_LATEST}\`"
+          echo "- **Platforms**: Linux x64/ARM64, macOS x64/ARM64, Windows x64, Pulley64 (compiled by wasmtime ${WASMTIME_VERSION}; loads only in that version)"
+          echo ""
+          echo "### 🔐 Security"
+          echo "- ✅ All OCI artifacts signed with Cosign (keyless OIDC)"
+          echo "- ✅ SLSA provenance attestation for all variants"
+          echo "- ✅ SHA256 checksums provided for all files"
+          echo ""
+          echo "### 🔗 Links"
+          echo "- [Download WASM (Regular)](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG})"
+          echo "- [Download WASM (AOT)](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG})"
+          echo "- [Pull OCI (Regular)](${REGISTRY}/${IMAGE_NAME}:${TAG})"
+          echo "- [Pull OCI (AOT)](${REGISTRY}/${IMAGE_NAME}:${TAG}-aot)"
+        } >> "$GITHUB_STEP_SUMMARY"
 
   # macos.yml runs the macOS leg on macos-15-intel while the hosted arm64 pool
   # is short (owner, 2026-12-03). This job keeps one arm64 check, at release

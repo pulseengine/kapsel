@@ -243,17 +243,19 @@ jobs:
 
     - name: Security Configuration Check
       run: |
-        echo "## 🔒 Security Configuration Status" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
+        {
+          echo "## 🔒 Security Configuration Status"
+          echo ""
 
-        # Check for security-related files
-        echo "### Security Files" >> $GITHUB_STEP_SUMMARY
-        echo "- Security Policy: $([ -f SECURITY.md ] && echo '✅' || echo '❌')" >> $GITHUB_STEP_SUMMARY
-        echo "- Code of Conduct: $([ -f CODE_OF_CONDUCT.md ] && echo '✅' || echo '❌')" >> $GITHUB_STEP_SUMMARY
-        echo "- License: $([ -f LICENSE ] && echo '✅' || echo '❌')" >> $GITHUB_STEP_SUMMARY
-        echo "" >> $GITHUB_STEP_SUMMARY
+          # Check for security-related files
+          echo "### Security Files"
+          echo "- Security Policy: $([ -f SECURITY.md ] && echo '✅' || echo '❌')"
+          echo "- Code of Conduct: $([ -f CODE_OF_CONDUCT.md ] && echo '✅' || echo '❌')"
+          echo "- License: $([ -f LICENSE ] && echo '✅' || echo '❌')"
+          echo ""
 
-        echo "### Workflow Security" >> $GITHUB_STEP_SUMMARY
-        echo "- Dependabot: $([ -f .github/dependabot.yml ] && echo '✅' || echo '❌')" >> $GITHUB_STEP_SUMMARY
-        echo "- Security Scanning: ✅ Enabled" >> $GITHUB_STEP_SUMMARY
-        echo "- Dependency Updates: ✅ Automated" >> $GITHUB_STEP_SUMMARY
+          echo "### Workflow Security"
+          echo "- Dependabot: $([ -f .github/dependabot.yml ] && echo '✅' || echo '❌')"
+          echo "- Security Scanning: ✅ Enabled"
+          echo "- Dependency Updates: ✅ Automated"
+        } >> "$GITHUB_STEP_SUMMARY"

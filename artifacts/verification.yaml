@@ -714,9 +714,9 @@ artifacts:
   - id: VER-KS-046
     type: verification
     title: "The three kapsel binaries build static (Linux), report the version and run a command"
-    status: implemented
+    status: verified
     release: v0.4.1
-    description: "Pre-tag half of REQ-KS-068. cli-build.yml on main c2665ee: x86_64-unknown-linux-musl, aarch64-unknown-linux-musl and aarch64-apple-darwin each build with --locked, the Linux binaries show no INTERP and no NEEDED entry, each prints `kapsel <workspace version>` for --version, runs `echo hello | wc -c` (6) and exits 65 on `false || true`, and is packaged as kapsel-$V-$TARGET.tar.gz. The signing half (cosign attest-blob per archive, verified before upload; SHA256SUMS.txt and its .cosign.bundle copy) runs only in the release workflow on a tag; this record moves to verified once the v0.4.1 release run completes success and `cosign verify-blob` and each binary's --version are checked against the published assets."
+    description: "Pre-tag half of REQ-KS-068. cli-build.yml on main c2665ee: x86_64-unknown-linux-musl, aarch64-unknown-linux-musl and aarch64-apple-darwin each build with --locked, the Linux binaries show no INTERP and no NEEDED entry, each prints `kapsel <workspace version>` for --version, runs `echo hello | wc -c` (6) and exits 65 on `false || true`, and is packaged as kapsel-$V-$TARGET.tar.gz. The signing half (cosign attest-blob per archive, verified before upload; SHA256SUMS.txt and its .cosign.bundle copy) runs only in the release workflow on a tag; this record moves to verified once the v0.4.1 release run completes success and `cosign verify-blob` and each binary's --version are checked against the published assets. Release run 48894912337 on v0.4.1 completed success; checked locally 2026-12-12: cosign verify-blob of SHA256SUMS.txt under both bundle names, verify-blob-attestation (slsaprovenance) of each archive, shasum -c of all three archives, the Linux binaries static (file: static-pie x86_64, statically linked aarch64), and the macOS binary prints kapsel 0.4.1."
     fields:
       method: automated-test
       steps: "ci: gh workflow run cli-build.yml --ref main, run 48874286631 on c2665ee, success; artifacts kapsel-bin-x86_64-unknown-linux-musl (10.5 MB), kapsel-bin-aarch64-unknown-linux-musl (9.6 MB), kapsel-bin-aarch64-apple-darwin (8.7 MB)"

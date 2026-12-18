@@ -3,8 +3,9 @@ name: macOS (advisory)
 # Hosted macOS is not a merge gate (owner decision macos-off-gate,
 # 2026-12-10): hosted macOS runners queue for hours org-wide, so Linux gates
 # merges and this workflow runs on push to main, nightly and on demand. A
-# failed or cancelled macOS job (a cancelled job with no steps is a runner
-# that never arrived) opens an issue, or comments on the open one. If
+# macOS job that ends in anything but success (a cancelled or abandoned job
+# with no steps is a runner that never arrived) opens an issue, or comments on
+# the open one. If
 # macOS-only regressions show up often in those issues, the decision goes
 # back to the owner.
 
@@ -75,7 +76,9 @@ jobs:
   report:
     name: Report a red or missing macOS run
     needs: [component-macos]
-    if: always() && (needs.component-macos.result == 'failure' || needs.component-macos.result == 'cancelled')
+    # Anything but success: a job no runner picked up can end `abandoned`, which
+    # is neither failure nor cancelled.
+    if: always() && needs.component-macos.result != 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -92,7 +95,7 @@ jobs:
       run: |
         title='macOS (advisory): Component Build & Test is red or did not run'
         # shellcheck disable=SC2016 # the backticks are Markdown, not command substitution
-        body=$(printf '`Component Build & Test (macOS)` ended `%s` on %s (event `%s`).\n\nRun: %s\n\nA cancelled job with no steps means no hosted macOS runner picked it up. macOS does not gate merges (owner decision macos-off-gate, 2026-12-10).\n' "$RESULT" "$SHA" "$EVENT" "$RUN_URL")
+        body=$(printf '`Component Build & Test (macOS)` ended `%s` on %s (event `%s`).\n\nRun: %s\n\nA cancelled or abandoned job with no steps means no hosted macOS runner picked it up. macOS does not gate merges (owner decision macos-off-gate, 2026-12-10).\n' "$RESULT" "$SHA" "$EVENT" "$RUN_URL")
         n=$(gh issue list --state open --search "in:title macOS advisory Component Build" --json number,title \
           --jq '.[] | select(.title == "macOS (advisory): Component Build & Test is red or did not run") | .number' | head -n1)
         if [ -n "$n" ]; then

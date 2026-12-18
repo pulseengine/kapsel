@@ -32,7 +32,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: never
   # scripts/install-wasmtime.sh pins the binary and its sha256.
-  WASMTIME_VERSION: "50.0.3"
+  WASMTIME_VERSION: "51.0.2"
 
 # A new push to a pull request cancels its older run; main, tags and releases
 # are never cancelled (fleet hosted-runner queue, 2026-11-28).

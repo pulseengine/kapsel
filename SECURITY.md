@@ -71,7 +71,7 @@ cosign verify-attestation --type slsaprovenance \
 - **Pin specific digests or tags** rather than `latest`
 - **Load AOT code only with the matching wasmtime**: the `aot-*` sections of
   `file_ops_component_aot.wasm` are wasmtime-precompiled code and load only in
-  the version that compiled them (50.0.3 from v0.3.0)
+  the version that compiled them (50.0.3 for v0.3.0 to v0.4.1, 51.0.2 after that)
 
 ### For Contributors
 

@@ -10,7 +10,7 @@
 # test rebuilds the v0.2.2 asset byte for byte from its parts.
 #
 # A .cwasm loads only in the wasmtime version that compiled it, so the
-# version is pinned: set WASMTIME_VERSION (e.g. 50.0.3) and the script fails
+# version is pinned: set WASMTIME_VERSION (e.g. 51.0.2) and the script fails
 # unless `wasmtime --version` reports exactly that.
 set -euo pipefail
 

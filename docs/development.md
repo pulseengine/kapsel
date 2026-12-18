@@ -24,7 +24,7 @@ cargo build --locked -p kapsel-fileops --target wasm32-wasip2 --release
 
 It imports WASI 0.2.12 (including `wasi:cli/exit` `exit-with-code`), so it
 needs wasmtime 46.0.0 or later. `scripts/install-wasmtime.sh` installs the
-pinned 50.0.3, checked by sha256.
+pinned 51.0.2, checked by sha256.
 
 ### Equivalence with the TinyGo release
 
@@ -44,7 +44,7 @@ AOT-embedded asset.
 ### AOT-embedded component
 
 ```sh
-WASMTIME_VERSION=50.0.3 scripts/build-aot.sh \
+WASMTIME_VERSION=51.0.2 scripts/build-aot.sh \
   target/wasm32-wasip2/release/kapsel-fileops.wasm file_ops_component_aot.wasm
 ```
 

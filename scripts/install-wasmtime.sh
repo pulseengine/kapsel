@@ -3,21 +3,21 @@
 # under GitHub Actions, put DIR on PATH for the following steps:
 #   scripts/install-wasmtime.sh [DIR]
 #
-# 50.0.3 is the version rules_wasm_component registers (MODULE.bazel,
+# Keep this equal to the version rules_wasm_component registers (its MODULE.bazel,
 # checksums/tools/wasmtime.json, same sha256 values). Components built by
 # Rust 1.100 for wasm32-wasip2 import wasi:cli/exit@0.2.12 exit-with-code and
 # need wasmtime >= 46.0.0 (ordeal#309). The AOT code in
 # file_ops_component_aot.wasm is compiled by this version and loads only in it.
 set -euo pipefail
 
-VERSION=50.0.3
+VERSION=51.0.2
 dir=${1:-${RUNNER_TEMP:?set RUNNER_TEMP or pass DIR}/wasmtime}
 
 case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64)  plat=x86_64-linux;  sum=c59133a9334e96eaca5e26f0d4c35199bfe43ab34049aa254ef4b47af1361476 ;;
-  Linux-aarch64) plat=aarch64-linux; sum=c6aabff1e38536c05b0cb90d60a6a93770f3c49bacd5f7881653bc2c41263268 ;;
-  Darwin-arm64)  plat=aarch64-macos; sum=b16fc3c60341fb20b85adb3ba04549eeb3e99b9e56a6d317a142584c07a505d4 ;;
-  Darwin-x86_64) plat=x86_64-macos;  sum=e932d811801e6d7646683b59cfb3b30e292049dbe04f26e324eb6f6a069b927b ;;
+  Linux-x86_64)  plat=x86_64-linux;  sum=e612cc8230a5c48671944e35d5f49ebe485c4280ab5caed201ec52b6e5f6ebfe ;;
+  Linux-aarch64) plat=aarch64-linux; sum=fdf4d72d805860fe370c1f97d4ff92558525f817a58d0f0020add8479bc6f875 ;;
+  Darwin-arm64)  plat=aarch64-macos; sum=69412c86047507c7d450f50e225f2ef5225b1b6488243e028d82e20a7445e601 ;;
+  Darwin-x86_64) plat=x86_64-macos;  sum=510bc1f89269edaeac11f2d030cc90fe72775f8a854eb0b80ac3f82823390d5e ;;
   *) echo "no pinned wasmtime $VERSION for $(uname -s)-$(uname -m)" >&2; exit 1 ;;
 esac
 

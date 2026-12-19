@@ -24,6 +24,7 @@ jobs:
   security-scan:
     name: Security Vulnerability Scan
     runs-on: ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","linux","x64","rust-cpu"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 45
     permissions:
       contents: read
       security-events: write
@@ -114,6 +115,7 @@ jobs:
   dependency-check:
     name: Dependency Security Check
     runs-on: ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","linux","x64","rust-cpu"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 30
 
     steps:
     - name: Checkout code
@@ -147,6 +149,7 @@ jobs:
   supply-chain-security:
     name: Supply Chain Security
     runs-on: ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","linux","x64","rust-cpu"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 30
 
     steps:
     - name: Checkout code
@@ -199,6 +202,7 @@ jobs:
   security-policy:
     name: Security Policy Compliance
     runs-on: ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('["self-hosted","linux","x64","light"]') || 'ubuntu-24.04' }}
+    timeout-minutes: 30
 
     steps:
     - name: Checkout code
@@ -210,7 +214,9 @@ jobs:
         toolchain: "1.100.0"
 
     - name: Check no fork PR reaches a self-hosted runner
-      run: cargo run --locked --quiet -p kapsel-scan -- --rule fork-guard
+      # +1.100.0 skips rust-toolchain.toml, whose wasm32-wasip2 target this scan
+      # does not need: downloading it here stalled for 6 hours on 2026-12-18.
+      run: cargo +1.100.0 run --locked -p kapsel-scan -- --rule fork-guard
 
     - name: Check Security Policy
       run: |

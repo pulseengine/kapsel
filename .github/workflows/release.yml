@@ -96,6 +96,8 @@ jobs:
     name: Build & Release WASM Component
     # Stays on hosted: id-token signing and the gh-fetched oracle, as before.
     runs-on: ubuntu-24.04
+    # 468 s was the slowest of 6 successful releases.
+    timeout-minutes: 60
     # Waits for the bundle build; runs when it passed, or was skipped because
     # the ref is not a v* tag. A failed bundle build or binary build stops the
     # release here, before any push.
@@ -563,9 +565,7 @@ jobs:
           echo "- [Pull OCI (AOT)](${REGISTRY}/${IMAGE_NAME}:${TAG}-aot)"
         } >> "$GITHUB_STEP_SUMMARY"
 
-  # macos.yml runs the macOS leg on macos-15-intel while the hosted arm64 pool
-  # is short (owner, 2026-12-03). This job keeps one arm64 check, at release
-  # time only: the published assets run on Apple silicon. It runs after the
+  # The published assets run on Apple silicon. This job runs after the
   # upload, so a stuck arm64 queue does not hold the release back.
   arm64-smoke:
     name: Released assets run on macOS arm64

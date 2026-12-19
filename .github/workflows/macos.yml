@@ -29,10 +29,9 @@ jobs:
   component-macos:
     name: Component Build & Test (macOS)
     # Stays on hosted: macOS, and the oracle is fetched with gh.
-    # Runs on macos-15-intel while the hosted arm64 pool is short (owner,
-    # 2026-12-03); set it back to macos-latest once it recovers. release.yml
-    # keeps an arm64 smoke test of the released assets.
-    runs-on: macos-15-intel
+    # arm64 since 2026-12-19 (owner decision 20261218T130736-f5c04a); Intel
+    # macOS is no longer covered.
+    runs-on: macos-latest
     timeout-minutes: 45
     steps:
     - name: Checkout code

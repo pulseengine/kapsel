@@ -34,19 +34,18 @@ jobs:
   performance-benchmark:
     name: Performance Benchmark (${{ matrix.os }})
     # Stays on hosted: sudo dpkg/brew + macOS matrix; smithy has none of these.
-    # macos-latest runs on macos-15-intel while the hosted arm64 pool is short
-    # (owner, 2026-12-03); revert runner with macos.yml.
-    runs-on: ${{ matrix.runner }}
+    # macos-latest is arm64 since 2026-12-19 (owner decision
+    # 20261218T130736-f5c04a); earlier macOS numbers are from Intel and not
+    # comparable.
+    runs-on: ${{ matrix.os }}
+    # 127 s was the slowest of 12 successful runs.
+    timeout-minutes: 20
     permissions:
       contents: read
       pull-requests: write
     strategy:
       matrix:
-        include:
-        - os: ubuntu-24.04
-          runner: ubuntu-24.04
-        - os: macos-latest
-          runner: macos-15-intel
+        os: [ubuntu-24.04, macos-latest]
 
     steps:
     - name: Checkout code
@@ -62,13 +61,13 @@ jobs:
       run: scripts/install-wasmtime.sh
 
     - name: Install hyperfine
+      timeout-minutes: 5
       run: |
         if [[ "${{ matrix.os }}" == "ubuntu-24.04" ]]; then
           curl -fsSLo hyperfine.deb https://github.com/sharkdp/hyperfine/releases/download/v1.18.0/hyperfine_1.18.0_amd64.deb
           sudo dpkg -i hyperfine.deb
         elif [[ "${{ matrix.os }}" == "macos-latest" ]]; then
-          # Prebuilt: on macos-15-intel brew has no bottle for a dependency and
-          # compiles LLVM from source until the job times out.
+          # Prebuilt: brew can compile a dependency from source for hours.
           case "$(uname -m)" in
             x86_64) T=x86_64-apple-darwin; SHA=f58d0b90993fadfa122a351428c469ce24afef3865f027f0e6e86f0830d088f1 ;;
             arm64) T=aarch64-apple-darwin; SHA=8ee7067016620447c9d2d6234ec9a4680f958b7ad983549b56334668f63075b5 ;;
@@ -157,6 +156,7 @@ jobs:
     name: Resource Usage Profiling
     # Stays on hosted: /usr/bin/time -v from apt; not installed on smithy.
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
 
     steps:
     - name: Checkout code
@@ -200,6 +200,7 @@ jobs:
     name: Performance Regression Detection
     # Stays on hosted: sudo dpkg/apt-get; not available on smithy.
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
@@ -319,3 +320,35 @@ jobs:
               });
             }
           }
+
+  # As in macos.yml: one open issue collects every red or missing benchmark run.
+  report:
+    name: Report a red or missing benchmark run
+    needs: [performance-benchmark, resource-profiling]
+    # Anything but success, including a job no runner picked up.
+    if: always() && (needs.performance-benchmark.result != 'success' || needs.resource-profiling.result != 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BENCHMARK: ${{ needs.performance-benchmark.result }}
+      PROFILING: ${{ needs.resource-profiling.result }}
+      EVENT: ${{ github.event_name }}
+      SHA: ${{ github.sha }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+    - name: Open or update the benchmark issue
+      run: |
+        title='Performance Monitoring (advisory): a benchmark job is red or did not run'
+        # shellcheck disable=SC2016 # the backticks are Markdown, not command substitution
+        body=$(printf '`Performance Benchmark` (Linux and macOS together) ended `%s` and `Resource Usage Profiling` ended `%s` on %s (event `%s`).\n\nRun: %s\n\nA cancelled or abandoned job with no steps means no hosted runner picked it up. The benchmarks do not gate merges.\n' "$BENCHMARK" "$PROFILING" "$SHA" "$EVENT" "$RUN_URL")
+        n=$(gh issue list --state open --search "in:title Performance Monitoring advisory benchmark" --json number,title \
+          --jq '.[] | select(.title == "Performance Monitoring (advisory): a benchmark job is red or did not run") | .number' | head -n1)
+        if [ -n "$n" ]; then
+          gh issue comment "$n" --body "$body"
+        else
+          gh issue create --title "$title" --body "$body"
+        fi

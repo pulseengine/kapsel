@@ -67,7 +67,17 @@ jobs:
           curl -fsSLo hyperfine.deb https://github.com/sharkdp/hyperfine/releases/download/v1.18.0/hyperfine_1.18.0_amd64.deb
           sudo dpkg -i hyperfine.deb
         elif [[ "${{ matrix.os }}" == "macos-latest" ]]; then
-          brew install hyperfine
+          # Prebuilt: on macos-15-intel brew has no bottle for a dependency and
+          # compiles LLVM from source until the job times out.
+          case "$(uname -m)" in
+            x86_64) T=x86_64-apple-darwin; SHA=f58d0b90993fadfa122a351428c469ce24afef3865f027f0e6e86f0830d088f1 ;;
+            arm64) T=aarch64-apple-darwin; SHA=8ee7067016620447c9d2d6234ec9a4680f958b7ad983549b56334668f63075b5 ;;
+            *) echo "unsupported arch: $(uname -m)" >&2; exit 1 ;;
+          esac
+          curl -fsSLo hyperfine.tar.gz "https://github.com/sharkdp/hyperfine/releases/download/v1.20.0/hyperfine-v1.20.0-$T.tar.gz"
+          echo "$SHA  hyperfine.tar.gz" | shasum -a 256 -c -
+          tar -xzf hyperfine.tar.gz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/hyperfine-v1.20.0-$T" >> "$GITHUB_PATH"
         fi
 
     - name: Build component and host AOT code

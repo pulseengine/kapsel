@@ -22,7 +22,8 @@ rules_wasm_component, are in [kapsel#140](https://github.com/pulseengine/kapsel/
 | v0.4.0 | **wider and granted**: the wider shell subset, grants from zwinger, the `||` status model in ordeal | REQ-KS-023, 027, 029 |
 | v0.4.1 | **installable, for re**: signed binaries for Linux x86_64, Linux arm64 and macOS arm64, `--version`, XDG paths, `grep -r --exclude-dir/--include`, `lines -n` | REQ-KS-068 to 071 |
 | v0.4.2 | **patch**: wasmtime 51.0.2 (RUSTSEC-2026-0691, -0692, -0693) and ecdsa 0.17.1; no new features | none |
-| v0.5.0 | **composed and native**: the `command` WIT, wasmtime and kiln differential, the playground, allowlisted native tools, git through the broker, kapsel in CI | REQ-KS-024, 026, 028, 030 to 035 |
+| v0.5.0 | **native on wasmtime**: native tools from an allowlist, `--status-fd`, Bazel file_ops on kapsel, the `command` WIT | REQ-KS-024, 030 to 032, 067, 072 |
+| v0.6.0 | **composed and on kiln**: kapsel on kiln, wasmtime and kiln differential, git through the broker, wrapper commands, kapsel in CI, the playground with a granted directory | REQ-KS-026, 028, 033 to 035 |
 | v1.0.0 | **protected**: every kapsel step earns the word | REQ-KS-040, 041 |
 | backlog | gale and synth, Bazel under kapsel, the second batch of built-ins | REQ-KS-050 to 052 |
 
@@ -55,17 +56,27 @@ Owner decision 2026-12-04: v0.4.0 ships the wider subset, the grants from zwinge
 
 **Stretch target:** the workflow scanner accepts at least half of the fleet's run: blocks that use no native tool, up from 56 of 2,977 in v0.3.0. The measure is the scanner report on the v0.3.0 snapshot. Measured on 2026-12-05 at ca613a1: of the 2,908 shell blocks, 450 have no KS-R009 finding (no native tool), and 89 of those plan, 20%; the target of 225 is not met. Among the 361 refused blocks of the 450, the most frequent causes, counted once per block, are compound redirects (83), a refused word inside `${x:-word}` (74), bash parameter forms (60), `set -euo pipefail` (KS-R005, 56) and syntax after an unsupported construct (52).
 
-### v0.5.0: composed and native
-- **Browser playground** (REQ-KS-028, owner 2026-11-28; moved from v0.4.0 on 2026-12-04): stage 1 check-only, stage 2 runs against OPFS or a directory the user picks, which becomes the only grant. Published from each release tag; hosting agreed with pulseengine.eu. Stage 1, the playground's first version (owner, 2026-12-05), is the signed release asset kapsel-check-web.tar.gz (REQ-KS-067, kapsel#185, [check-web.md](check-web.md)).
-- **The `command` WIT** (REQ-KS-024, DD-KS-006; moved from v0.4.0): built-ins move out of the host into composed components.
-- **Differential wasmtime and kiln** over a pinned corpus (REQ-KS-026, DD-KS-015; moved from v0.4.0), with zero disagreements on the corpus.
+### v0.5.0: native on wasmtime
+Goal: an agent's commands run through kapsel on wasmtime, and native tools run only from kapsel's allowlist. Scope set on 2026-12-22; what moved is under v0.6.0.
 - **native-exec on wasmtime** (REQ-KS-030), matching kiln's SR-130, plus the per-tool host profile schema (REQ-KS-031, DD-KS-008, DD-KS-009).
 - **Per-child Landlock** on Linux (REQ-KS-032).
+- **`--status-fd N`**: kapsel's own outcome on a channel the command cannot write (REQ-KS-072).
+- **Bazel's file_ops toolchain on kapsel** (FEAT-KS-012, DD-KS-011).
+- **The `command` WIT** (REQ-KS-024, DD-KS-006; moved from v0.4.0): built-ins move out of the host into composed components.
+- **Browser playground, stage 1**, the check-only version (owner, 2026-12-05): the signed release asset kapsel-check-web.tar.gz (REQ-KS-067, kapsel#185, [check-web.md](check-web.md)).
+
+**Stretch target:** no native child receives an env name outside its profile. The measure is the host's refusal log.
+
+### v0.6.0: composed and on kiln
+Moved from v0.5.0 on 2026-12-22.
+- **kapsel on kiln** (FEAT-KS-041): waits for kiln v0.10.0, because kiln's host programs for kapsel come after that release (owner, 2026-12-22).
+- **Differential wasmtime and kiln** over a pinned corpus (REQ-KS-026, DD-KS-015), with zero disagreements on the corpus.
 - **The git broker** (REQ-KS-033, DD-KS-010).
 - **Wrappers** checked as what they wrap (REQ-KS-034).
 - **`shell: kapsel {0}`** under zwinger in kapsel's and zwinger's CI (REQ-KS-035, DD-KS-016).
+- **Browser playground, stage 2** (REQ-KS-028, owner 2026-11-28): runs against OPFS or a directory the user picks, which becomes the only grant. Published from each release tag; hosting agreed with pulseengine.eu.
 
-**Stretch target:** every git write in kapsel's and zwinger's CI goes through the broker, and no native child receives an env name outside its profile. The measure is the broker log against the git object count, and the host's refusal log.
+**Stretch target:** every git write in kapsel's and zwinger's CI goes through the broker. The measure is the broker log against the git object count.
 
 ### v1.0.0: protected
 - **The five conditions** for a protected step (REQ-KS-040, DD-KS-017).

@@ -173,7 +173,7 @@ artifacts:
     type: feature
     title: "git through the broker"
     status: approved
-    release: v0.5.0
+    release: v0.6.0
     description: "Agents use git normally while only a broker writes .git and signs commits."
     fields:
       phase: phase-2
@@ -189,7 +189,7 @@ artifacts:
     type: feature
     title: "kapsel as a GitHub Actions shell (Phase 2)"
     status: approved
-    release: v0.5.0
+    release: v0.6.0
     description: "Workflow steps run through kapsel under zwinger."
     fields:
       phase: phase-2

@@ -439,7 +439,7 @@ artifacts:
     type: requirement
     title: "wasmtime and kiln agree on the whole corpus"
     status: approved
-    release: v0.5.0
+    release: v0.6.0
     description: >
       Every corpus script runs on wasmtime and on kiln (meld-fused, meld pinned). Any difference,
       errno differences included, is a failure. The corpus is published as a release asset with
@@ -473,7 +473,7 @@ artifacts:
     type: requirement
     title: "A browser playground runs kapsel against a directory the user grants"
     status: approved
-    release: v0.5.0
+    release: v0.6.0
     description: >
       A web page shows kapsel in action with the same parser, check stage, compiler and host,
       compiled to WebAssembly and loaded with jco (owner, 2026-11-28). Stage 1 is check-only: a
@@ -701,7 +701,7 @@ artifacts:
     type: requirement
     title: "A per-session broker is the only writer of .git"
     status: approved
-    release: v0.5.0
+    release: v0.6.0
     description: >
       It takes structured requests, builds trees from the worktree itself, runs git with hooks,
       fsmonitor, includes and attribute drivers off, and holds the signing key. One broker per
@@ -715,7 +715,7 @@ artifacts:
     type: requirement
     title: "Wrapper commands are checked as the command they wrap"
     status: proposed
-    release: v0.5.0
+    release: v0.6.0
     description: >
       timeout, xargs, nice, env, sudo and bash -c execute their argument. The check stage treats
       each as the wrapped command, or refuses it; none is an allowlist entry in its own right.
@@ -728,7 +728,7 @@ artifacts:
     type: requirement
     title: "kapsel works as a GitHub Actions shell under zwinger"
     status: approved
-    release: v0.5.0
+    release: v0.6.0
     description: >
       `shell: kapsel {0}` in a workflow step, first in zwinger's and kapsel's own repositories
       (Phase 2, owner, 2026-11-27).

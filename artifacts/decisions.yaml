@@ -212,7 +212,7 @@ artifacts:
     type: design-decision
     title: "The git broker writes .git; zwinger makes .git read-only"
     status: approved
-    release: v0.5.0
+    release: v0.6.0
     description: "How agents use git without writing .git themselves."
     fields:
       decision: >
@@ -314,7 +314,7 @@ artifacts:
     type: design-decision
     title: "Differential execution on wasmtime and kiln over a pinned corpus"
     status: approved
-    release: v0.5.0
+    release: v0.6.0
     description: "How two runtimes check each other."
     fields:
       decision: >
@@ -335,7 +335,7 @@ artifacts:
     type: design-decision
     title: "Actions custom shell: kapsel takes the script-file path"
     status: approved
-    release: v0.5.0
+    release: v0.6.0
     description: "How kapsel plugs into GitHub Actions steps."
     fields:
       decision: >

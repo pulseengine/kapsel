@@ -219,20 +219,31 @@ artifacts:
 
   - id: FEAT-KS-023
     type: feature
-    title: "kapsel run under zwinger's grants, on wasmtime and on kiln"
+    title: "kapsel run under zwinger's grants, on wasmtime"
     status: approved
     release: v0.5.0
-    description: "Split from FEAT-KS-020 (2026-11-28): the grant handover from zwinger and the second runtime belong to v0.4.0."
+    description: "Split from FEAT-KS-020 (2026-11-28): the grant handover from zwinger and the second runtime belong to v0.4.0. Split again on 2026-12-22: the kiln half is its own feature in v0.6.0."
     fields:
       phase: phase-2
       acceptance-criteria:
         - "Missing or invalid ZWINGER_GRANTS exits 78 and preopens nothing"
-        - "Every corpus script gives the same output and exit code on wasmtime and kiln"
         - "Built-ins run as composed components behind the command WIT"
     links:
       - type: satisfies
         target: REQ-KS-023
       - type: satisfies
         target: REQ-KS-024
+
+  - id: FEAT-KS-041
+    type: feature
+    title: "kapsel run under zwinger's grants, on kiln"
+    status: approved
+    release: v0.6.0
+    description: "The kiln half of kapsel under zwinger's grants, its own feature since 2026-12-22. Waits for kiln v0.10.0: kiln's host programs for kapsel come after that release (owner decision 20261222T180550-4902b7, item 3)."
+    fields:
+      phase: phase-2
+      acceptance-criteria:
+        - "Every corpus script gives the same output and exit code on wasmtime and kiln"
+    links:
       - type: satisfies
         target: REQ-KS-026

@@ -25,7 +25,7 @@ rules_wasm_component, are in [kapsel#140](https://github.com/pulseengine/kapsel/
 | v0.5.0 | **native on wasmtime**: native tools from an allowlist, `--status-fd`, Bazel file_ops on kapsel, the `command` WIT | REQ-KS-024, 030 to 032, 067, 072 |
 | v0.6.0 | **composed and on kiln**: kapsel on kiln, wasmtime and kiln differential, git through the broker, wrapper commands, kapsel in CI, the playground with a granted directory | REQ-KS-026, 028, 033 to 035 |
 | v1.0.0 | **protected**: every kapsel step earns the word | REQ-KS-040, 041 |
-| backlog | gale and synth, Bazel under kapsel, the second batch of built-ins | REQ-KS-050 to 052 |
+| backlog | gale and synth, Bazel under kapsel, the second batch of built-ins, a size limit and cleanup for the cache of compiled modules (command results are not cached) | REQ-KS-050 to 052, 073 |
 
 ### v0.3.0: first shell
 Owner decision 2026-11-27: every line, script and `-c` command is compiled and run from the first release, so the compiler, the executor and the first built-ins moved here from v0.4.0. The working plan for the slice is [first-shell.md](first-shell.md).

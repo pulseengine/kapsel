@@ -815,6 +815,25 @@ artifacts:
       - type: derives-from
         target: REQ-KS-025
 
+  - id: REQ-KS-073
+    type: requirement
+    title: "The cache of compiled modules has a size limit and cleans itself up"
+    status: approved
+    description: >
+      The cache of compiled modules stays (REQ-KS-021). Its total size gets a limit, and kapsel
+      removes entries to stay within it, so the cache does not grow without end on developer
+      machines and CI runners. Command results are not cached: kapsel cannot know everything a
+      command reads or builds, so every command runs each time (owner, 2026-12-23). The limit's
+      default, the order of removal and the release are still to be set.
+    release: backlog
+    fields:
+      priority: should
+      category: non-functional
+      verification-criteria: "Fails if the cache is larger than its limit after a run that stored a module, a removed module is not compiled again when it is next needed, or a command's result is taken from an earlier run instead of running the command."
+    links:
+      - type: derives-from
+        target: REQ-KS-021
+
   - id: REQ-KS-068
     type: requirement
     title: "Each release carries signed kapsel binaries for Linux x86_64, Linux arm64 and macOS arm64"

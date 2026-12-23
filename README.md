@@ -34,7 +34,7 @@ cargo build --release -p kapsel-cli
 | Built-ins | 38, including `edit`, `json`, `yaml`, `toml`, `field` and `lines`, which replace common python, perl or awk one-liners |
 | Native tools (`cargo`, `git`, …) | refused today; planned |
 | Grants handed over by zwinger | works from v0.4.0: under zwinger the grants are `ZWINGER_GRANTS` only, and a missing or invalid plan exits 78 ([grants](docs/grants.md)) |
-| Running on kiln | planned for v0.5.0 |
+| Running on kiln | planned for v0.6.0 |
 | Workflow scanner | classifies every `run:` block of a repository offline; [Phase 0 report](docs/scanner-phase0.md) |
 | JSON-config component `file_ops_component.wasm` | works; built from Rust from v0.3.0 and compared with the released TinyGo v0.2.2 component on every pull request, apart from listed, counted differences |
 | Windows | not tested |

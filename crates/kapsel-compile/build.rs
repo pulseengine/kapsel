@@ -1,6 +1,7 @@
 //! The compiler's build identity (`kapsel_compile::BUILD_ID`): a sha256 over
 //! every input that decides what the compiler emits for a plan, namely this
-//! crate's sources and manifest, the plan crate's sources, the WIT and the
+//! crate's sources and manifest, the sources of the syntax-tree and plan
+//! crates, the WIT and the
 //! workspace's Cargo.lock (the versions of every dependency). Two builds
 //! share an identity only when all of them are byte-identical, so the
 //! module cache never serves a module that another compiler build made.

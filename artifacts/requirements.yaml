@@ -834,6 +834,48 @@ artifacts:
       - type: derives-from
         target: REQ-KS-021
 
+  - id: REQ-KS-074
+    type: requirement
+    title: "--no-cache reads and stores no compiled module"
+    status: implemented
+    release: v0.4.3
+    description: >
+      With --no-cache kapsel compiles, signs and verifies the script for this run and neither
+      reads nor writes a stored module. The default stays: modules are cached (REQ-KS-021).
+    fields:
+      priority: should
+      category: functional
+      verification-criteria: "Fails if a run or `compile` with --no-cache reads, removes, changes or adds a file in the cache folder, or a run without it no longer stores the module."
+    links:
+      - type: derives-from
+        target: REQ-KS-021
+
+  - id: REQ-KS-075
+    type: requirement
+    title: "kapsel uses no folder of its own that others can write to"
+    status: implemented
+    release: v0.4.3
+    description: >
+      Before it compiles, kapsel refuses with exit 78 when $KAPSEL_HOME (without it, the kapsel
+      folder that holds keys) or the cache folder belongs to a user other than the current one or
+      root, or is writable by group or others, as it already does for the key folder. Only the
+      folders a run uses are checked: the cache folder not with --no-cache, the key's folder not
+      with --key. kapsel never creates a folder of its own with a mode wider than 0700, whatever the
+      umask. Used or not, the key folder, the cache folder and the default ones (below $HOME, and below
+      $XDG_CONFIG_HOME and $XDG_CACHE_HOME if set to an absolute path) exist before a script runs. If one cannot be
+      created, or something else has its name, kapsel runs nothing, exits with 78 and names the
+      folder, the reason and the variable that puts it there. Only a
+      default folder that is not this run's key or cache folder may stay missing, and only if
+      kapsel has no write permission there and can look at every folder on the way.
+      The folders above them and access control lists are not checked.
+    fields:
+      priority: must
+      category: constraint
+      verification-criteria: "Fails if a script runs or compiles while a folder it uses is writable by group or others, the message does not name the folder, a run is refused for a folder it does not use, a folder kapsel creates under umask 000 has a mode other than 0700, or a script runs while the key folder, the cache folder or a default one does not exist, except a default one that is not the run's own, where kapsel may not write, or the message for such a folder names another variable than the one it comes from."
+    links:
+      - type: derives-from
+        target: REQ-KS-021
+
   - id: REQ-KS-068
     type: requirement
     title: "Each release carries signed kapsel binaries for Linux x86_64, Linux arm64 and macOS arm64"

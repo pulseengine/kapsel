@@ -233,13 +233,40 @@ fn create_dirs_makes_the_key_and_cache_directories() {
     use std::os::unix::fs::PermissionsExt;
     let d = tmp("dirs");
     let (keys, cache) = (d.join("h/keys"), d.join("h/cache"));
-    create_dirs(&keys, &cache).unwrap();
+    let own = [(keys.clone(), "HOME"), (cache.clone(), "HOME")];
+    create_dirs(&own, &[]).unwrap();
     let mode = std::fs::metadata(&keys).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o700);
     assert!(cache.is_dir());
     std::fs::write(keys.join("x"), "x").unwrap();
-    create_dirs(&keys, &cache).unwrap();
+    create_dirs(&own, &[]).unwrap();
     assert!(keys.join("x").exists());
+}
+
+/// A default folder may stay missing only for lack of write permission, and
+/// only below a real folder.
+#[test]
+fn only_a_real_folder_counts_as_not_writable() {
+    use crate::keys::not_writable;
+    use std::io::ErrorKind as K;
+    let d = tmp("not-writable");
+    std::fs::create_dir(d.join("real")).unwrap();
+    std::fs::write(d.join("file"), "").unwrap();
+    std::os::unix::fs::symlink("nowhere", d.join("link")).unwrap();
+    std::os::unix::fs::symlink("real", d.join("good")).unwrap();
+    let ok = |p: &str, k: K| not_writable(&d.join(p), &k.into());
+    for (p, want) in [
+        ("real/a/keys", true),
+        ("good/a/keys", true),
+        ("link/a/keys", false),
+        ("file/a/keys", false),
+        ("real", false),
+        ("link", false),
+    ] {
+        assert_eq!(ok(p, K::PermissionDenied), want, "{p}");
+        assert_eq!(ok(p, K::ReadOnlyFilesystem), want, "{p}");
+        assert!(!ok(p, K::NotFound) && !ok(p, K::StorageFull), "{p}");
+    }
 }
 
 // ---- cache ----
@@ -483,4 +510,43 @@ fn verify_refuses_another_compiler_or_wit_version() {
             other => panic!("{version} {wit}: {other:?}"),
         }
     }
+}
+
+/// A signature is not validation: a module sealed with the trusted key for
+/// this plan's hash, but compiled from another plan, is not served from the
+/// cache. The run compiles afresh and replaces it.
+#[test]
+fn a_cached_module_that_does_not_match_its_plan_is_not_served() {
+    let key = SigningKey::generate();
+    let cache = Cache::new(tmp("cache-foreign"));
+    let echo = |word| {
+        let mut p = plan(SRC, &["echo", word], Grants::default(), 0);
+        let PStage::Call(c) = &mut p.body[0].first.stages[0] else {
+            unreachable!()
+        };
+        c.tool = Some(kapsel_plan::Tool::Builtin("echo".into()));
+        p
+    };
+    let (p, q) = (echo("hi"), echo("other"));
+
+    // Control: the plan's own module is a hit the second time.
+    let (own, o) = compile_sealed(&p, SRC, &cache, &key).unwrap();
+    assert_eq!(o, CacheOutcome::Miss(MissReason::Absent));
+    let (m, o) = compile_sealed(&p, SRC, &cache, &key).unwrap();
+    assert_eq!((&m, o), (&own, CacheOutcome::Hit));
+
+    let foreign = kapsel_compile::compile(&q.normalized()).unwrap();
+    let sealed = seal(&p, SRC, foreign, &key).unwrap();
+    // The seal itself is in order.
+    verify(&sealed, &p.normalized_sha256(), &key.trusted()).unwrap();
+    cache.put(&p, &sealed).unwrap();
+
+    let (m, o) = compile_sealed(&p, SRC, &cache, &key).unwrap();
+    assert!(
+        matches!(&o, CacheOutcome::Miss(MissReason::Rejected(why)) if why.contains("other")),
+        "{o:?}"
+    );
+    assert_ne!(m, sealed);
+    let (again, o) = compile_sealed(&p, SRC, &cache, &key).unwrap();
+    assert_eq!((again, o), (m, CacheOutcome::Hit));
 }

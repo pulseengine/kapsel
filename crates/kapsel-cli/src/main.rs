@@ -32,6 +32,7 @@ global flags:
   --rw DIR     grant read and write access to DIR (the current directory is always granted)
   --ro DIR     grant read access to DIR
   --key FILE   signing key (default: a key under $KAPSEL_HOME/keys, created on first use)
+  --no-cache   read and store no compiled script; compile it each time
   -h, --help   this text
   -V, --version  print `kapsel <version>`
 
@@ -53,6 +54,7 @@ struct Opts {
     rw: Vec<String>,
     ro: Vec<String>,
     key: Option<PathBuf>,
+    no_cache: bool,
     grants_from_plan: bool,
     drop_grants: Vec<String>,
     json: bool,
@@ -73,6 +75,7 @@ fn parse_args(args: &[String]) -> Result<Opts, i32> {
         rw: vec![],
         ro: vec![],
         key: None,
+        no_cache: false,
         grants_from_plan: false,
         drop_grants: vec![],
         json: false,
@@ -108,6 +111,7 @@ fn parse_args(args: &[String]) -> Result<Opts, i32> {
             "--rw" => o.rw.push(value(&mut i, "--rw")?),
             "--ro" => o.ro.push(value(&mut i, "--ro")?),
             "--key" => o.key = Some(PathBuf::from(value(&mut i, "--key")?)),
+            "--no-cache" => o.no_cache = true,
             "--grants-from-plan" => o.grants_from_plan = true,
             "--drop-grant" => o.drop_grants.push(value(&mut i, "--drop-grant")?),
             "-o" => o.out = Some(PathBuf::from(value(&mut i, "-o")?)),
@@ -387,9 +391,17 @@ impl Analysis {
 
 struct Ctx {
     key_file: Option<PathBuf>,
+    no_cache: bool,
 }
 
 impl Ctx {
+    fn uses(&self) -> kapsel_seal::Uses {
+        kapsel_seal::Uses {
+            keys: self.key_file.is_none(),
+            cache: !self.no_cache,
+        }
+    }
+
     fn key(&self) -> Result<SigningKey, i32> {
         let k = match &self.key_file {
             Some(f) => SigningKey::from_file(f),
@@ -418,9 +430,21 @@ impl Ctx {
             eprintln!("kapsel: no KAPSEL_HOME or HOME; set KAPSEL_HOME");
             return Err(exit::GRANTS);
         }
+        // A folder others can write to is a configuration error, as for the
+        // key folder. Only the folders this run uses count.
+        if let Err(e) = kapsel_seal::check_folders(self.uses()) {
+            eprintln!("kapsel: {}", esc(&e));
+            return Err(exit::GRANTS);
+        }
         let key = self.key()?;
-        match kapsel_seal::compile_sealed(plan, source, &Cache::default_location(), &key) {
-            Ok((bytes, _)) => Ok(bytes),
+        let bytes = if self.no_cache {
+            kapsel_seal::compile_sealed_uncached(plan, source, &key)
+        } else {
+            kapsel_seal::compile_sealed(plan, source, &Cache::default_location(), &key)
+                .map(|(bytes, _)| bytes)
+        };
+        match bytes {
+            Ok(b) => Ok(b),
             Err(e) => {
                 eprintln!("kapsel: internal: compile: {e}");
                 Err(exit::INTERNAL)
@@ -588,7 +612,9 @@ fn interactive(session: &mut Session, ctx: &Ctx, grants: Vec<PathBuf>) -> i32 {
         match analysis.check_line(line) {
             Err(_) => {}
             Ok(plan) => match ctx.compile(&plan, line) {
-                Err(_) => {}
+                // Nothing ran, for a reason that is not the line's: a script
+                // on standard input must not end with success.
+                Err(code) => last = code,
                 Ok(bytes) => {
                     let result = session.run_component(&bytes);
                     written.extend(plan.grants.write.iter().cloned());
@@ -636,6 +662,7 @@ fn real_main() -> i32 {
     };
     let ctx = Ctx {
         key_file: o.key.clone(),
+        no_cache: o.no_cache,
     };
 
     if o.sub == Sub::Explain {
@@ -724,7 +751,7 @@ fn real_main() -> i32 {
     grants.deny.push(cwd.join(kapsel_seal::cache_dir()));
     // The default locations too, when $KAPSEL_HOME points elsewhere: a
     // later run without $KAPSEL_HOME trusts the key found there.
-    for d in kapsel_seal::default_dirs() {
+    for (d, _) in kapsel_seal::default_dirs() {
         let d = cwd.join(d);
         if !grants.deny.contains(&d) {
             for f in kapsel_seal::KEY_FILES {
@@ -748,18 +775,24 @@ fn real_main() -> i32 {
             Err(c) => return c,
         }
     }
-    let keys = cwd.join(keys_dir());
-    let cache = cwd.join(kapsel_seal::cache_dir());
+    let absolute = |v: Vec<kapsel_seal::Dir>| {
+        v.into_iter()
+            .map(|(d, var)| (cwd.join(d), var))
+            .collect::<Vec<_>>()
+    };
+    let own = absolute(kapsel_seal::own_dirs().into());
+    // The default folders exist before a script runs too, used or not.
+    let later = absolute(kapsel_seal::default_dirs());
     let new_session = |grants: GrantSet| {
         // The key and cache directories exist before any script runs, also
-        // with --key: the session records their identities when it starts,
+        // with --key and --no-cache: the session records their identities when it starts,
         // so no spelling of them (another case, another normalization) can
         // be created, renamed into or reached by a run. Without KAPSEL_HOME
         // or HOME nothing is created here; compiling then fails closed
         // before any script runs.
         let set = |v: &str| std::env::var_os(v).is_some_and(|x| !x.is_empty());
         if (set("KAPSEL_HOME") || set("HOME"))
-            && let Err(e) = kapsel_seal::create_dirs(&keys, &cache)
+            && let Err(e) = kapsel_seal::create_dirs(&own, &later)
         {
             eprintln!(
                 "kapsel: cannot create the key or module cache directory: {}",

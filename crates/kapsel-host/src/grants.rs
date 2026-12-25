@@ -748,7 +748,7 @@ impl Gate<'_> {
 
 /// A path folded for comparison with the denied paths: one string per
 /// component (`..` kept as itself, `/` and `.` dropped), each name
-/// lower-cased ([`fold_name`]). Two names a case-insensitive file system
+/// folded by [`fold_name`]. Two names a case-insensitive file system
 /// treats as the same fold to the same string; a name that is not valid
 /// UTF-8 folds lossily, which can only make more names compare equal.
 fn fold(p: &Path) -> Vec<String> {
@@ -761,40 +761,19 @@ fn fold(p: &Path) -> Vec<String> {
         .collect()
 }
 
-/// One name folded: `str::to_lowercase`, plus the case foldings it does
-/// not perform (long s, sharp s, final sigma, the Latin ligatures) and the
-/// characters whose canonical decomposition is a single ASCII character
-/// (Kelvin sign, through lower-casing; Greek question mark; Greek varia).
-/// So every spelling APFS treats as equal to an ASCII name (`keys`,
-/// `cache`, `kapsel.key`) folds to the same string. The result is then put
-/// in Unicode normalization form D, so the NFC and NFD spellings of a name
-/// (one name on APFS) fold to one string too; a denied path that exists is
-/// also refused by identity.
+/// One name folded: decomposed (Unicode normalization form D), put in lower,
+/// upper and lower case again, and decomposed. Lower case alone keeps letters
+/// apart that APFS treats as one, such as the micro sign and the Greek mu.
+/// Measured on APFS (macOS 27.3) over every character with a case mapping:
+/// names it treats as equal fold to one string. Some names it keeps apart do
+/// too (a dotless i and an i). A denied path that exists is also refused by
+/// identity.
 fn fold_name(n: &OsStr) -> String {
     use unicode_normalization::UnicodeNormalization;
-    fold_case(n).nfd().collect()
-}
-
-/// The case folding of [`fold_name`], before normalization.
-fn fold_case(n: &OsStr) -> String {
-    let mut s = String::with_capacity(n.len());
-    for ch in n.to_string_lossy().chars() {
-        match ch {
-            '\u{017F}' => s.push('s'),
-            '\u{00DF}' | '\u{1E9E}' => s.push_str("ss"),
-            '\u{03C2}' => s.push('\u{03C3}'),
-            '\u{FB00}' => s.push_str("ff"),
-            '\u{FB01}' => s.push_str("fi"),
-            '\u{FB02}' => s.push_str("fl"),
-            '\u{FB03}' => s.push_str("ffi"),
-            '\u{FB04}' => s.push_str("ffl"),
-            '\u{FB05}' | '\u{FB06}' => s.push_str("st"),
-            '\u{037E}' => s.push(';'),
-            '\u{1FEF}' => s.push('`'),
-            c => s.extend(c.to_lowercase()),
-        }
-    }
-    s
+    // Character by character: `str::to_lowercase` treats a final sigma apart.
+    let lower = |s: String| -> String { s.chars().flat_map(char::to_lowercase).collect() };
+    let s = lower(n.to_string_lossy().nfd().collect());
+    lower(s.to_uppercase().nfd().collect()).nfd().collect()
 }
 
 /// The normal components of a physical path.
@@ -2086,6 +2065,40 @@ mod tests {
         assert_eq!(f("/h/\u{212A}EYS"), f("/h/keys"));
         assert_eq!(f("/h/key\u{017F}"), f("/h/keys"));
         assert_eq!(f("/h/te\u{FB06}"), f("/h/test"));
+        // Groups of names APFS treats as one.
+        for same in [
+            &["\u{B5}", "\u{39C}", "\u{3BC}"][..],
+            &["\u{DF}", "\u{1E9E}", "SS", "ss"],
+            &["\u{149}", "\u{2BC}N"],
+            &["\u{345}", "\u{399}", "\u{3B9}", "\u{1FBE}"],
+            &["\u{3A3}", "\u{3C2}", "\u{3C3}"],
+            &["\u{398}", "\u{3B8}", "\u{3D1}", "\u{3F4}"],
+            &["\u{422}", "\u{442}", "\u{1C84}", "\u{1C85}"],
+            &["\u{587}", "\u{535}\u{552}"],
+            &["\u{1C88}", "\u{A64A}", "\u{A64B}"],
+            &["\u{1E60}", "\u{1E9B}", "s\u{307}", "\u{17F}\u{307}"],
+            &["\u{1F82}", "\u{1F8A}", "\u{391}\u{313}\u{300}\u{399}"],
+            &["\u{FB03}", "FFI", "ffi"],
+            &["\u{37E}", ";"],
+            &["\u{1FEF}", "`"],
+            &["\u{E9}", "e\u{301}", "\u{C9}"],
+        ] {
+            for s in same {
+                assert_eq!(
+                    f(&format!("/h/x{s}y")),
+                    f(&format!("/h/x{}y", same[0])),
+                    "{s:?}"
+                );
+            }
+        }
+        for c in '\u{80}'..=char::MAX {
+            if c.to_uppercase().eq([c]) && c.to_lowercase().eq([c]) {
+                continue;
+            }
+            let of = |s: String| f(&format!("/{s}"));
+            assert_eq!(of(c.to_uppercase().collect()), of(c.into()), "{c:?}");
+            assert_eq!(of(c.to_lowercase().collect()), of(c.into()), "{c:?}");
+        }
         assert_eq!(f("/a/../b"), vec!["a", "..", "b"]);
         assert_ne!(f("/h/keys2"), f("/h/keys"));
         assert_ne!(f("/h/kéys"), f("/h/keys"));
@@ -2115,6 +2128,55 @@ mod tests {
         }
         assert!(!g.on_the_way_to_deny(Path::new("/w/kh/keys/x")));
         assert!(!g.on_the_way_to_deny(Path::new("/w/other")));
+    }
+
+    /// Asks the file system this test runs on which names it treats as one:
+    /// they must fold to one string. Red when a macOS version adds a pair.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn names_the_file_system_joins_fold_to_one() {
+        use std::collections::{BTreeMap, BTreeSet};
+        use std::os::unix::fs::MetadataExt;
+        use unicode_normalization::UnicodeNormalization;
+        let dir = tempfile::tempdir().unwrap();
+        let mut names: BTreeSet<String> =
+            ["ss", "st", "ffi", "k", "K", ";", "\u{37E}", "`", "\u{1FEF}"]
+                .map(String::from)
+                .into();
+        for c in '\u{80}'..=char::MAX {
+            let (lower, upper): (String, String) =
+                (c.to_lowercase().collect(), c.to_uppercase().collect());
+            let one = String::from(c);
+            if lower != one || upper != one {
+                names.extend([lower.nfd().collect(), upper.nfd().collect(), one]);
+            }
+        }
+        let mut same: BTreeMap<u64, Vec<&str>> = BTreeMap::new();
+        for n in &names {
+            // APFS refuses names with characters it does not know.
+            let open = std::fs::File::options()
+                .create(true)
+                .append(true)
+                .open(dir.path().join(n));
+            if let Ok(f) = open {
+                same.entry(f.metadata().unwrap().ino()).or_default().push(n);
+            }
+        }
+        let asked: usize = same.values().map(Vec::len).sum();
+        assert!(asked * 100 > names.len() * 99, "{asked} of {}", names.len());
+        let apart = |by: &dyn Fn(&str) -> String| -> Vec<&Vec<&str>> {
+            let differ = |g: &&Vec<&str>| g.iter().any(|n| by(n) != by(g[0]));
+            same.values().filter(differ).collect()
+        };
+        // Control: lower case alone misses some (71 groups on macOS 27.3).
+        let lower = apart(&|n| n.to_lowercase().nfd().collect());
+        if same.len() == asked {
+            eprintln!("a case-sensitive file system: nothing to compare");
+            return;
+        }
+        assert!(lower.len() > 50, "{}", lower.len());
+        let missed = apart(&|n| fold_name(OsStr::new(n)));
+        assert!(missed.is_empty(), "{missed:?}");
     }
 
     /// A denied directory that does not exist yet is refused under every

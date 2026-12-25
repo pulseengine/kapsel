@@ -66,8 +66,11 @@ fn the_default_key_and_cache_are_denied_under_another_kapsel_home() {
             "{script}: {}",
             o.stderr
         );
-        assert!(!home.join(".config/kapsel/keys").exists(), "{script}");
-        assert!(!home.join(".cache/kapsel").exists(), "{script}");
+        // kapsel makes both before the script runs; nothing gets into them.
+        for f in [".config/kapsel/keys", ".cache/kapsel"] {
+            let n = std::fs::read_dir(home.join(f)).unwrap().count();
+            assert_eq!(n, 0, "{script}: {f}");
+        }
     }
     // A later default run makes its own key.
     let o = run(&home, &home, None, "true");

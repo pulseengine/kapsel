@@ -16,8 +16,8 @@ use std::sync::OnceLock;
 
 use kapsel_compile::{CompileError, DECLINED, KNOWN_WRONG, RULES, code, compile, compile_report};
 use kapsel_plan::{
-    AndOrOp, Call, Grants, PAndOr, PLAN_SCHEMA, PPart, PPipeline, PRedirect, PRedirectTarget,
-    PStage, PWord, Plan, RedirectOp, Span, Tool,
+    AndOrOp, Call, Grants, PAndOr, PCaseClause, PIfBranch, PLAN_SCHEMA, PPart, PPipeline,
+    PRedirect, PRedirectTarget, PStage, PWord, Plan, RedirectOp, Span, Tool,
 };
 
 mod bindings {
@@ -206,15 +206,15 @@ fn p_case() -> Plan {
     plan(seq(vec![PStage::Case {
         word: var("x"),
         clauses: vec![
-            kapsel_plan::PCaseClause {
+            PCaseClause {
                 patterns: vec![lit("a"), lit("b")],
                 body: seq(vec![c("echo ab")]),
             },
-            kapsel_plan::PCaseClause {
+            PCaseClause {
                 patterns: vec![lit("c")],
                 body: vec![],
             },
-            kapsel_plan::PCaseClause {
+            PCaseClause {
                 patterns: vec![PWord {
                     parts: vec![PPart::Glob {
                         pattern: "*".into(),
@@ -1538,7 +1538,7 @@ fn known_md_counts_are_pinned() {
     // Pinned: a change in either direction must update this test, KNOWN.md
     // and the tables in lib.rs together.
     assert_eq!(KNOWN_WRONG.len(), 0);
-    assert_eq!(DECLINED.len(), 11);
+    assert_eq!(DECLINED.len(), 13);
     assert_eq!(header("Known-wrong count:"), KNOWN_WRONG.len());
     assert_eq!(header("Declined count:"), DECLINED.len());
     assert_eq!(count("### KW-"), KNOWN_WRONG.len());
@@ -1734,7 +1734,7 @@ fn kd8_while_empty_condition() {
 fn kd11_case_without_pattern_or_with_capture_pattern() {
     let p = plan(seq(vec![PStage::Case {
         word: lit("x"),
-        clauses: vec![kapsel_plan::PCaseClause {
+        clauses: vec![PCaseClause {
             patterns: vec![],
             body: seq(vec![c("true")]),
         }],
@@ -2332,7 +2332,7 @@ fn case_with_no_match_is_status_zero() {
         c("false"),
         PStage::Case {
             word: lit("x"),
-            clauses: vec![kapsel_plan::PCaseClause {
+            clauses: vec![PCaseClause {
                 patterns: vec![lit("y")],
                 body: seq(vec![c("echo y")]),
             }],
@@ -2638,7 +2638,10 @@ fn kc900_validator_rejects_wrong_error_exit_status() {
             bad[at + 1] = 0x01;
             let e = kapsel_compile::validate(&p, &bad).unwrap_err();
             assert_eq!(e.code, code::VALIDATOR, "{import} at {at}: {e}");
-            assert!(e.to_string().contains("Some(1)"), "{import} at {at}: {e}");
+            assert!(
+                e.to_string().contains("Return(\"1\")"),
+                "{import} at {at}: {e}"
+            );
         }
     }
 }
@@ -2759,7 +2762,7 @@ fn kc900_validator_rejects_wrong_scope_exit_status() {
             let e = kapsel_compile::validate(&p, &bad).unwrap_err();
             assert_eq!(e.code, code::VALIDATOR, "{import} at {at}: {e}");
             assert!(
-                e.to_string().contains("ExitScope(Some(1))"),
+                e.to_string().contains("Store(\"s\", \"1\")"),
                 "{import} at {at}: {e}"
             );
         }
@@ -2774,7 +2777,7 @@ fn kc900_validator_rejects_wrong_scope_exit_status() {
     let decoy = splice_code(&core, at, 4, &[0x41, 0x01, 0x21, 0x00, 0x41, 0x02, 0x21, h]);
     let e = kapsel_compile::validate(&p, &wrap_core(&decoy)).unwrap_err();
     assert_eq!(e.code, code::VALIDATOR, "{e}");
-    assert!(e.to_string().contains("ExitScope(None)"), "{e}");
+    assert!(e.to_string().contains("Store(\"s\", \"1\")"), "{e}");
 }
 
 /// The local the first `param` call's handle is stored into.
@@ -2811,4 +2814,1013 @@ fn param_handle_local(core: &[u8]) -> u8 {
         }
     }
     panic!("no param call")
+}
+
+// ---- the validator compares conditions, branches and statuses -----------------
+
+/// Pairs of plans with the same commands that differ in one condition, status
+/// or word kind. Neither plan's component passes for the other plan.
+#[test]
+fn kc900_validator_rejects_swapped_conditions() {
+    let looped = |until| {
+        plan(vec![one(PStage::While {
+            until,
+            condition: seq(vec![c("test a")]),
+            body: seq(vec![c("echo b")]),
+        })])
+    };
+    let word = |w: PWord| plan(seq(vec![PStage::Call(callw(vec![lit("echo"), w]))]));
+    let quoted = PWord {
+        parts: vec![PPart::Var {
+            name: "X".into(),
+            quoted: true,
+        }],
+    };
+    let two_parts = PWord {
+        parts: ["a", "b"]
+            .map(|t| PPart::Lit {
+                text: t.into(),
+                quoted: false,
+            })
+            .to_vec(),
+    };
+    let pairs = [
+        ("&& / ||", p_and(), p_or()),
+        ("while / until", looped(false), looped(true)),
+        ("a / ! a", plan(seq(vec![c("test a")])), p_not()),
+        ("literal / variable", word(lit("${X}")), word(var("X"))),
+        ("literal / quoted", word(lit("\"${X}\"")), word(quoted)),
+        ("one part / two", word(lit("ab")), word(two_parts)),
+    ];
+    let mut accepted = Vec::new();
+    for (name, p, q) in &pairs {
+        for (plan, other) in [(p, q), (q, p)] {
+            let (own, foreign) = (compile(plan).unwrap(), compile(other).unwrap());
+            kapsel_compile::validate(plan, &own).unwrap();
+            assert_ne!(own, foreign, "{name}: the two compile alike");
+            match kapsel_compile::validate(plan, &foreign) {
+                Err(e) => assert_eq!(e.code, code::VALIDATOR, "{name}: {e}"),
+                Ok(()) => accepted.push(*name),
+            }
+        }
+    }
+    assert!(accepted.is_empty(), "accepted: {accepted:?}");
+}
+
+/// A fixed list of single-operator changes in `run`, for every named plan:
+/// `eqz` dropped, `ge_u` to `lt_u`, an `if` or `br_if` inverted, a branch
+/// depth 0 to 2, a constant from 0 to 62 plus one, a store dropped, a read
+/// of local 0 as 0. Each that still makes a valid module is refused. It says
+/// nothing about other operators, inserted code or several changes at once.
+/// Reports how many were tried, so an empty sweep is not a pass.
+#[test]
+fn kc900_validator_rejects_every_changed_control_operator() {
+    use wasmparser::{Operator, Parser, Payload};
+    let (mut tried, mut accepted) = (BTreeMap::<&str, u32>::new(), Vec::new());
+    for (name, p) in all_plans() {
+        let core = kapsel_compile::compile_core(&p).unwrap();
+        kapsel_compile::validate(&p, &wrap_core(&core))
+            .unwrap_or_else(|e| panic!("{name}: control: {e}"));
+        let mut ops = Vec::new();
+        for pl in Parser::new(0).parse_all(&core) {
+            if let Payload::CodeSectionEntry(body) = pl.unwrap() {
+                let mut r = body.get_operators_reader().unwrap();
+                while !r.eof() {
+                    let at = r.original_position() as usize;
+                    let op = r.read().unwrap();
+                    ops.push((at, r.original_position() as usize - at, op));
+                }
+            }
+        }
+        for (at, len, op) in ops {
+            let mut edits: Vec<(&'static str, Vec<u8>)> = Vec::new();
+            match op {
+                // Dropping `i32.eqz` keeps the types and inverts the test.
+                Operator::I32Eqz => edits.push(("eqz dropped", vec![])),
+                Operator::I32GeU => edits.push(("ge_u to lt_u", vec![0x49])),
+                Operator::If { .. } => {
+                    let mut b = vec![0x45];
+                    b.extend_from_slice(&core[at..at + len]);
+                    edits.push(("if inverted", b));
+                }
+                Operator::BrIf { relative_depth } => {
+                    edits.push(("br_if inverted", vec![0x45, 0x0d, relative_depth as u8]));
+                    for d in [0, 1, 2] {
+                        if d != relative_depth {
+                            edits.push(("br_if depth", vec![0x0d, d as u8]));
+                        }
+                    }
+                }
+                Operator::Br { relative_depth } => {
+                    for d in [0, 1, 2] {
+                        if d != relative_depth {
+                            edits.push(("br depth", vec![0x0c, d as u8]));
+                        }
+                    }
+                }
+                Operator::I32Const { value } if (0..63).contains(&value) => {
+                    edits.push(("const + 1", vec![0x41, value as u8 + 1]));
+                }
+                // `drop`: the value is not stored.
+                Operator::LocalSet { .. } => edits.push(("store dropped", vec![0x1a])),
+                // A status read replaced by 0.
+                Operator::LocalGet { local_index: 0 } => {
+                    edits.push(("status read as 0", vec![0x41, 0x00]))
+                }
+                _ => {}
+            }
+            for (kind, bytes) in edits {
+                let bad = splice_code(&core, at, len, &bytes);
+                if wasmparser::Validator::new().validate_all(&bad).is_err() {
+                    continue;
+                }
+                *tried.entry(kind).or_default() += 1;
+                if kapsel_compile::validate(&p, &wrap_core(&bad)).is_ok() {
+                    accepted.push(format!("{name}: {kind} at {at}"));
+                }
+            }
+        }
+    }
+    println!("changed operators tried: {tried:?}");
+    assert!(tried.len() >= 9, "sweep too small: {tried:?}");
+    assert!(
+        accepted.is_empty(),
+        "{} of {} accepted: {accepted:#?}",
+        accepted.len(),
+        tried.values().sum::<u32>()
+    );
+}
+
+// ---- modules that stop early, or whose arguments change ----------------------
+
+/// `run`'s body start and operators: (offset, length, operator).
+fn ops_of(core: &[u8]) -> (usize, Vec<(usize, usize, wasmparser::Operator<'_>)>) {
+    for payload in wasmparser::Parser::new(0).parse_all(core) {
+        if let wasmparser::Payload::CodeSectionEntry(body) = payload.unwrap() {
+            let mut r = body.get_operators_reader().unwrap();
+            let mut out = Vec::new();
+            while !r.eof() {
+                let at = r.original_position() as usize;
+                let op = r.read().unwrap();
+                out.push((at, r.original_position() as usize - at, op));
+            }
+            return (body.range().start as usize, out);
+        }
+    }
+    panic!("no code")
+}
+
+/// The core with its data section replaced; and the data of its first segment.
+fn with_data(core: &[u8], segments: &[(i32, Vec<u8>)]) -> Vec<u8> {
+    use wasm_encoder::Encode;
+    let (mut pos, mut out) = (8, core[..8].to_vec());
+    while pos < core.len() {
+        let mut c = pos + 1;
+        let end = read_leb(core, &mut c) as usize + c;
+        if core[pos] != 11 {
+            out.extend_from_slice(&core[pos..end]);
+        }
+        pos = end;
+    }
+    let mut d = wasm_encoder::DataSection::new();
+    for (at, bytes) in segments {
+        d.active(
+            0,
+            &wasm_encoder::ConstExpr::i32_const(*at),
+            bytes.iter().copied(),
+        );
+    }
+    out.push(11);
+    d.encode(&mut out);
+    out
+}
+fn data_of(core: &[u8]) -> Vec<u8> {
+    for payload in wasmparser::Parser::new(0).parse_all(core) {
+        if let wasmparser::Payload::DataSection(r) = payload.unwrap() {
+            return r.into_iter().next().unwrap().unwrap().data.to_vec();
+        }
+    }
+    panic!("no data")
+}
+fn i32_const(v: i32) -> Vec<u8> {
+    use wasm_encoder::Encode;
+    let mut b = Vec::new();
+    wasm_encoder::Instruction::I32Const(v).encode(&mut b);
+    b
+}
+/// The core with `n` i64 locals more; the index of the first.
+fn with_i64_locals(core: &[u8], n: u32) -> (Vec<u8>, u32) {
+    let (start, ops) = ops_of(core);
+    let mut at = start;
+    assert_eq!(read_leb(core, &mut at), 1, "one group of locals");
+    let i32s = read_leb(core, &mut at);
+    let mut b = vec![2];
+    write_leb(i32s, &mut b);
+    b.push(0x7f);
+    write_leb(n, &mut b);
+    b.push(0x7e);
+    (splice_code(core, start, ops[0].0 - start, &b), i32s)
+}
+
+fn refused(what: &str, p: &Plan, component: &[u8]) -> String {
+    wasmparser::Validator::new()
+        .validate_all(component)
+        .unwrap_or_else(|e| panic!("{what}: not a valid component: {e}"));
+    let e = kapsel_compile::validate(p, component).expect_err(what);
+    assert_eq!(e.code, code::VALIDATOR, "{what}: {e}");
+    let e = e.to_string();
+    assert!(e.len() < 2_000, "{what}: a message of {} bytes", e.len());
+    e
+}
+
+/// A division belongs after its checks, and only where the plan has one.
+#[test]
+fn kc900_validator_rejects_a_division_that_can_trap() {
+    let p = p_seq();
+    let (core, l) = with_i64_locals(&kapsel_compile::compile_core(&p).unwrap(), 1);
+    kapsel_compile::validate(&p, &wrap_core(&core)).unwrap();
+    let ops = ops_of(&core).1;
+    let second = ops
+        .iter()
+        .rposition(|o| matches!(o.2, wasmparser::Operator::Call { function_index: 8 }))
+        .unwrap();
+    for at in [ops[0].0, ops[second - 1].0] {
+        // i64.const 1; i64.const 0; i64.div_s (or rem_s); local.set l
+        for f in [0x7f, 0x81] {
+            let bad = splice_code(&core, at, 0, &[0x42, 1, 0x42, 0, f, 0x21, l as u8]);
+            refused("an unused division", &p, &wrap_core(&bad));
+        }
+    }
+
+    let p = plan(seq(vec![PStage::Call(callw(vec![
+        lit("echo"),
+        ar(bin(AO::Div, num(1), num(0))),
+    ]))]));
+    let core = kapsel_compile::compile_core(&p).unwrap();
+    let (start, ops) = ops_of(&core);
+    let div = ops
+        .iter()
+        .position(|o| matches!(o.2, wasmparser::Operator::I64DivS))
+        .unwrap();
+    let get = |i: usize| match ops[i].2 {
+        wasmparser::Operator::LocalGet { local_index } => local_index as u8,
+        _ => panic!("operand {i}"),
+    };
+    let (l, r) = (get(div - 2), get(div - 1));
+    let mut at = start;
+    read_leb(&core, &mut at);
+    let i32s = read_leb(&core, &mut at) as u8;
+    at += 1;
+    let i64s = core[at];
+    let new = i32s + i64s;
+    let set = ops
+        .iter()
+        .find(|o| matches!(o.2, wasmparser::Operator::LocalSet { local_index } if local_index == u32::from(l)))
+        .unwrap();
+    // The division right after its operands are stored, its result used later.
+    let c = splice_code(&core, ops[div - 2].0, 5, &[0x20, new]);
+    let c = splice_code(&c, set.0 + set.1, 0, &[0x20, l, 0x20, r, 0x7f, 0x21, new]);
+    let c = splice_code(&c, at, 1, &[i64s + 1]);
+    refused("a division before its check", &p, &wrap_core(&c));
+}
+
+/// Lists and return areas the host would refuse: misaligned or outside the
+/// memory, also when the list is empty.
+#[test]
+fn kc900_validator_rejects_pointers_the_host_refuses() {
+    let p = plan(seq(vec![PStage::Call(callw(vec![
+        lit("echo"),
+        ar(av("x")),
+    ]))]));
+    let core = kapsel_compile::compile_core(&p).unwrap();
+    let ops = ops_of(&core).1;
+    let load = ops
+        .iter()
+        .position(|o| matches!(o.2, wasmparser::Operator::I32Load8U { .. }))
+        .unwrap();
+    let wasmparser::Operator::I32Const { value: ret } = ops[load - 1].2 else {
+        panic!("return area")
+    };
+    for to in [ret + 1, ret + 4, 40_001, 0x7fff_fff0] {
+        let mut c = core.clone();
+        while let Some((at, n)) = ops_of(&c).1.iter().find_map(|o| {
+            matches!(o.2, wasmparser::Operator::I32Const { value } if value == ret)
+                .then_some((o.0, o.1))
+        }) {
+            c = splice_code(&c, at, n, &i32_const(to));
+        }
+        refused(&format!("a return area at {to}"), &p, &wrap_core(&c));
+    }
+
+    let p = p_single();
+    let core = kapsel_compile::compile_core(&p).unwrap();
+    let ops = ops_of(&core).1;
+    let call = ops
+        .iter()
+        .position(|o| matches!(o.2, wasmparser::Operator::Call { function_index: 1 }))
+        .unwrap();
+    // argv, assignments, redirects: each list's pointer.
+    for i in [call - 8, call - 6, call - 4] {
+        for to in [17, 0x7fff_fff0, -4] {
+            let bad = splice_code(&core, ops[i].0, ops[i].1, &i32_const(to));
+            refused(&format!("list {i} at {to}"), &p, &wrap_core(&bad));
+        }
+    }
+    // argv read correctly from an odd address.
+    let wasmparser::Operator::I32Const { value: argv } = ops[call - 8].2 else {
+        panic!("argv")
+    };
+    let mut d = data_of(&core);
+    let list = d[argv as usize - 16..argv as usize].to_vec();
+    if d.len().is_multiple_of(2) {
+        d.push(0);
+    }
+    let odd = 16 + d.len() as i32;
+    d.extend(list);
+    let bad = splice_code(&core, ops[call - 8].0, ops[call - 8].1, &i32_const(odd));
+    refused(
+        "argv at an odd address",
+        &p,
+        &wrap_core(&with_data(&bad, &[(16, d)])),
+    );
+}
+
+/// The arguments are read from the main module's one data segment, so
+/// nothing else may write that memory before `run`.
+#[test]
+fn kc900_validator_rejects_a_second_source_of_argument_data() {
+    use wasm_encoder::*;
+    let p = p_single();
+    let core = kapsel_compile::compile_core(&p).unwrap();
+    let data = data_of(&core);
+    // Control: the same data, encoded here.
+    kapsel_compile::validate(&p, &wrap_core(&with_data(&core, &[(16, data.clone())]))).unwrap();
+    let word = 16 + data.windows(5).position(|w| w == b"hello").unwrap() as i32;
+    let two = with_data(&core, &[(16, data.clone()), (word, b"other".to_vec())]);
+    refused("a second data segment", &p, &wrap_core(&two));
+    let far = with_data(&core, &[(16, data.clone()), (1 << 30, vec![1])]);
+    refused("a data segment far away", &p, &wrap_core(&far));
+
+    // Another core module with the main module's memory and a data segment.
+    let mut m = Module::new();
+    let mut imports = ImportSection::new();
+    imports.import(
+        "m",
+        "memory",
+        MemoryType {
+            minimum: 1,
+            maximum: None,
+            memory64: false,
+            shared: false,
+            page_size_log2: None,
+        },
+    );
+    m.section(&imports);
+    let mut d = DataSection::new();
+    d.active(0, &ConstExpr::i32_const(word), b"other".iter().copied());
+    m.section(&d);
+    let bytes = m.finish();
+    let good = compile(&p).unwrap();
+    let mut tried = 0;
+    for instance in 0u32..8 {
+        for module in 0u32..8 {
+            let mut c = good.clone();
+            c.push(1);
+            bytes.len().encode(&mut c);
+            c.extend(&bytes);
+            // (core instance (instantiate module (with "m" (instance instance))))
+            let mut b = Vec::new();
+            1u32.encode(&mut b);
+            b.push(0);
+            module.encode(&mut b);
+            1u32.encode(&mut b);
+            "m".encode(&mut b);
+            b.push(0x12);
+            instance.encode(&mut b);
+            c.push(2);
+            b.len().encode(&mut c);
+            c.extend(b);
+            if wasmparser::Validator::new().validate_all(&c).is_ok() {
+                tried += 1;
+                refused("a module that fills the memory", &p, &c);
+            }
+        }
+    }
+    assert!(tried > 0, "no valid component tried");
+}
+
+/// The walk's work is bounded by the plan, not by how often a small module
+/// repeats a value or a text.
+#[test]
+fn kc900_validator_bounds_its_work() {
+    let p = p_single();
+    let core = kapsel_compile::compile_core(&p).unwrap();
+    // x1 = x0 + x0, x2 = x1 + x1, ...: over 2^20 characters written out.
+    let n = 20;
+    let (long, first) = with_i64_locals(&core, n + 1);
+    let mut b = vec![0x42, 1, 0x21];
+    write_leb(first, &mut b);
+    for i in 0..n {
+        for _ in 0..2 {
+            b.push(0x20);
+            write_leb(first + i, &mut b);
+        }
+        b.extend([0x7c, 0x21]);
+        write_leb(first + i + 1, &mut b);
+    }
+    let at = ops_of(&long).1[0].0;
+    let e = refused(
+        "a doubling value",
+        &p,
+        &wrap_core(&splice_code(&long, at, 0, &b)),
+    );
+    assert!(e.contains("computed value"), "{e}");
+
+    // eqz(eqz(...1)): an i32 value.
+    let at = ops_of(&core).1[0].0;
+    let mut b = vec![0x41, 1];
+    b.extend([0x45; 500]);
+    b.push(0x1a);
+    let e = refused(
+        "a long i32 value",
+        &p,
+        &wrap_core(&splice_code(&core, at, 0, &b)),
+    );
+    assert!(e.contains("computed value"), "{e}");
+
+    // `k` words that are all the same list of `k` parts: one text, an empty
+    // text, a capture.
+    let ops = ops_of(&core).1;
+    let call = ops
+        .iter()
+        .position(|o| matches!(o.2, wasmparser::Operator::Call { function_index: 1 }))
+        .unwrap();
+    let (at, n) = (ops[call - 8].0, ops[call - 8].1 + ops[call - 7].1);
+    let k = 100u32;
+    let (parts, text) = (16 + 8 * k, 16 + 24 * k);
+    for part in [[0, text, k, 0], [0, text, 0, 0], [3, 0, 0, 0]] {
+        let mut d = Vec::new();
+        for _ in 0..k {
+            d.extend([parts, k].map(u32::to_le_bytes).concat());
+        }
+        for _ in 0..k {
+            d.extend(part.map(u32::to_le_bytes).concat());
+        }
+        d.extend(vec![b'a'; k as usize]);
+        let list = [i32_const(16), i32_const(k as i32)].concat();
+        let bad = with_data(&splice_code(&core, at, n, &list), &[(16, d)]);
+        let e = refused("a shared list", &p, &wrap_core(&bad));
+        assert!(e.contains("argument text"), "{part:?}: {e}");
+    }
+}
+
+/// The events are read from one core module; the component must run that one.
+/// Here it runs another plan's module, whose exports are renamed where the
+/// parts are connected, and holds the plan's own module connected to nothing.
+#[test]
+fn kc900_validator_rejects_a_component_that_runs_another_module() {
+    let own = compile(&p_single()).unwrap();
+    let other = compile(&p_seq()).unwrap();
+    // The first core module section of a component, header included.
+    let mut at = 8;
+    let module = loop {
+        let start = at;
+        let id = own[at];
+        at += 1;
+        at += read_leb(&own, &mut at) as usize;
+        if id == 1 {
+            break own[start..at].to_vec();
+        }
+    };
+    let names: Vec<usize> = (0..other.len() - 4)
+        .filter(|i| &other[*i..*i + 4] == b"\x03run")
+        .collect();
+    let (mut tried, mut accepted) = (0, Vec::new());
+    for pick in 1u32..1 << names.len() {
+        let mut c = other.clone();
+        for (k, i) in names.iter().enumerate() {
+            if pick >> k & 1 == 1 {
+                c[i + 3] = b'x';
+            }
+        }
+        c.extend(&module);
+        if wasmparser::Validator::new().validate_all(&c).is_ok() {
+            tried += 1;
+            if kapsel_compile::validate(&p_single(), &c).is_ok() {
+                accepted.push(pick);
+            }
+        }
+    }
+    assert!(tried > 0, "no valid component tried");
+    assert!(accepted.is_empty(), "accepted: {accepted:?} of {tried}");
+}
+
+/// The sections of a core module: id and body.
+fn sections(core: &[u8]) -> Vec<(u8, Vec<u8>)> {
+    let (mut at, mut out) = (8, Vec::new());
+    while at < core.len() {
+        let id = core[at];
+        at += 1;
+        let n = read_leb(core, &mut at) as usize;
+        out.push((id, core[at..at + n].to_vec()));
+        at += n;
+    }
+    out
+}
+
+fn from_sections(sections: &[(u8, Vec<u8>)]) -> Vec<u8> {
+    let mut out = b"\0asm\x01\0\0\0".to_vec();
+    for (id, body) in sections {
+        out.push(*id);
+        write_leb(body.len() as u32, &mut out);
+        out.extend(body);
+    }
+    out
+}
+
+/// The module holds the compiler's sections and exports and no others: a
+/// table can stop it before `run`, and `cabi_post_run` runs after it.
+#[test]
+fn kc900_validator_rejects_other_sections_and_exports() {
+    let p = p_single();
+    let core = kapsel_compile::compile_core(&p).unwrap();
+    let own = sections(&core);
+    assert_eq!(from_sections(&own), core);
+    let after = |id: u8, new: (u8, Vec<u8>), s: &[(u8, Vec<u8>)]| {
+        let mut s = s.to_vec();
+        let at = s.iter().rposition(|x| x.0 == id).unwrap() + 1;
+        s.insert(at, new);
+        s
+    };
+    let changed = |id: u8, f: &dyn Fn(&mut Vec<u8>)| {
+        let mut s = own.clone();
+        f(&mut s.iter_mut().find(|x| x.0 == id).unwrap().1);
+        s
+    };
+    let export = |name: &'static str, index: u8| {
+        changed(7, &move |b| {
+            b[0] += 1;
+            b.push(name.len() as u8);
+            b.extend(name.bytes());
+            b.extend([0, index]);
+        })
+    };
+    let table = after(3, (4, vec![1, 0x70, 0, 0]), &own);
+    let cases = [
+        ("a table", table.clone()),
+        (
+            "an element segment outside its table",
+            after(7, (9, vec![1, 0, 0x41, 5, 0x0b, 1, 0]), &table),
+        ),
+        (
+            "a global",
+            after(5, (6, vec![1, 0x7f, 0, 0x41, 7, 0x0b]), &own),
+        ),
+        (
+            "a passive data segment",
+            changed(11, &|b| {
+                b[0] = 2;
+                b.extend([1, 1, 0]);
+            }),
+        ),
+        (
+            "more memory than the data needs",
+            changed(5, &|b| *b = vec![1, 0, 2]),
+        ),
+        (
+            "a limit on the memory",
+            changed(5, &|b| *b = vec![1, 1, 1, 1]),
+        ),
+        ("post-return set-status", export("cabi_post_run", 3)),
+        ("post-return site", export("cabi_post_run", 8)),
+    ];
+    let mut accepted = Vec::new();
+    for (what, s) in cases {
+        let c = wrap_core(&from_sections(&s));
+        wasmparser::Validator::new().validate_all(&c).unwrap();
+        if kapsel_compile::validate(&p, &c).is_ok() {
+            accepted.push(what);
+        }
+    }
+    assert!(accepted.is_empty(), "accepted: {accepted:?}");
+}
+
+/// KD-13: the parser allows only text and `$name` in an operator's word. The
+/// host would get a capture part whose pipe nothing filled.
+#[test]
+fn kd13_expansion_in_an_operator_word() {
+    use kapsel_plan::ParamOp;
+    for inner in [
+        cap(seq(vec![c("echo a")])),
+        param("y", ParamOp::Default, lit("z")),
+        ar(num(1)),
+    ] {
+        let p = plan(seq(vec![PStage::Call(callw(vec![
+            lit("echo"),
+            param("x", ParamOp::Default, inner),
+        ]))]));
+        assert_kc001(&p, "param-op", None);
+    }
+}
+
+/// KD-14: sh has no empty body, so a plan with one has no defined status.
+#[test]
+fn kd14_empty_body() {
+    let some = || seq(vec![c("echo a")]);
+    let branch = |body| PIfBranch {
+        condition: some(),
+        body,
+    };
+    let cases = [
+        PStage::For {
+            var: "i".into(),
+            items: vec![lit("a")],
+            body: vec![],
+        },
+        PStage::While {
+            until: false,
+            condition: some(),
+            body: vec![],
+        },
+        PStage::While {
+            until: true,
+            condition: some(),
+            body: vec![],
+        },
+        PStage::If {
+            branches: vec![branch(some()), branch(vec![])],
+            else_body: None,
+        },
+        PStage::If {
+            branches: vec![branch(some())],
+            else_body: Some(vec![]),
+        },
+    ];
+    for (i, s) in cases.into_iter().enumerate() {
+        let r = compile(&plan(seq(vec![s]))).map(|_| ()).map_err(|e| e.code);
+        assert_eq!(r, Err(code::UNSUPPORTED), "case {i}");
+    }
+}
+
+/// No module is right for a plan the compiler declines.
+#[test]
+fn validate_refuses_plans_the_compiler_declines() {
+    let set_x = |argv: Vec<PWord>| {
+        plan(seq(vec![PStage::Call(Call {
+            tool: None,
+            argv,
+            assignments: vec![("X".into(), lit("1"))],
+            redirects: vec![],
+            span: Span::new(0, 1),
+        })]))
+    };
+    let good = set_x(vec![]);
+    let module = compile(&good).unwrap();
+    kapsel_compile::validate(&good, &module).unwrap();
+    let e = kapsel_compile::validate(&set_x(vec![lit("rm"), lit("f")]), &module).unwrap_err();
+    assert_eq!(e.code, code::UNSUPPORTED);
+    let mut other = good;
+    other.schema = "kapsel.plan.v9".into();
+    let e = kapsel_compile::validate(&other, &module).unwrap_err();
+    assert_eq!(e.code, code::SCHEMA);
+}
+
+/// `elif` and `case` clauses are a list, not nesting: their number is not
+/// bounded by the parser's depth limit, and must not use up the stack.
+#[test]
+fn long_elif_and_case_chains_compile() {
+    let n = 10_000;
+    let elif = PStage::If {
+        branches: (0..n)
+            .map(|_| PIfBranch {
+                condition: seq(vec![c("test a")]),
+                body: seq(vec![c(":")]),
+            })
+            .collect(),
+        else_body: None,
+    };
+    let case = PStage::Case {
+        word: lit("a"),
+        clauses: (0..n)
+            .map(|_| PCaseClause {
+                patterns: vec![lit("b")],
+                body: vec![],
+            })
+            .collect(),
+    };
+    for s in [elif, case] {
+        compile(&plan(seq(vec![s]))).unwrap();
+    }
+}
+
+/// Values the module leaves on the operand stack are looked through at every
+/// store, so their number is bounded.
+#[test]
+fn kc900_validator_bounds_the_operand_stack() {
+    let p = p_single();
+    let core = kapsel_compile::compile_core(&p).unwrap();
+    let at = ops_of(&core).1[0].0;
+    let bad = splice_code(
+        &core,
+        at,
+        0,
+        &[[0x41u8, 0].repeat(1000), vec![0x1a; 1000]].concat(),
+    );
+    let e = refused("1000 values", &p, &wrap_core(&bad));
+    assert!(e.contains("operand stack"), "{e}");
+}
+
+/// The host's engine loads neither references nor garbage-collected types,
+/// so a module that names one never starts.
+#[test]
+fn kc900_validator_rejects_types_the_host_cannot_load() {
+    let p = p_single();
+    let core = kapsel_compile::compile_core(&p).unwrap();
+    let mut cases = Vec::new();
+    // anyref, exnref, externref: as the type of an unused local ...
+    for t in [0x6e, 0x69, 0x6f] {
+        let (with, i32s) = with_i64_locals(&core, 1);
+        let at = ops_of(&with).1[0].0 - 1;
+        assert_eq!(with[at], 0x7e, "{i32s} i32 locals, then the i64 one");
+        cases.push((t, "local", splice_code(&with, at, 1, &[t])));
+    }
+    // ... in an unused function type, and an unused struct type.
+    for new in [vec![0x60, 1, 0x6f, 0], vec![0x5f, 0]] {
+        let mut s = sections(&core);
+        assert_eq!(s[0].0, 1);
+        s[0].1[0] += 1;
+        s[0].1.extend(&new);
+        cases.push((new[0], "type", from_sections(&s)));
+    }
+    let mut accepted = Vec::new();
+    for (t, what, module) in cases {
+        let c = wrap_core(&module);
+        assert!(wasmtime::component::Component::new(engine(), &c).is_err());
+        if kapsel_compile::validate(&p, &c).is_ok() {
+            accepted.push(format!("{what} {t:#x}"));
+        }
+    }
+    assert!(accepted.is_empty(), "accepted: {accepted:?}");
+}
+
+/// Values that end in no event cost memory too: their total length is
+/// bounded by the plan's. The deepest expressions stay below the bound.
+#[test]
+fn kc900_validator_bounds_computed_values() {
+    let echo = |e: Arith| plan(seq(vec![PStage::Call(callw(vec![lit("echo"), ar(e)]))]));
+    let shapes: [&dyn Fn(Arith) -> Arith; 15] = [
+        &|e| un(AO::Neg, e),
+        &|e| bin(AO::Div, e, num(3)),
+        &|e| bin(AO::Rem, num(7), e),
+        &|e| bin(AO::Shl, e, num(1)),
+        &|e| bin(AO::Eq, e, num(1)),
+        &|e| asg("x", Some(AO::Sub), e),
+        &|e| un(AO::Not, e),
+        &|e| un(AO::BitNot, e),
+        &|e| bin(AO::Add, e, num(1)),
+        &|e| bin(AO::Lt, num(1), e),
+        &|e| bin(AO::And, e, num(1)),
+        &|e| bin(AO::Or, num(1), e),
+        &|e| Arith::Cond {
+            cond: Box::new(num(1)),
+            then: Box::new(num(2)),
+            other: Box::new(e),
+        },
+        &|e| Arith::Cond {
+            cond: Box::new(e),
+            then: Box::new(num(2)),
+            other: Box::new(num(3)),
+        },
+        &|e| asg("x", None, e),
+    ];
+    // Every shape inside every other, in turn.
+    for (i, f) in shapes.iter().enumerate() {
+        for (j, g) in shapes.iter().enumerate() {
+            let e = (1..64).fold(num(1), |e, n| if n % 2 == 0 { f(e) } else { g(e) });
+            compile(&echo(e)).unwrap_or_else(|e| panic!("shapes {i} and {j}: {e}"));
+        }
+    }
+
+    let p = plan(seq(vec![c(&format!("echo {}", "a".repeat(10_000)))]));
+    let (core, first) = with_i64_locals(&kapsel_compile::compile_core(&p).unwrap(), 2_012);
+    // Doubles to 2^11 terms, then computes from that value again and again.
+    let mut b = vec![0x42, 1, 0x21];
+    write_leb(first, &mut b);
+    for i in 0..2_011 {
+        let from = first + i.min(10);
+        b.push(0x20);
+        write_leb(from, &mut b);
+        if i < 10 {
+            b.push(0x20);
+            write_leb(from, &mut b);
+            b.push(0x7c);
+        } else {
+            b.extend([0x50, 0xad]);
+        }
+        b.push(0x21);
+        write_leb(first + i + 1, &mut b);
+    }
+    let at = ops_of(&core).1[0].0;
+    let e = refused(
+        "many values",
+        &p,
+        &wrap_core(&splice_code(&core, at, 0, &b)),
+    );
+    assert!(e.contains("more work than the plan needs"), "{e}");
+}
+
+/// `i32.const -1; i32.const 1; i32.add` is 0, the plan's i64 value
+/// 4294967295 + 1 is not. A check on the first is not a check on the second.
+#[test]
+fn kc900_validator_tells_i32_from_i64_calculations() {
+    use wasmparser::Operator;
+    let wraps = [0x41, 0x7f, 0x41, 0x01, 0x6a];
+    let ge_u_64 = [i32_const(64), vec![0x4f]].concat();
+    type Is = fn(&Operator<'_>) -> bool;
+    // Operator, check, operators before the check that it replaces, the new
+    // check: i32.eqz, or i32.const 64; i32.ge_u.
+    let cases: [(AO, Is, usize, Vec<u8>); 2] = [
+        (AO::Div, |o| matches!(o, Operator::I64Eqz), 1, vec![0x45]),
+        (AO::Shl, |o| matches!(o, Operator::I64GeU), 2, ge_u_64),
+    ];
+    for (op, is_check, before, check) in cases {
+        let what = format!("{op:?}");
+        let e = bin(op, num(1), bin(AO::Add, num(4_294_967_295), num(1)));
+        let p = plan(seq(vec![PStage::Call(callw(vec![lit("echo"), ar(e)]))]));
+        let core = kapsel_compile::compile_core(&p).unwrap();
+        let ops = ops_of(&core).1;
+        let i = ops.iter().position(|(_, _, o)| is_check(o)).unwrap();
+        let from = ops[i - before].0;
+        let to = ops[i].0 + ops[i].1;
+        let new = [&wraps[..], &check].concat();
+        refused(
+            &what,
+            &p,
+            &wrap_core(&splice_code(&core, from, to - from, &new)),
+        );
+    }
+}
+
+/// The host's engine does not load a module with one of these custom
+/// sections, or with imports written as a group.
+#[test]
+fn kc900_validator_rejects_other_custom_sections_and_import_groups() {
+    let p = p_single();
+    let core = kapsel_compile::compile_core(&p).unwrap();
+    let mut cases = Vec::new();
+    for name in ["webidl-bindings", "wasm-interface-types", "anything"] {
+        let mut s = sections(&core);
+        s.push((0, [&[name.len() as u8], name.as_bytes()].concat()));
+        cases.push((name, from_sections(&s)));
+    }
+    let mut imports = Vec::new();
+    for payload in wasmparser::Parser::new(0).parse_all(&core) {
+        if let wasmparser::Payload::ImportSection(r) = payload.unwrap() {
+            imports.extend(r.into_imports().map(Result::unwrap));
+        }
+    }
+    let host = kapsel_compile::HOST_INTERFACE;
+    let mut group = vec![1, host.len() as u8];
+    group.extend(host.as_bytes());
+    group.extend([0, 0x7f, imports.len() as u8]);
+    for i in &imports {
+        let wasmparser::TypeRef::Func(t) = i.ty else {
+            unreachable!("only functions are imported")
+        };
+        group.push(i.name.len() as u8);
+        group.extend(i.name.as_bytes());
+        group.extend([0, t as u8]);
+    }
+    let mut s = sections(&core);
+    assert_eq!(s[1].0, 2);
+    s[1].1 = group;
+    cases.push(("import group", from_sections(&s)));
+    for (what, module) in cases {
+        let c = wrap_core(&module);
+        if what != "anything" {
+            assert!(wasmtime::component::Component::new(engine(), &c).is_err());
+        }
+        refused(what, &p, &c);
+    }
+}
+
+/// Values left on the operand stack are searched at every store: that work
+/// counts too.
+#[test]
+fn kc900_validator_bounds_the_search_of_the_operand_stack() {
+    let long = PStage::Call(callw(vec![lit("echo"), lit(&"a".repeat(2_000))]));
+    let mut stages = vec![long];
+    stages.extend((0..50).map(|_| set("x", lit("1"))));
+    let p = plan(seq(stages));
+    let core = kapsel_compile::compile_core(&p).unwrap();
+    // x1 = x0 + x0, x2 = x1 + x1, ...: a value 1,000 to 2,000 long.
+    let n = 7;
+    let (core, first) = with_i64_locals(&core, n + 1);
+    let mut b = vec![0x42, 1, 0x21];
+    write_leb(first, &mut b);
+    for i in 0..n {
+        for _ in 0..2 {
+            b.push(0x20);
+            write_leb(first + i, &mut b);
+        }
+        b.extend([0x7c, 0x21]);
+        write_leb(first + i + 1, &mut b);
+    }
+    // 200 times (eqz of it) + 1, left on the stack for the whole of `run`.
+    for _ in 0..200 {
+        b.push(0x20);
+        write_leb(first + n, &mut b);
+        b.extend([0x50, 0x41, 1, 0x6a]);
+    }
+    let core = splice_code(&core, ops_of(&core).1[0].0, 0, &b);
+    let ops = ops_of(&core).1;
+    let at = ops[ops.len() - 2].0;
+    let mut b = vec![0x6a; 199];
+    b.extend([0x21, 0]);
+    let e = refused(
+        "a full stack",
+        &p,
+        &wrap_core(&splice_code(&core, at, 0, &b)),
+    );
+    assert!(e.contains("more work than the plan needs"), "{e}");
+}
+
+/// Operators that make no event cost the same after a long event as before
+/// it: an event is compared once, not at every operator that follows.
+#[test]
+fn kc900_validator_compares_each_event_once() {
+    let p = plan(seq(vec![PStage::Call(callw(vec![
+        lit("echo"),
+        lit(&"a".repeat(2_000_000)),
+    ]))]));
+    let core = kapsel_compile::compile_core(&p).unwrap();
+    let ops = ops_of(&core).1;
+    let call = ops
+        .iter()
+        .find(|o| matches!(o.2, wasmparser::Operator::Call { function_index: 1 }))
+        .unwrap();
+    // eqz(eqz(... 1)), stored: the store is where both modules are refused.
+    let idle = [&[0x41, 1][..], &[0x45; 3_000], &[0x21, 0]].concat();
+    let time = |at: usize| {
+        let c = wrap_core(&splice_code(&core, at, 0, &idle));
+        let t = std::time::Instant::now();
+        kapsel_compile::validate(&p, &c).unwrap_err();
+        t.elapsed()
+    };
+    // In turn, so that a busy machine slows down both.
+    let (before, after): (Vec<_>, Vec<_>) = (0..10)
+        .map(|_| (time(ops[0].0), time(call.0 + call.1)))
+        .unzip();
+    let (before, after) = (before.iter().min().unwrap(), after.iter().min().unwrap());
+    assert!(*after < 3 * *before, "{after:?}, against {before:?}");
+}
+
+/// Long values that stay on the stack are not counted again: the compiler
+/// accepts its own module for a long sum beside many conditions.
+#[test]
+fn a_long_sum_beside_many_conditions_compiles() {
+    fn tree(k: u32, leaf: &dyn Fn(Arith, Arith) -> Arith) -> Arith {
+        if k == 0 {
+            return num(1);
+        }
+        leaf(tree(k - 1, leaf), tree(k - 1, leaf))
+    }
+    let sum = tree(12, &|a, b| bin(AO::Add, a, b));
+    let conditions = tree(9, &|a, b| Arith::Cond {
+        cond: Box::new(num(1)),
+        then: Box::new(a),
+        other: Box::new(b),
+    });
+    // Reading a variable adds branches of its own.
+    fn reads(k: u32) -> Arith {
+        if k == 0 {
+            return av("x");
+        }
+        Arith::Cond {
+            cond: Box::new(num(1)),
+            then: Box::new(reads(k - 1)),
+            other: Box::new(reads(k - 1)),
+        }
+    }
+    for beside in [conditions, reads(9)] {
+        let e = bin(AO::Add, sum.clone(), beside);
+        let words = vec![lit("echo"), ar(e)];
+        compile(&plan(seq(vec![PStage::Call(callw(words))]))).unwrap();
+    }
+}
+
+/// 32-bit values are computed text too, and counted.
+#[test]
+fn kc900_validator_counts_i32_calculations() {
+    let p = plan(seq(vec![c(&format!("echo {}", "a".repeat(10_000)))]));
+    let core = kapsel_compile::compile_core(&p).unwrap();
+    let at = ops_of(&core).1[0].0;
+    for (what, op) in [("eqz", vec![0x45]), ("add", vec![0x41, 1, 0x6a])] {
+        // Ten values, none as long as the plan's text, then their sum.
+        let mut b = [&[0x41, 1][..], &op.repeat(500)].concat().repeat(10);
+        b.extend([0x6a; 9]);
+        b.extend([0x21, 0]);
+        let e = refused(what, &p, &wrap_core(&splice_code(&core, at, 0, &b)));
+        assert!(e.contains("more work than the plan needs"), "{what}: {e}");
+    }
 }

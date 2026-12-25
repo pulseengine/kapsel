@@ -75,10 +75,7 @@ impl SigningKey {
             return Self::from_file(&secret);
         }
         if std::fs::symlink_metadata(dir).is_err() {
-            if let Some(parent) = dir.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::DirBuilder::new().mode(0o700).create(dir)?;
+            create_private(dir)?;
         }
         check_key_dir(dir)?;
         let key = Self::generate();
@@ -140,27 +137,153 @@ impl TrustedKeys {
     }
 }
 
-/// Creates the key directory (mode 0700, its parents as needed) and the
-/// module cache directory when they do not exist; an existing one is left
-/// as it is. Called before a run starts, whether or not the key directory
-/// will be used (`--key FILE`): the run's denial of both is then also by
-/// the identity of existing directories, recorded when the session starts.
-pub fn create_dirs(keys: &Path, cache: &Path) -> Result<(), SealError> {
-    let absent = |p: &Path| {
-        matches!(std::fs::symlink_metadata(p),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-    };
-    if absent(keys) {
-        if let Some(parent) = keys.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        match std::fs::DirBuilder::new().mode(0o700).create(keys) {
-            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e.into()),
+/// A folder of kapsel's and the variable that puts it where it is.
+pub type Dir = (PathBuf, &'static str);
+
+/// Creates each of `own` (the run's key and module cache directories) and of
+/// `later` (those a later run trusts, [`default_dirs`]) that does not exist,
+/// with mode 0700; an existing one is left as it is. Called before a run
+/// starts, used or not (`--key FILE`, `--no-cache`): the run's denial of them is
+/// then also by the identity of existing directories, recorded when the session
+/// starts. So it is an error if one cannot be created, or if its name holds
+/// something that leads to no folder.
+///
+/// One of `later` may stay missing where kapsel may not write: the run, the
+/// same process, cannot create it there either. It has no command that changes
+/// a folder's mode, and existing folders on the way are denied by identity.
+pub fn create_dirs(own: &[Dir], later: &[Dir]) -> Result<(), SealError> {
+    let dirs = own.iter().map(|d| (d, false));
+    for ((dir, var), may_miss) in dirs.chain(later.iter().map(|d| (d, true))) {
+        match create_dir(dir) {
+            Err(e) if !(may_miss && not_writable(dir, &e)) => {
+                let why = match e.kind() {
+                    std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::NotFound => {
+                        "it or a folder above it is a link to nothing, or no folder".to_string()
+                    }
+                    _ => e.to_string(),
+                };
+                let need = if may_miss { "read" } else { "read and write" };
+                let text = format!(
+                    "{}: {why}; repair it, or set {var} to a folder kapsel may {need}",
+                    dir.display()
+                );
+                return Err(std::io::Error::new(e.kind(), text).into());
+            }
             _ => {}
         }
     }
-    if absent(cache) {
-        std::fs::create_dir_all(cache)?;
+    Ok(())
+}
+
+/// Whether creating `dir` failed with `e` because kapsel may not write to the
+/// folder where the missing part begins. False if anything on the way cannot
+/// be looked at, or is a link to nothing or a file.
+pub(crate) fn not_writable(dir: &Path, e: &std::io::Error) -> bool {
+    use std::io::ErrorKind as K;
+    if !matches!(e.kind(), K::PermissionDenied | K::ReadOnlyFilesystem) {
+        return false;
+    }
+    for (n, a) in dir.ancestors().enumerate() {
+        match std::fs::symlink_metadata(a) {
+            Err(e) if e.kind() == K::NotFound => {}
+            Err(_) => return false,
+            // `dir` itself exists: the error was another one.
+            Ok(_) => return n > 0 && std::fs::metadata(a).is_ok_and(|m| m.is_dir()),
+        }
+    }
+    false
+}
+
+fn create_dir(dir: &Path) -> std::io::Result<()> {
+    let absent = matches!(std::fs::symlink_metadata(dir),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    if absent {
+        create_private(dir)?;
+    }
+    if !std::fs::metadata(dir)?.is_dir() {
+        return Err(std::io::ErrorKind::NotADirectory.into());
+    }
+    Ok(())
+}
+
+/// Which of its folders a run uses: the key folder not with `--key FILE`,
+/// the cache folder not with `--no-cache`.
+#[derive(Debug, Clone, Copy)]
+pub struct Uses {
+    pub keys: bool,
+    pub cache: bool,
+}
+
+/// Creates `dir` with mode 0700 or, where the umask takes more away, less, so
+/// that no umask makes a folder [`check_folders`] refuses, and with it the
+/// folder it lies in if that is kapsel's own: `$KAPSEL_HOME` or
+/// `~/.config/kapsel`. A `dir` that is itself named `kapsel` lies in a shared
+/// folder such as `~/.cache`. Shared folders get the umask's mode. An existing
+/// `dir` is no error.
+pub(crate) fn create_private(dir: &Path) -> std::io::Result<()> {
+    let parent = dir.parent();
+    let shared = if dir.file_name().is_some_and(|n| n == "kapsel") {
+        parent
+    } else {
+        parent.and_then(Path::parent)
+    };
+    if let Some(shared) = shared {
+        std::fs::create_dir_all(shared)?;
+    }
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+}
+
+/// Fails if others can write to a folder of kapsel's that this run uses:
+/// `$KAPSEL_HOME` (without it, the `kapsel` folder that holds `keys`) and the
+/// cache folder. Who can write there can put another key or another module in
+/// place. The folders above these are not checked, and neither are access
+/// control lists.
+pub fn check_folders(uses: Uses) -> Result<(), SealError> {
+    let Uses { keys, cache } = uses;
+    let home = match kapsel_home() {
+        Some(h) => (keys || cache).then_some(h),
+        None if keys => keys_dir().parent().map(PathBuf::from),
+        None => None,
+    };
+    if let Some(h) = home {
+        check_folder(&h)?;
+    }
+    if cache {
+        check_folder(&cache_dir())?;
+    }
+    Ok(())
+}
+
+/// A missing folder passes: kapsel creates it for its user only.
+fn check_folder(dir: &Path) -> Result<(), SealError> {
+    let md = match std::fs::metadata(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        r => r?,
+    };
+    let refuse = |why: String| {
+        Err(SealError::InsecureFolder(format!(
+            "{}: {why}",
+            dir.display()
+        )))
+    };
+    let me = rustix::process::geteuid().as_raw();
+    // root can write anywhere, so its folders are no worse than one's own.
+    if md.uid() != me && md.uid() != 0 {
+        return refuse(format!(
+            "owned by uid {}, not by the current user (uid {me})",
+            md.uid()
+        ));
+    }
+    let mode = md.permissions().mode() & 0o777;
+    if mode & 0o022 != 0 {
+        return refuse(format!(
+            "writable by group or others (mode {mode:03o}); if only you should write there, run: \
+             chmod go-w '{}'",
+            dir.display()
+        ));
     }
     Ok(())
 }
@@ -247,42 +370,48 @@ fn xdg(var: &str) -> Option<PathBuf> {
 /// `$KAPSEL_HOME/keys`, else `$XDG_CONFIG_HOME/kapsel/keys`, else
 /// `~/.config/kapsel/keys`.
 pub fn keys_dir() -> PathBuf {
-    match kapsel_home() {
-        Some(h) => h.join("keys"),
-        None => xdg("XDG_CONFIG_HOME")
-            .unwrap_or_else(|| home().join(".config"))
-            .join("kapsel/keys"),
-    }
+    own_dirs()[0].0.clone()
 }
 
 /// `$KAPSEL_HOME/cache`, else `$XDG_CACHE_HOME/kapsel`, else
 /// `~/.cache/kapsel`.
 pub fn cache_dir() -> PathBuf {
-    match kapsel_home() {
-        Some(h) => h.join("cache"),
-        None => xdg("XDG_CACHE_HOME")
-            .unwrap_or_else(|| home().join(".cache"))
-            .join("kapsel"),
+    own_dirs()[1].0.clone()
+}
+
+/// [`keys_dir`] and [`cache_dir`].
+pub fn own_dirs() -> [Dir; 2] {
+    if let Some(h) = kapsel_home() {
+        return [
+            (h.join("keys"), "KAPSEL_HOME"),
+            (h.join("cache"), "KAPSEL_HOME"),
+        ];
     }
+    let base = |var, default| match xdg(var) {
+        Some(d) => (d, var),
+        None => (home().join(default), "HOME"),
+    };
+    let (config, c) = base("XDG_CONFIG_HOME", ".config");
+    let (cache, h) = base("XDG_CACHE_HOME", ".cache");
+    [(config.join("kapsel/keys"), c), (cache.join("kapsel"), h)]
 }
 
 /// The default key and cache directories, under `$HOME` and under the XDG
 /// directories when those are set, whatever `$KAPSEL_HOME` says. A run with
 /// its own `$KAPSEL_HOME` must not reach these either: a later run without
 /// `$KAPSEL_HOME` trusts what is there.
-pub fn default_dirs() -> Vec<PathBuf> {
+pub fn default_dirs() -> Vec<Dir> {
     let mut dirs = Vec::new();
     if let Some(h) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
         let h = PathBuf::from(h);
-        dirs.push(h.join(".config/kapsel/keys"));
-        dirs.push(h.join(".cache/kapsel"));
+        dirs.push((h.join(".config/kapsel/keys"), "HOME"));
+        dirs.push((h.join(".cache/kapsel"), "HOME"));
     }
     if let Some(c) = xdg("XDG_CONFIG_HOME") {
-        dirs.push(c.join("kapsel/keys"));
+        dirs.push((c.join("kapsel/keys"), "XDG_CONFIG_HOME"));
     }
     if let Some(c) = xdg("XDG_CACHE_HOME") {
-        dirs.push(c.join("kapsel"));
+        dirs.push((c.join("kapsel"), "XDG_CACHE_HOME"));
     }
-    dirs.dedup();
     dirs
 }

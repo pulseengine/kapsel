@@ -23,7 +23,8 @@ mod keys;
 
 pub use cache::{Cache, CacheOutcome, Lookup, MissReason};
 pub use keys::{
-    KEY_FILES, SigningKey, TrustedKeys, cache_dir, create_dirs, default_dirs, keys_dir,
+    Dir, KEY_FILES, SigningKey, TrustedKeys, Uses, cache_dir, check_folders, create_dirs,
+    default_dirs, keys_dir, own_dirs,
 };
 pub use wsc_attestation::TransformationAttestation as Attestation;
 
@@ -58,6 +59,8 @@ pub enum SealError {
     /// The key file is readable or writable by others than its owner, or
     /// the key directory is writable by others: the key is not trusted.
     InsecureKey(String),
+    /// Others can write to a folder kapsel keeps its key or modules in.
+    InsecureFolder(String),
     Io(std::io::Error),
     Compile(String),
     /// CI keyless signing is a seam only (see `keys.rs`).
@@ -82,6 +85,7 @@ impl std::fmt::Display for SealError {
             }
             SealError::Key(m) => write!(f, "key error: {m}"),
             SealError::InsecureKey(m) => write!(f, "untrusted key: {m}"),
+            SealError::InsecureFolder(m) => write!(f, "untrusted folder: {m}"),
             SealError::Io(e) => write!(f, "io error: {e}"),
             SealError::Compile(m) => write!(f, "compile error: {m}"),
             #[cfg(feature = "keyless")]
@@ -222,8 +226,17 @@ pub fn verify(
         )));
     }
     // The attested output must be this module without the seal.
-    let mut bare = parsed.clone();
-    bare.sections.retain(|s| match s {
+    if hex_sha256(&without_seal(parsed)?) != att.output.hash {
+        return Err(SealError::Attestation(
+            "attested output hash does not match the module".into(),
+        ));
+    }
+    Ok(att)
+}
+
+/// The module as the compiler made it: no signature, no attestation.
+fn without_seal(mut module: Module) -> Result<Vec<u8>, SealError> {
+    module.sections.retain(|s| match s {
         Section::Custom(c) => {
             !c.is_signature_header()
                 && !c.is_signature_delimiter()
@@ -232,31 +245,54 @@ pub fn verify(
         _ => true,
     });
     let mut bytes = Vec::new();
-    bare.serialize(&mut bytes)
+    module
+        .serialize(&mut bytes)
         .map_err(|e| SealError::Malformed(e.to_string()))?;
-    if hex_sha256(&bytes) != att.output.hash {
-        return Err(SealError::Attestation(
-            "attested output hash does not match the module".into(),
-        ));
-    }
-    Ok(att)
+    Ok(bytes)
 }
 
 /// What the CLI and kapsel-db call: compile (or fetch from the cache) and
-/// seal. Compiles the normalized plan with `kapsel_compile::compile`.
+/// seal. Compiles the normalized plan with `kapsel_compile::compile`, which
+/// validates the module against the plan. A module from the cache is validated
+/// again: its signature says who sealed it, not that it does what the plan
+/// says. One that does not match is deleted and compiled afresh.
 pub fn compile_sealed(
     plan: &Plan,
     source: &str,
     cache: &Cache,
     key: &SigningKey,
 ) -> Result<(Vec<u8>, CacheOutcome), SealError> {
-    compile_sealed_with(plan, source, cache, key, |p| {
+    compile_sealed_checking(
+        plan,
+        source,
+        cache,
+        key,
+        &key.trusted(),
+        |p| kapsel_compile::compile(p).map_err(|e| SealError::Compile(e.to_string())),
+        // The validator accepts exactly what the compiler makes, so it gets
+        // the module without the seal around it.
+        |p, m| {
+            kapsel_compile::validate(p, &without_seal(parse(m)?)?)
+                .map_err(|e| SealError::Compile(e.to_string()))
+        },
+    )
+}
+
+/// [`compile_sealed`] without a cache: no stored module is read, none is
+/// written (`--no-cache`, REQ-KS-074).
+pub fn compile_sealed_uncached(
+    plan: &Plan,
+    source: &str,
+    key: &SigningKey,
+) -> Result<Vec<u8>, SealError> {
+    compile_fresh(plan, source, key, &key.trusted(), |p| {
         kapsel_compile::compile(p).map_err(|e| SealError::Compile(e.to_string()))
     })
 }
 
 /// [`compile_sealed`] with an injectable compiler (tests, and callers that
-/// already hold compiled bytes).
+/// already hold compiled bytes). It cannot validate a cached module, because
+/// it does not know what the compiler makes; [`compile_sealed`] does.
 pub fn compile_sealed_with(
     plan: &Plan,
     source: &str,
@@ -280,17 +316,48 @@ pub fn compile_sealed_trusting(
     trust: &TrustedKeys,
     compiler: impl FnOnce(&Plan) -> Result<Vec<u8>, SealError>,
 ) -> Result<(Vec<u8>, CacheOutcome), SealError> {
+    compile_sealed_checking(plan, source, cache, key, trust, compiler, |_, _| Ok(()))
+}
+
+/// `check` runs on a cached module, with the normalized plan.
+fn compile_sealed_checking(
+    plan: &Plan,
+    source: &str,
+    cache: &Cache,
+    key: &SigningKey,
+    trust: &TrustedKeys,
+    compiler: impl FnOnce(&Plan) -> Result<Vec<u8>, SealError>,
+    check: impl FnOnce(&Plan, &[u8]) -> Result<(), SealError>,
+) -> Result<(Vec<u8>, CacheOutcome), SealError> {
     let reason = match cache.get(plan, trust) {
-        Lookup::Hit(m) => return Ok((m, CacheOutcome::Hit)),
+        Lookup::Hit(m) => match check(&plan.normalized(), &m) {
+            Ok(()) => return Ok((m, CacheOutcome::Hit)),
+            Err(e) => {
+                cache.remove(plan);
+                MissReason::Rejected(e.to_string())
+            }
+        },
         Lookup::Miss(r) => r,
     };
-    let module = compiler(&plan.normalized())?;
-    let sealed = seal(plan, source, module, key)?;
-    // A fresh module is verified exactly as a cached one is, so no module
-    // reaches the host without a signature and attestation that check out.
-    verify(&sealed, &plan.normalized_sha256(), trust)?;
+    let sealed = compile_fresh(plan, source, key, trust, compiler)?;
     cache.put(plan, &sealed)?;
     Ok((sealed, CacheOutcome::Miss(reason)))
+}
+
+/// Compiles and seals. A fresh module is verified exactly as a cached one is,
+/// so no module reaches the host without a signature and attestation that
+/// check out.
+fn compile_fresh(
+    plan: &Plan,
+    source: &str,
+    key: &SigningKey,
+    trust: &TrustedKeys,
+    compiler: impl FnOnce(&Plan) -> Result<Vec<u8>, SealError>,
+) -> Result<Vec<u8>, SealError> {
+    let module = compiler(&plan.normalized())?;
+    let sealed = seal(plan, source, module, key)?;
+    verify(&sealed, &plan.normalized_sha256(), trust)?;
+    Ok(sealed)
 }
 
 #[cfg(test)]

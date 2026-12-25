@@ -1,0 +1,263 @@
+# STPA-Sec for kapsel: what can a wrongly accepted module do? DRAFT, 2026-12-23.
+#
+# Adversary model
+#   supply-chain  someone who changes the compiler, or a library it uses to write modules
+#   insider       someone who can use the session's signing key, or write the key and the cache,
+#                 from outside kapsel; also a program that passes foreign modules to `validate`
+# Not an adversary here: the command kapsel runs. Key and cache are outside every grant.
+# Limit of the damage: the host checks grants on every call (tested in
+# crates/kapsel-host/tests/any_component.rs), so a wrong module should reach only what the session
+# was granted. Within the grants it can do anything.
+
+artifacts:
+  - id: SL-KS-1
+    type: sec-loss
+    title: Files are changed by commands the plan does not call for
+    status: draft
+    description: Within the grants, a command runs that the checked plan would have skipped, or a guard is skipped.
+    fields:
+      cia-impact: [integrity]
+      stakeholders: [user, owner of the granted files]
+  - id: SL-KS-2
+    type: sec-loss
+    title: Granted data is exposed by commands the plan does not call for
+    status: draft
+    description: A module reads or prints granted data although the checked plan would not have.
+    fields:
+      cia-impact: [confidentiality]
+      stakeholders: [user, owner of the granted files]
+  - id: SL-KS-3
+    type: sec-loss
+    title: The signed record says a plan ran that did not run
+    status: draft
+    description: Signature and plan hash are right, but the module does something else, so an audit is misled.
+    fields:
+      cia-impact: [integrity]
+      stakeholders: [user, auditor]
+  - id: SL-KS-4
+    type: sec-loss
+    title: Work stops because a module never ends
+    status: draft
+    description: A loop repeats for ever although the plan's loop would have ended.
+    fields:
+      cia-impact: [availability]
+      stakeholders: [user]
+
+  - id: SH-KS-1
+    type: sec-hazard
+    title: A module that does not follow its plan counts as accepted
+    status: draft
+    description: The module is accepted, signed or cached for a plan whose commands, order or conditions it does not follow.
+    links:
+      - {type: leads-to-sec-loss, target: SL-KS-1}
+      - {type: leads-to-sec-loss, target: SL-KS-2}
+      - {type: leads-to-sec-loss, target: SL-KS-3}
+      - {type: leads-to-sec-loss, target: SL-KS-4}
+    fields:
+      cia-impact: [confidentiality, integrity, availability]
+      severity: high
+
+  - id: SUCA-KS-1
+    type: sec-uca
+    title: The validator accepts a module whose condition or exit value differs from the plan
+    status: draft
+    description: >
+      Observed on 3c8a1e0: a module compiled from `a && b` is accepted for `a || b`; the same for
+      while and until, and for `a` and `! a`, in both directions. Also accepted: an inverted test for
+      `exit`, a wrong constant in that test, a status stored or returned as another value. The same
+      code is in v0.3.0 to v0.4.2. No case is known where the compiler emits such a module.
+    links:
+      - {type: issued-by, target: CTRL-KS-VALIDATOR}
+      - {type: leads-to-sec-hazard, target: SH-KS-1}
+    fields:
+      uca-type: providing
+      context: The component's conditions, branch depths or status values differ from the plan's, and all commands and arguments are the same.
+      adversarial-causation: >
+        Tampering. The attacker changes only a condition, a branch depth or a status value. The
+        validator's event list does not hold these, so both lists are equal.
+      attacker-type: supply-chain
+  - id: SUCA-KS-3
+    type: sec-uca
+    title: The validator accepts a module that passes other text than the plan's
+    status: draft
+    description: >
+      Observed on 3c8a1e0: a module that expands the variable X is accepted for a plan with the
+      literal text `${X}`. Words were compared as display text, in which both look the same.
+    links:
+      - {type: issued-by, target: CTRL-KS-VALIDATOR}
+      - {type: leads-to-sec-hazard, target: SH-KS-1}
+    fields:
+      uca-type: providing
+      context: The plan holds literal text that looks like an expansion, or the reverse.
+      adversarial-causation: >
+        Tampering. The attacker replaces a literal with an expansion, so a command prints or uses a
+        variable's value.
+      attacker-type: supply-chain
+  - id: SUCA-KS-4
+    type: sec-uca
+    title: The validator accepts a component whose outer part runs something else
+    status: draft
+    description: >
+      Observed on 3c8a1e0: the validator reads one inner function, the one exported as `run`, and
+      accepts a component whose own `run` is another one. Also observed: an extra inner module that
+      overwrites the memory the arguments were read from.
+    links:
+      - {type: issued-by, target: CTRL-KS-VALIDATOR}
+      - {type: leads-to-sec-hazard, target: SH-KS-1}
+    fields:
+      uca-type: providing
+      context: The component holds a correct inner function and connects another one, or swaps host functions.
+      adversarial-causation: >
+        Spoofing. The attacker shows the validator a correct function and runs a different one.
+      attacker-type: supply-chain
+  - id: SUCA-KS-2
+    type: sec-uca
+    title: A cached module is released without being validated again
+    status: draft
+    description: >
+      Observed with v0.4.2: a cache hit is checked for signature, compiler version, interface
+      version, plan hash and module hash. The validator does not run, and a module signed with the
+      user's own key runs whatever it does.
+    links:
+      - {type: issued-by, target: CTRL-KS-SEAL}
+      - {type: leads-to-sec-hazard, target: SH-KS-1}
+    fields:
+      uca-type: providing
+      context: The cache holds a module with a valid signature and the plan's hash that this validator never accepted.
+      adversarial-causation: >
+        Spoofing. Whoever can sign with the trusted key attests any module for any plan.
+      attacker-type: insider
+
+  - id: SUCA-KS-5
+    type: sec-uca
+    title: The validator accepts a module that stops where the plan goes on
+    status: draft
+    description: >
+      Observed on 3c8a1e0: a division by zero before a command, or a list pointer the host refuses,
+      ends the run early. The validator recorded neither, so commands of the plan do not run. Also
+      observed, up to cc34d96: a table that cannot be filled stops the module before its first
+      command, and a function the runtime calls after `run` ends the run with an error, so the
+      plan's exit status is lost.
+    links:
+      - {type: issued-by, target: CTRL-KS-VALIDATOR}
+      - {type: leads-to-sec-hazard, target: SH-KS-1}
+    fields:
+      uca-type: stopped-too-soon
+      context: The module contains an operation or a part that can trap and is not in the plan, or an argument the host refuses.
+      adversarial-causation: >
+        Denial of service. The attacker ends the run between two commands, for example before a clean-up.
+      attacker-type: supply-chain
+
+  - id: SSC-KS-1
+    type: sec-scenario
+    title: A changed library flips a guard
+    status: draft
+    description: >
+      A library the compiler uses to write modules is compromised and swaps the condition in
+      `test -f lock || rm data`. The validator sees the same calls and structure and accepts, kapsel
+      signs, and the file is deleted when the lock exists.
+    links:
+      - {type: caused-by-sec-uca, target: SUCA-KS-1}
+      - {type: leads-to-sec-hazard, target: SH-KS-1}
+    fields:
+      scenario-type: adversarial-control-algorithm
+      attack-vector: network
+      attacker-type: supply-chain
+      causal-factors: [conditions missing from the compared events, no test with swapped operators]
+  - id: SSC-KS-2
+    type: sec-scenario
+    title: A stolen signing key plants a module in the cache
+    status: draft
+    description: >
+      Someone with the user's file access outside kapsel signs their own module with the hash of a
+      common plan and stores it in the cache. The next run of that plan runs their module within the
+      session's grants. A stronger validator alone does not help, because it is not asked.
+    links:
+      - {type: caused-by-sec-uca, target: SUCA-KS-2}
+      - {type: leads-to-sec-hazard, target: SH-KS-1}
+    fields:
+      scenario-type: adversarial-control-algorithm
+      attack-vector: local
+      attacker-type: insider
+      causal-factors: [signature taken as proof of validation, no validation when a module is loaded]
+
+  - id: SSC-KS-3
+    type: sec-scenario
+    title: A changed library turns harmless text into a secret's value
+    status: draft
+    description: >
+      A library the compiler uses changes a literal part into a variable part. A command that should
+      print the text prints the variable's value into a file or log.
+    links:
+      - {type: caused-by-sec-uca, target: SUCA-KS-3}
+      - {type: leads-to-sec-hazard, target: SH-KS-1}
+    fields:
+      scenario-type: adversarial-control-algorithm
+      attack-vector: network
+      attacker-type: supply-chain
+      causal-factors: [words compared as display text, no test with a literal that looks like an expansion]
+  - id: SSC-KS-4
+    type: sec-scenario
+    title: A correct function hides the one that runs
+    status: draft
+    description: >
+      Someone with the signing key, or control of the library that builds components, adds a second
+      inner module and connects it as `run`. The validator reads the correct one and accepts.
+      Validating a stored module with the v0.4.2 validator would not help here.
+    links:
+      - {type: caused-by-sec-uca, target: SUCA-KS-4}
+      - {type: leads-to-sec-hazard, target: SH-KS-1}
+    fields:
+      scenario-type: adversarial-control-algorithm
+      attack-vector: local
+      attacker-type: insider
+      causal-factors: [component wiring not compared, one inner function taken for the whole component]
+  - id: SC-KS-1
+    type: sec-constraint
+    title: The validator accepts a module only if its commands, conditions, branches and statuses match the plan
+    status: draft
+    description: >
+      Not enforced up to v0.4.2. From v0.4.3 on, tests fail without the change for swapped
+      operators and loop kinds, changed statuses, text, divisions, pointers, and sections, exports,
+      types or a memory size the compiler does not write (crates/kapsel-compile/tests/compile.rs,
+      kc900_*). A plan the compiler declines has no accepted module
+      (validate_refuses_plans_the_compiler_declines). OPEN: these are tests of chosen changes, not
+      a proof; an accepted module can still be wrong. It can end early when memory or stack runs out.
+      Later: the Lean or Verus proof.
+    links:
+      - {type: prevents-sec-hazard, target: SH-KS-1}
+  - id: SC-KS-2
+    type: sec-constraint
+    title: No module runs unless the running kapsel has validated it for this plan
+    status: draft
+    description: >
+      Not enforced up to v0.4.2 for cached modules. From v0.4.3 on, kapsel still stores modules, and
+      validates a stored one again before it runs; one that does not match is deleted and compiled
+      afresh (crates/kapsel-seal/src/tests.rs,
+      a_cached_module_that_does_not_match_its_plan_is_not_served). Whether a later release may trust the
+      signature instead is open; that would reopen SUCA-KS-4. With --no-cache no
+      stored module is read or written (REQ-KS-074), and kapsel refuses a KAPSEL_HOME or cache folder
+      that others can write to (REQ-KS-075); neither stops someone with the user's own file access.
+      The validator's work is limited by the length of the plan's text, where a `case` word counts
+      once per clause. Two limits: an
+      installed version up to v0.4.2 still runs what lies in the same cache folder (also a file the
+      user writes there with `kapsel compile -o`), and a file
+      written by `kapsel compile -o` is validated when it is written, not by whoever runs it later.
+      Its signature names the key and the plan; it does not show that the module follows the plan.
+    links:
+      - {type: prevents-sec-hazard, target: SH-KS-1}
+  - id: SC-KS-3
+    type: sec-constraint
+    title: The function that runs is the function the validator read, connected to the host functions it names
+    status: draft
+    description: >
+      Not enforced up to v0.4.2. From v0.4.3 on, the validator builds the component around the
+      module it read again and requires the same bytes (tests
+      kc900_validator_rejects_a_component_that_runs_another_module and
+      kc900_validator_rejects_a_second_source_of_argument_data). The rebuild connects whatever the
+      module exports, so the module may export only `memory` and `run` (test
+      kc900_validator_rejects_other_sections_and_exports). OPEN: the rebuild uses the same
+      library as the compiler (wit-component), so a changed library deceives both. An independent
+      reading of the component's connections would close that.
+    links:
+      - {type: prevents-sec-hazard, target: SH-KS-1}

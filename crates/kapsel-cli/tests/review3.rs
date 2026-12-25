@@ -170,6 +170,12 @@ fn assign_with_redirect_takes_the_last_substitution_status() {
         ("X=$(false) 2>&1; echo $?", "1\n"),
         ("X=$(true) Y=$(false) > f; echo $?", "1\n"),
         ("X=$(false) Y=$(true) > f; echo $?", "0\n"),
+        // An empty `$()` runs nothing: the status of the command before it
+        // does not come through, and an earlier `$(...)`'s stays.
+        ("test -f no; X=$() > f; echo $?", "0\n"),
+        ("test -f no; X=$() > f && echo ran", "ran\n"),
+        ("X=$(false)$() > f; echo $?", "1\n"),
+        ("X=$(false) Y=$() > f; echo $?", "1\n"),
         // A failed redirect wins.
         ("X=$(true) > d; echo $?", "1\n"),
         ("X=1 > f; echo $?", "0\n"),

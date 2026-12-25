@@ -5,7 +5,7 @@ moves, in either direction, until this file, the `KNOWN_WRONG` / `DECLINED` tabl
 `src/lib.rs` and the pinned numbers in the test change together.
 
 Known-wrong count: 0
-Declined count: 11
+Declined count: 13
 
 ## Known wrong (compiled, differs from POSIX `sh`)
 
@@ -59,6 +59,13 @@ Construct `case`. Test `kd11_case_without_pattern_or_with_capture_pattern`.
 Construct `arithmetic`. The parser produces neither; a hand-written plan can. Checked before
 anything walks the tree, so no expression makes the compiler recurse deeper than 64 levels.
 Test `kd12_arith_too_deep_or_misplaced_operator`.
+
+### KD-13: `${name<op>word}` whose word has a `$(...)`, `$(( ))` or another operator
+Construct `param-op`. The parser refuses these. Test `kd13_expansion_in_an_operator_word`.
+
+### KD-14: `for`, `while`, `until` or `if` with an empty body
+Construct `loop` or `if`. sh has no empty body, so the status after one is not defined.
+Test `kd14_empty_body`.
 
 ## Other failure codes
 

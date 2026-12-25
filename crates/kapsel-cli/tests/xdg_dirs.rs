@@ -45,6 +45,10 @@ fn wasm_count(dir: &Path) -> usize {
         .unwrap_or(0)
 }
 
+fn entries(dir: &Path) -> usize {
+    std::fs::read_dir(dir).unwrap().count()
+}
+
 #[test]
 fn xdg_dirs_hold_the_key_and_the_cache_when_kapsel_home_is_unset() {
     let d = Dirs::new();
@@ -66,8 +70,10 @@ fn xdg_dirs_hold_the_key_and_the_cache_when_kapsel_home_is_unset() {
     assert_eq!(String::from_utf8_lossy(&o.stdout), "hi\n");
     assert!(cfg.join("kapsel/keys/kapsel.key").is_file());
     assert!(wasm_count(&cache.join("kapsel")) >= 1);
-    assert!(!home.join(".config").exists(), "nothing under ~/.config");
-    assert!(!home.join(".cache").exists(), "nothing under ~/.cache");
+    // The defaults a run without the XDG variables trusts exist, and are empty.
+    for f in [".config/kapsel/keys", ".cache/kapsel"] {
+        assert_eq!(entries(&home.join(f)), 0, "{f}");
+    }
 }
 
 #[test]
@@ -120,8 +126,9 @@ fn kapsel_home_wins_over_xdg() {
     );
     assert!(kh.join("keys/kapsel.key").is_file());
     assert!(wasm_count(&kh.join("cache")) >= 1);
-    assert!(!cfg.join("kapsel").exists());
-    assert!(!cache.join("kapsel").exists());
+    for f in [cfg.join("kapsel/keys"), cache.join("kapsel")] {
+        assert_eq!(entries(&f), 0, "{f:?}");
+    }
 }
 
 #[test]

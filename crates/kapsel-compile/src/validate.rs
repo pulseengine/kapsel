@@ -8,26 +8,31 @@
 //!   not by the compiler's index constants. Each host call becomes an event
 //!   with its arguments read back from the data segment (argv, assignments,
 //!   redirects rendered as text) and its stdin/stdout traced to the `pipe()`
-//!   call that produced the handle. Control structures become events too.
+//!   call that produced the handle. Control structures become events too,
+//!   and so does what decides them: the condition of every `if` and `br_if`,
+//!   the depth of every branch, every value stored into the status or a loop
+//!   local, the value given to `set-status` and the status returned.
 //! - **expected:** walk the plan and write down the events its semantics
 //!   require, without using the lowering code.
 //!
 //! Any difference is `KC-900 validator-mismatch`.
 
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use kapsel_plan::{
-    Arith, ArithOp, PAndOr, PIfBranch, PPart, PPipeline, PRedirect, PRedirectTarget, PStage, PWord,
-    Plan,
+    ARITH_MAX_DEPTH, AndOrOp, Arith, ArithOp, PAndOr, PIfBranch, PPart, PPipeline, PRedirect,
+    PRedirectTarget, PStage, PWord, Plan,
 };
 use wasmparser::{
-    ComponentExternalKind, DataKind, ExternalKind, Operator, Parser, Payload, TypeRef, Validator,
-    WasmFeatures,
+    ComponentExternalKind, DataKind, ExternalKind, Imports, Operator, Parser, Payload, TypeRef,
+    ValType, Validator, WasmFeatures,
 };
 
 use crate::layout::{
     ARITH_FAULT_DIV_OVERFLOW, ARITH_FAULT_DIV_ZERO, ARITH_FAULT_SHIFT, ARITH_RET_DISC,
-    ARITH_RET_VALUE,
+    ARITH_RET_SIZE, ARITH_RET_VALUE, DATA_BASE, PAGE, RET_AREA, RET_AREA_SIZE, pages_for,
 };
 use crate::layout::{ASSIGN_SIZE, PART_SIZE, REDIRECT_SIZE, WORD_SIZE};
 use crate::lower::{IMPORTS, arith_shape, param_op_index, redirect_op_index};
@@ -53,24 +58,36 @@ enum Ev {
         stdout: Io,
     },
     SetVar(String, String),
-    SetStatus,
+    /// `set-status(value)`.
+    SetStatus(String),
     ExpandList(Vec<String>),
     /// `case-match(subject, patterns)`.
-    CaseMatch(String, Vec<String>),
+    CaseMatch(Rc<str>, Vec<String>),
     /// `param(name, op, word)`; its handle is numbered with the pipes.
     Param(String, u32, String, u32),
-    BindItem(String),
+    /// `bind-item(name, list, index)`.
+    BindItem(String, String, String),
     /// A pipe handle stored into a captured-part slot.
     StoreCapture(u32),
+    /// `local.set` of the status (`s`) or of another local that is neither
+    /// a handle nor an arithmetic value (`l0`, `l1`, ... in the order they
+    /// are first stored), with the value.
+    Store(String, String),
     Block,
     Loop,
-    If,
-    /// An `if` whose condition is an arithmetic value, with that value.
+    /// An `if` with its condition.
     IfOn(String),
+    /// `br` that stays inside its scope, with its depth.
+    Br(u32),
+    /// `br_if`, with its depth and condition.
+    BrIf(u32, String),
     /// `arith-get(name)`.
     ArithGet(String),
     /// `arith-set(name, value)`.
     ArithSet(String, String),
+    /// `i64.div_s` or `i64.rem_s`, with its value: it traps on operands its
+    /// checks were to refuse, so it belongs after them.
+    Divide(String),
     /// `arith-fail(fault)`.
     ArithFail(u32),
     /// `arith-text(value)`; its handle is numbered with the pipes.
@@ -79,14 +96,13 @@ enum Ev {
     ArithDeclined,
     Else,
     End,
-    /// `return` with the plan's exit status: `Some(n)` for `i32.const n`,
-    /// `None` for a status computed at run time (the `exit` call's own).
-    Return(Option<u32>),
+    /// `return` with the plan's exit status.
+    Return(String),
     ScopePush,
     ScopePop,
-    /// A branch to the end of the innermost open scope's block, with the
-    /// status stored into the status local just before it, as for `Return`.
-    ExitScope(Option<u32>),
+    /// A `br` to the end of the innermost open scope's block. The status it
+    /// leaves is the `Store` right before it.
+    ExitScope,
 }
 
 fn mismatch(msg: impl Into<String>) -> CompileError {
@@ -94,14 +110,21 @@ fn mismatch(msg: impl Into<String>) -> CompileError {
 }
 
 /// Checks a component against the plan it was compiled from. [`crate::compile`]
-/// calls this on every compilation; it is public so tools and tests can check
-/// a component they hold.
+/// makes the same check on every compilation; this is public so tools and
+/// tests can check a component they hold. A plan the compiler declines is refused with the
+/// compiler's code: no component is right for it.
 pub fn validate(plan: &Plan, component: &[u8]) -> Result<(), CompileError> {
-    let derived = derive(component)?;
+    crate::lower_core(plan)?;
+    validate_lowered(plan, component)
+}
+
+/// [`validate`] for a plan the compiler has just lowered.
+pub(crate) fn validate_lowered(plan: &Plan, component: &[u8]) -> Result<(), CompileError> {
     let mut ex = Expected::default();
     ex.list(&plan.body, Io::Session, Io::Session);
     ex.evs.push(Ev::End);
     let expected = ex.evs;
+    let (derived, core) = derive(component, &expected)?;
     if derived != expected {
         let i = derived
             .iter()
@@ -109,30 +132,51 @@ pub fn validate(plan: &Plan, component: &[u8]) -> Result<(), CompileError> {
             .take_while(|(a, b)| a == b)
             .count();
         return Err(mismatch(format!(
-            "skeleton differs at event {i}: component has {:?}, plan needs {:?} \
-             ({} events derived, {} expected)",
-            derived.get(i),
-            expected.get(i),
-            derived.len(),
-            expected.len()
+            "skeleton differs at event {i} of {}: component has {}, plan needs {}",
+            expected.len(),
+            short(derived.get(i)),
+            short(expected.get(i)),
         )));
+    }
+    // The events are those of one core module. That the component runs that
+    // module's `run`, on its memory, with the host's functions under their own
+    // names, is settled by building the component around it again.
+    if crate::component_of(core.to_vec())? != component {
+        return Err(mismatch(
+            "the component around the core module is not the compiler's",
+        ));
     }
     Ok(())
 }
 
+/// An event for a message, cut to a readable length.
+fn short(e: Option<&Ev>) -> String {
+    let t = format!("{e:?}");
+    match t.char_indices().nth(400) {
+        Some((i, _)) => format!("{}...", &t[..i]),
+        None => t,
+    }
+}
+
 // ---- rendering (shared by both sides; it is formatting only) -----------------
 
+/// Text from the plan or the module is escaped and in quotes, so no text
+/// renders like another kind of part, and parts stay apart when joined.
 fn render_part(kind: u8, text: &str, quoted: bool, capture: Option<u32>) -> String {
     let body = match kind {
-        0 => text.to_owned(),
-        1 => format!("${{{text}}}"),
-        2 => format!("<glob {text}>"),
+        0 => format!("{text:?}"),
+        1 => format!("${{{text:?}}}"),
+        2 => format!("<glob {text:?}>"),
         _ => match capture {
             Some(k) => format!("$(#{k})"),
             None => "$(unset)".to_owned(),
         },
     };
-    if quoted { format!("\"{body}\"") } else { body }
+    if quoted {
+        format!("quoted({body})")
+    } else {
+        body
+    }
 }
 
 fn render_redirect(fd: u32, op: u8, target: &str, target_fd: u32) -> String {
@@ -149,9 +193,31 @@ struct Expected {
     scopes: u32,
     /// Command nodes seen so far, in pre-order: the next command's site id.
     commands: u32,
+    /// Locals named so far (see `Ev::Store`).
+    locals: u32,
+    /// Host `call`s, `expand-list`s, `case-match`es and `arith-get`s so far.
+    calls: u32,
+    lists: u32,
+    cases: u32,
+    gets: u32,
 }
 
+/// The status local, in both skeletons.
+const STATUS: &str = "s";
+
 impl Expected {
+    fn store(&mut self, local: &str, value: impl Into<String>) {
+        self.evs.push(Ev::Store(local.to_owned(), value.into()));
+    }
+
+    /// Stores `value` into a local not used before; returns its name.
+    fn fresh(&mut self, value: impl Into<String>) -> String {
+        let l = format!("l{}", self.locals);
+        self.locals += 1;
+        self.store(&l, value);
+        l
+    }
+
     fn scoped(&mut self, body: impl FnOnce(&mut Self)) {
         self.evs.extend([Ev::ScopePush, Ev::Block]);
         self.scopes += 1;
@@ -170,8 +236,13 @@ impl Expected {
     fn list(&mut self, list: &[PAndOr], stdin: Io, stdout: Io) {
         for ao in list {
             self.pipeline(&ao.first, stdin, stdout);
-            for (_, p) in &ao.rest {
-                self.evs.push(Ev::If);
+            for (op, p) in &ao.rest {
+                // POSIX 2.9.3: `&&` runs the next pipeline on status 0,
+                // `||` on any other.
+                self.evs.push(Ev::IfOn(match op {
+                    AndOrOp::And => succeeded(),
+                    AndOrOp::Or => STATUS.to_owned(),
+                }));
                 self.pipeline(p, stdin, stdout);
                 self.evs.push(Ev::End);
             }
@@ -190,7 +261,10 @@ impl Expected {
                 self.stage(s, sin, sout);
             }
         }
-        self.evs.push(Ev::SetStatus);
+        if p.negated {
+            self.store(STATUS, succeeded());
+        }
+        self.evs.push(Ev::SetStatus(STATUS.to_owned()));
     }
 
     /// Runs the captures of `words` in order; returns their pipe numbers.
@@ -216,9 +290,9 @@ impl Expected {
                         self.evs
                             .push(Ev::Param(name.clone(), param_op_index(*op), w, k));
                         // POSIX 2.6.2: `:?` / `?` exits with status 2.
-                        let exit = self.exit(Some(2));
-                        self.evs
-                            .extend([Ev::If, exit, Ev::End, Ev::StoreCapture(k)]);
+                        self.evs.push(Ev::IfOn(format!("(eqz32 pipe#{k})")));
+                        self.exit("2");
+                        self.evs.extend([Ev::End, Ev::StoreCapture(k)]);
                         ids.push(k);
                     }
                     PPart::Arith { expr, .. } => {
@@ -263,7 +337,8 @@ impl Expected {
                     .iter()
                     .chain(c.redirects.iter().filter_map(redirect_word))
                     .chain(c.assignments.iter().map(|(_, w)| w))
-                    .any(|w| w.parts.iter().any(|p| matches!(p, PPart::Capture { .. })));
+                    .flat_map(|w| &w.parts)
+                    .any(|p| matches!(p, PPart::Capture { body, .. } if !body.is_empty()));
                 let mut ids = ids.into_iter();
                 let argv = argv_words.iter().map(|w| word(w, &mut ids)).collect();
                 let redirects = c.redirects.iter().map(|r| redirect(r, &mut ids)).collect();
@@ -272,6 +347,9 @@ impl Expected {
                     .iter()
                     .map(|(n, w)| (n.clone(), word(w, &mut ids)))
                     .collect();
+                // KC-R23: the last capture's status, kept across the call. An
+                // empty `$()` runs nothing and has no status.
+                let kept = (persist && captured).then(|| self.fresh(STATUS));
                 let assignments = if persist {
                     for (n, v) in assigned {
                         self.evs.push(Ev::SetVar(n, v));
@@ -288,17 +366,24 @@ impl Expected {
                     stdin,
                     stdout,
                 });
-                // KC-R20 / KC-R21: `exit n` ends the scope or the plan
-                // with the command's own status n.
-                let exit = self.exit(None);
-                self.evs.extend([Ev::If, exit, Ev::End]);
+                self.store(STATUS, format!("call#{}", self.calls));
+                self.calls += 1;
+                // KC-R20 / KC-R21: `exit n` answers 256 + n and ends the
+                // scope or the plan with status n.
+                self.evs.push(Ev::IfOn(format!("(ge_u32 {STATUS} 256)")));
+                self.exit(&format!("(sub32 {STATUS} 256)"));
+                self.evs.push(Ev::End);
                 // KC-R23: with no command name, a call that succeeded takes
                 // the last capture's status.
-                if persist && captured {
-                    self.evs.extend([Ev::If, Ev::End]);
+                if let Some(kept) = kept {
+                    self.evs.push(Ev::IfOn(succeeded()));
+                    self.store(STATUS, kept);
+                    self.evs.push(Ev::End);
                 }
             }
             PStage::Call(c) => {
+                // Status 0, or the last capture's (POSIX 2.9.1).
+                self.store(STATUS, "0");
                 let ids = self.captures(c.assignments.iter().map(|(_, w)| w), stdin);
                 let mut ids = ids.into_iter();
                 for (n, w) in &c.assignments {
@@ -310,19 +395,44 @@ impl Expected {
                 let ids = self.captures(items.iter(), stdin);
                 let mut ids = ids.into_iter();
                 let items = items.iter().map(|w| word(w, &mut ids)).collect();
-                self.evs
-                    .extend([Ev::ExpandList(items), Ev::Block, Ev::Loop]);
-                self.evs.push(Ev::BindItem(var.clone()));
+                self.evs.push(Ev::ExpandList(items));
+                let list = self.fresh(format!("items#{}.ptr", self.lists));
+                let count = self.fresh(format!("items#{}.len", self.lists));
+                self.lists += 1;
+                let idx = self.fresh("0");
+                let last = self.fresh("0");
+                self.evs.extend([
+                    Ev::Block,
+                    Ev::Loop,
+                    Ev::BrIf(1, format!("(ge_u32 {idx} {count})")),
+                    Ev::BindItem(var.clone(), list, idx.clone()),
+                ]);
                 self.list(body, stdin, stdout);
-                self.evs.extend([Ev::End, Ev::End]);
+                self.store(&last, STATUS);
+                self.store(&idx, format!("(add32 {idx} 1)"));
+                self.evs.extend([Ev::Br(0), Ev::End, Ev::End]);
+                self.store(STATUS, last);
             }
             PStage::While {
-                condition, body, ..
+                until,
+                condition,
+                body,
             } => {
+                // The last body's status, 0 when it never ran.
+                let last = self.fresh("0");
                 self.evs.extend([Ev::Block, Ev::Loop]);
                 self.list(condition, stdin, stdout);
+                // `while` leaves on a status other than 0, `until` on 0.
+                let leave = if *until {
+                    succeeded()
+                } else {
+                    STATUS.to_owned()
+                };
+                self.evs.push(Ev::BrIf(1, leave));
                 self.list(body, stdin, stdout);
-                self.evs.extend([Ev::End, Ev::End]);
+                self.store(&last, STATUS);
+                self.evs.extend([Ev::Br(0), Ev::End, Ev::End]);
+                self.store(STATUS, last);
             }
             PStage::If {
                 branches,
@@ -332,40 +442,41 @@ impl Expected {
             PStage::Case { word: w, clauses } => {
                 let ids = self.captures(std::iter::once(w), stdin);
                 let mut ids = ids.into_iter();
-                let subject = word(w, &mut ids);
+                let subject: Rc<str> = word(w, &mut ids).into();
                 for c in clauses {
                     let mut ids = self.captures(c.patterns.iter(), stdin).into_iter();
                     let pats = c.patterns.iter().map(|p| word(p, &mut ids)).collect();
                     self.evs.push(Ev::CaseMatch(subject.clone(), pats));
-                    self.evs.push(Ev::If);
+                    self.evs.push(Ev::IfOn(format!("case#{}", self.cases)));
+                    self.cases += 1;
+                    if c.body.is_empty() {
+                        self.store(STATUS, "0");
+                    }
                     self.list(&c.body, stdin, stdout);
                     self.evs.push(Ev::Else);
                 }
+                // No clause matched.
+                self.store(STATUS, "0");
                 self.evs.extend(clauses.iter().map(|_| Ev::End));
             }
         }
     }
 
-    /// The exit path: the innermost scope, or the plan, with `status`
-    /// (`None`: the status computed at run time).
-    fn exit(&self, status: Option<u32>) -> Ev {
+    /// The exit path: the innermost scope, or the plan, ends with `status`.
+    fn exit(&mut self, status: &str) {
         if self.scopes > 0 {
-            Ev::ExitScope(status)
+            self.store(STATUS, status);
+            self.evs.push(Ev::ExitScope);
         } else {
-            Ev::Return(status)
+            self.evs.push(Ev::Return(status.to_owned()));
         }
-    }
-
-    /// The exit path with status 2 (POSIX 2.8.1: an expansion error).
-    fn exit2(&mut self) {
-        let exit = self.exit(Some(2));
-        self.evs.push(exit);
     }
 
     /// An error check: when `cond` holds, `arith-fail(fault)` and exit 2.
     fn arith_check(&mut self, cond: String, fault: u32) {
         self.evs.extend([Ev::IfOn(cond), Ev::ArithFail(fault)]);
-        self.exit2();
+        // POSIX 2.8.1: an expansion error exits with 2.
+        self.exit("2");
         self.evs.push(Ev::End);
     }
 
@@ -437,11 +548,13 @@ impl Expected {
     fn arith_var(&mut self, name: &str) -> String {
         self.evs.extend([
             Ev::ArithGet(name.to_owned()),
-            Ev::IfOn("(not (some))".into()),
+            Ev::IfOn(format!("(not (some#{}))", self.gets)),
         ]);
-        self.exit2();
+        // POSIX 2.8.1: an expansion error exits with 2.
+        self.exit("2");
         self.evs.push(Ev::End);
-        format!("${name}")
+        self.gets += 1;
+        get_term(name, self.gets - 1)
     }
 
     fn arith_op(&mut self, op: ArithOp, a: String, b: String) -> String {
@@ -457,7 +570,9 @@ impl Expected {
                     format!("(and32 (eq {a} {}) (eq {b} -1))", i64::MIN),
                     ARITH_FAULT_DIV_OVERFLOW,
                 );
-                f(if op == ArithOp::Div { "div_s" } else { "rem_s" })
+                let v = f(if op == ArithOp::Div { "div_s" } else { "rem_s" });
+                self.evs.push(Ev::Divide(v.clone()));
+                v
             }
             ArithOp::Shl | ArithOp::Shr => {
                 self.arith_check(format!("(ge_u {b} 64)"), ARITH_FAULT_SHIFT);
@@ -486,20 +601,31 @@ impl Expected {
         stdin: Io,
         stdout: Io,
     ) {
-        let Some((first, rest)) = branches.split_first() else {
-            return;
-        };
-        self.list(&first.condition, stdin, stdout);
-        self.evs.push(Ev::If);
-        self.list(&first.body, stdin, stdout);
-        self.evs.push(Ev::Else);
-        if !rest.is_empty() {
-            self.if_chain(rest, else_body, stdin, stdout);
-        } else if let Some(e) = else_body {
-            self.list(e, stdin, stdout);
+        for b in branches {
+            self.list(&b.condition, stdin, stdout);
+            self.evs.push(Ev::IfOn(succeeded()));
+            self.list(&b.body, stdin, stdout);
+            self.evs.push(Ev::Else);
         }
-        self.evs.push(Ev::End);
+        if let Some(e) = else_body {
+            self.list(e, stdin, stdout);
+        } else {
+            // No branch taken and no `else`: status 0.
+            self.store(STATUS, "0");
+        }
+        self.evs.extend(branches.iter().map(|_| Ev::End));
     }
+}
+
+/// The condition "the status is 0".
+fn succeeded() -> String {
+    format!("(eqz32 {STATUS})")
+}
+
+/// The value the `n`th `arith-get` of the module read for `name`. Numbered,
+/// so a read before an assignment is not taken for one after it.
+fn get_term(name: &str, n: u32) -> String {
+    format!("${name}#{n}")
 }
 
 fn redirect_word(r: &PRedirect) -> Option<&PWord> {
@@ -535,27 +661,110 @@ fn redirect(r: &PRedirect, ids: &mut impl Iterator<Item = u32>) -> String {
 
 // ---- derived skeleton from the component ------------------------------------
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum Val {
     Const(u32),
     Pipe(u32),
     /// An arithmetic value (i64, or an i32 condition), as a term in
     /// `syms`.
     Sym(u32),
-    Unknown,
+    /// Any other i32, as a term over constants, host results and the locals
+    /// `Ev::Store` names.
+    Int(String),
 }
 
-struct Memory(Vec<u8>);
+impl Val {
+    fn text(&self, syms: &[String]) -> String {
+        match self {
+            Val::Const(c) => c.to_string(),
+            Val::Pipe(k) => format!("pipe#{k}"),
+            Val::Sym(i) => syms[*i as usize].clone(),
+            Val::Int(t) => t.clone(),
+        }
+    }
+
+    /// Whether the term reads the local named `l`.
+    fn reads(&self, l: &str) -> bool {
+        matches!(self, Val::Int(t) if t.split([' ', '(', ')']).any(|w| w == l))
+    }
+}
+
+/// The main module's memory as it is when `run` starts.
+struct Memory {
+    /// The bytes up to the end of the data segment.
+    data: Vec<u8>,
+    /// Size of the memory in bytes.
+    size: u64,
+    /// The bytes read as arguments: start and longest length.
+    read: RefCell<BTreeMap<u32, u32>>,
+    /// Text that may still be read, counted as bytes and as rendered: twice
+    /// the plan's own. A small module can point at one text many times.
+    budget: Cell<usize>,
+}
 
 impl Memory {
     fn bytes(&self, p: u32, n: u32) -> Result<&[u8], CompileError> {
-        self.0
+        let mut read = self.read.borrow_mut();
+        let longest = read.entry(p).or_default();
+        *longest = n.max(*longest);
+        drop(read);
+        self.data
             .get(p as usize..p as usize + n as usize)
             .ok_or_else(|| {
                 mismatch(format!(
                     "argument data {p}+{n} lies outside the data segment"
                 ))
             })
+    }
+    /// A `list<T>` argument the host will accept: aligned, inside the memory.
+    fn list(&self, p: u32, n: u32, stride: u32) -> Result<(), CompileError> {
+        if !p.is_multiple_of(4) || u64::from(p) + u64::from(n) * u64::from(stride) > self.size {
+            return Err(mismatch(format!(
+                "list of {n} at {p} is misaligned or outside the memory"
+            )));
+        }
+        Ok(())
+    }
+    fn charge(&self, n: usize) -> Result<(), CompileError> {
+        let left = self.budget.get().checked_sub(n);
+        self.budget
+            .set(left.ok_or_else(|| mismatch("more argument text than the plan has"))?);
+        Ok(())
+    }
+    /// Refuses a run-time write outside the memory, or one that overlaps bytes read as arguments or
+    /// another write: those arguments would not be what was compared.
+    fn check_writes(&self, writes: &[(u32, u32)]) -> Result<(), CompileError> {
+        let mut spans: Vec<(u64, u64, bool)> = self
+            .read
+            .borrow()
+            .iter()
+            .filter(|(_, n)| **n > 0)
+            .map(|(p, n)| (u64::from(*p), u64::from(*p) + u64::from(*n), false))
+            .collect();
+        spans.extend(
+            writes
+                .iter()
+                .map(|(p, n)| (u64::from(*p), u64::from(*p) + u64::from(*n), true)),
+        );
+        if let Some((start, ..)) = spans.iter().find(|(_, end, w)| *w && *end > self.size) {
+            return Err(mismatch(format!("write at {start} is outside the memory")));
+        }
+        spans.sort_unstable();
+        spans.dedup();
+        // The furthest end so far, of any span and of the writes.
+        let (mut any, mut written) = (0, 0);
+        for (start, end, write) in spans {
+            if start < written || (write && start < any) {
+                return Err(mismatch(format!(
+                    "memory at {start} is written at run time and used for something else"
+                )));
+            }
+            any = any.max(end);
+            if write {
+                written = written.max(end);
+            }
+        }
+        Ok(())
     }
     fn u32(&self, p: u32) -> Result<u32, CompileError> {
         Ok(u32::from_le_bytes(self.bytes(p, 4)?.try_into().unwrap()))
@@ -564,15 +773,18 @@ impl Memory {
         Ok(self.bytes(p, 1)?[0])
     }
     fn string(&self, p: u32, n: u32) -> Result<String, CompileError> {
+        self.charge(n as usize)?;
         String::from_utf8(self.bytes(p, n)?.to_vec())
             .map_err(|_| mismatch(format!("string at {p} is not UTF-8")))
     }
     fn word(&self, p: u32, n: u32, slots: &BTreeMap<u32, u32>) -> Result<String, CompileError> {
+        self.list(p, n, PART_SIZE)?;
+        self.charge(1)?;
         let mut out = String::new();
         for i in 0..n {
             let at = p + PART_SIZE * i;
             let kind = self.u8(at)?;
-            out.push_str(&match kind {
+            let part = match kind {
                 0 | 1 => render_part(
                     kind,
                     &self.string(self.u32(at + 4)?, self.u32(at + 8)?)?,
@@ -587,7 +799,9 @@ impl Memory {
                 ),
                 3 => render_part(3, "", self.u8(at + 8)? != 0, slots.get(&(at + 4)).copied()),
                 d => return Err(mismatch(format!("part at {at} has discriminant {d}"))),
-            });
+            };
+            self.charge(part.len())?;
+            out.push_str(&part);
         }
         Ok(out)
     }
@@ -597,6 +811,7 @@ impl Memory {
         n: u32,
         slots: &BTreeMap<u32, u32>,
     ) -> Result<Vec<String>, CompileError> {
+        self.list(p, n, WORD_SIZE)?;
         (0..n)
             .map(|i| {
                 let at = p + WORD_SIZE * i;
@@ -606,7 +821,8 @@ impl Memory {
     }
 }
 
-fn derive(component: &[u8]) -> Result<Vec<Ev>, CompileError> {
+/// The events of the core module that exports `run`, and that module.
+fn derive<'a>(component: &'a [u8], want: &[Ev]) -> Result<(Vec<Ev>, &'a [u8]), CompileError> {
     let mut features = WasmFeatures::default();
     features.insert(WasmFeatures::COMPONENT_MODEL);
     Validator::new_with_features(features)
@@ -621,6 +837,9 @@ fn derive(component: &[u8]) -> Result<Vec<Ev>, CompileError> {
     for payload in Parser::new(0).parse_all(component) {
         let payload = payload.map_err(|e| mismatch(format!("component does not parse: {e}")))?;
         match payload {
+            Payload::ComponentStartSection { .. } | Payload::StartSection { .. } => {
+                return Err(mismatch("a start function runs before `run`"));
+            }
             Payload::ModuleSection {
                 unchecked_range, ..
             } => {
@@ -664,11 +883,20 @@ fn derive(component: &[u8]) -> Result<Vec<Ev>, CompileError> {
             if main.is_some() {
                 return Err(mismatch("more than one core module exports `run`"));
             }
-            main = Some(found);
+            main = Some((found, m));
         }
     }
-    let main = main.ok_or_else(|| mismatch("no core module exports `run`"))?;
-    walk(&main)
+    let (main, core) = main.ok_or_else(|| mismatch("no core module exports `run`"))?;
+    main.memory
+        .budget
+        .set(2 * want.iter().map(|e| format!("{e:?}").len()).sum::<usize>());
+    Ok((walk(&main, want)?, core))
+}
+
+/// The only value types the compiler uses. The host's engine cannot load
+/// every other one.
+fn is_int(t: &ValType) -> bool {
+    matches!(t, ValType::I32 | ValType::I64)
 }
 
 struct Main<'a> {
@@ -684,11 +912,21 @@ fn read_main(module: &[u8]) -> Result<Option<Main<'_>>, CompileError> {
     let mut run_index = None;
     let mut bodies = Vec::new();
     let mut mem = Vec::new();
+    let mut size = None;
+    let mut segments = 0;
+    let mut imports_memory = false;
+    let mut exports = Vec::new();
+    let mut other = None;
     for payload in Parser::new(0).parse_all(module) {
         match payload.map_err(err)? {
             Payload::ImportSection(r) => {
-                for i in r.into_imports() {
-                    let i = i.map_err(err)?;
+                for i in r {
+                    // The compiler writes one import after the other. The
+                    // host's engine does not load a group of them.
+                    let Imports::Single(_, i) = i.map_err(err)? else {
+                        return Err(mismatch("a group of imports"));
+                    };
+                    imports_memory |= matches!(i.ty, TypeRef::Memory(_));
                     if let TypeRef::Func(_) = i.ty {
                         import_names.push(if i.module == HOST_INTERFACE {
                             i.name.to_owned()
@@ -704,31 +942,102 @@ fn read_main(module: &[u8]) -> Result<Option<Main<'_>>, CompileError> {
                     if e.name == "run" && e.kind == ExternalKind::Func {
                         run_index = Some(e.index);
                     }
+                    exports.push((e.name, e.kind));
                 }
             }
-            Payload::CodeSectionEntry(body) => bodies.push(body),
+            Payload::MemorySection(r) => {
+                for m in r {
+                    let m = m.map_err(err)?;
+                    if size.is_some() || m.memory64 || m.shared || m.page_size_log2.is_some() {
+                        return Err(mismatch("not one plain 32-bit memory"));
+                    }
+                    if m.maximum.is_some() {
+                        other = Some("a limit on the memory");
+                    }
+                    size = Some(m.initial.saturating_mul(PAGE));
+                }
+            }
+            Payload::TypeSection(r) => {
+                for t in r.into_iter_err_on_gc_types() {
+                    let t = t.map_err(err)?;
+                    if !t.params().iter().chain(t.results()).all(is_int) {
+                        other = Some("a function type the compiler does not write");
+                    }
+                }
+            }
+            Payload::CodeSectionEntry(body) => {
+                for l in body.get_locals_reader().map_err(err)? {
+                    if !is_int(&l.map_err(err)?.1) {
+                        other = Some("a local that is not an integer");
+                    }
+                }
+                bodies.push(body);
+            }
             Payload::DataSection(r) => {
                 for d in r {
                     let d = d.map_err(err)?;
-                    if let DataKind::Active { offset_expr, .. } = d.kind {
+                    segments += 1;
+                    if let DataKind::Active {
+                        memory_index,
+                        offset_expr,
+                    } = d.kind
+                    {
                         let mut ops = offset_expr.get_operators_reader();
                         let Operator::I32Const { value } = ops.read().map_err(err)? else {
                             return Err(mismatch("data segment offset is not an i32.const"));
                         };
-                        let at = value as u32 as usize;
-                        if mem.len() < at + d.data.len() {
-                            mem.resize(at + d.data.len(), 0);
+                        if memory_index != 0 || !matches!(ops.read().map_err(err)?, Operator::End) {
+                            return Err(mismatch("data segment offset is not one i32.const"));
                         }
-                        mem[at..at + d.data.len()].copy_from_slice(d.data);
+                        if segments != 1 || value as u32 != DATA_BASE {
+                            return Err(mismatch(format!(
+                                "data segment {segments} at {value}, expected one at {DATA_BASE}"
+                            )));
+                        }
+                        mem.resize(DATA_BASE as usize, 0);
+                        mem.extend_from_slice(d.data);
+                    } else {
+                        other = Some("a passive data segment");
                     }
                 }
             }
-            _ => {}
+            Payload::Version { .. }
+            | Payload::FunctionSection(_)
+            | Payload::CodeSectionStart { .. }
+            | Payload::End(_) => {}
+            // Written by wit-component. The host's engine reads some others,
+            // and may refuse the module because of them.
+            Payload::CustomSection(c) if c.name() == "producers" => {}
+            _ => other = Some("a section the compiler does not write"),
         }
+    }
+    // The arguments in the main module's memory are read once, here. Nothing
+    // else may fill that memory before `run` starts.
+    if imports_memory {
+        return Err(mismatch("a core module imports a memory"));
     }
     let Some(run) = run_index else {
         return Ok(None);
     };
+    // Such a part can stop the module before `run`, or run after it (an export
+    // named `cabi_post_run`). The rebuilt component would have it too.
+    if let Some(what) = other {
+        return Err(mismatch(format!("the module has {what}")));
+    }
+    let own = [
+        ("memory", ExternalKind::Memory),
+        ("run", ExternalKind::Func),
+    ];
+    if exports != own {
+        return Err(mismatch(format!(
+            "the module has {} exports, not just `memory` and `run`",
+            exports.len()
+        )));
+    }
+    let size = size.ok_or_else(|| mismatch("no memory"))?;
+    if size != pages_for((mem.len() as u64).max(DATA_BASE.into())) * PAGE {
+        return Err(mismatch("the memory is not the size its data needs"));
+    }
     for (i, name) in import_names.iter().enumerate() {
         if !IMPORTS.contains(&name.as_str()) {
             return Err(mismatch(format!(
@@ -748,25 +1057,61 @@ fn read_main(module: &[u8]) -> Result<Option<Main<'_>>, CompileError> {
     Ok(Some(Main {
         import_names,
         run_body: bodies.remove(0),
-        memory: Memory(mem),
+        memory: Memory {
+            data: mem,
+            size,
+            read: RefCell::default(),
+            budget: Cell::default(),
+        },
     }))
 }
 
-fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
+/// Above any stack the compiler makes: a host call takes 8 values, and an
+/// arithmetic expression holds at most two per level.
+const MAX_STACK: usize = 4 * ARITH_MAX_DEPTH;
+
+/// How often the text of the plan's events may be computed or searched. An
+/// expression is part of a new value at most five times per level around it.
+/// Counted instead of timed: the answer is the same on every machine.
+const MAX_COMPUTED: usize = 5 * ARITH_MAX_DEPTH;
+
+/// Stops at the first event that is not the plan's (`want`); the caller
+/// reports it. Operators that make no event are bounded by the length of the
+/// values they compute or search.
+fn walk(m: &Main<'_>, want: &[Ev]) -> Result<Vec<Ev>, CompileError> {
     let err = |e: wasmparser::BinaryReaderError| mismatch(e.to_string());
     let mut evs = Vec::new();
     let mut stack: Vec<Val> = Vec::new();
+    // Locals that hold a handle or an arithmetic value: set once, traced to
+    // the value, and forgotten when the control structure they were set in
+    // ends (the code may not have run).
     let mut locals: BTreeMap<u32, Val> = BTreeMap::new();
+    // Every other local, by the name its stores go by.
+    let mut names: BTreeMap<u32, String> = BTreeMap::new();
     let mut slots: BTreeMap<u32, u32> = BTreeMap::new();
+    // Per open control structure, the locals and slots set in it.
+    let mut set_in: Vec<(Vec<u32>, Vec<u32>)> = vec![(Vec::new(), Vec::new())];
+    // Memory written at run time: capture slots and return areas.
+    let mut writes: Vec<(u32, u32)> = Vec::new();
     // Open control structures; true for a scope's block.
     let mut control: Vec<bool> = Vec::new();
+    // Operand-stack height where each of them began.
+    let mut heights: Vec<usize> = Vec::new();
+    // After `br` or `return`, only the control structure's end may follow:
+    // code that never runs would otherwise change what is traced here.
+    let mut left = false;
     // Arithmetic terms, and per open control structure the value-typed
     // `if` it is: (condition, operand-stack height, the then value).
     let mut syms: Vec<String> = Vec::new();
     let mut vifs: Vec<Option<(String, usize, Option<Val>)>> = Vec::new();
     // The last `arith-get`: its return area and the name it read.
     let mut last_get: Option<(u32, String)> = None;
+    // `expand-list`s so far; the return area holds the last one's result.
+    let mut lists = 0u32;
     let mut pipes = 0u32;
+    // The last `case-match`'s word. All clauses of a `case` share one copy.
+    let mut subject: Rc<str> = "".into();
+    let (mut calls, mut cases, mut gets) = (0u32, 0u32, 0u32);
     let pop = |stack: &mut Vec<Val>| {
         stack
             .pop()
@@ -787,38 +1132,104 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
     };
     let mem = &m.memory;
 
-    // An exit's status: `Some(n)` for a compile-time constant n.
-    let status = |v: Option<Val>| match v {
-        Some(Val::Const(n)) => Some(n),
-        _ => None,
-    };
-    // The value the previous operator stored, when it was a `local.set` of
-    // the status local: the status a branch out of a scope leaves. Any
-    // other operator, a `local.set` of another local included, clears it.
-    let status_local = status_local(&m.run_body)?;
-    let mut stored: Option<Val> = None;
+    names.insert(status_local(&m.run_body)?, STATUS.to_owned());
 
     let mut ops = m.run_body.get_operators_reader().map_err(err)?;
+    // No value the plan needs is longer than the event it ends up in.
+    let lengths = || want.iter().map(|e| format!("{e:?}").len());
+    let longest = lengths().max().unwrap_or_default();
+    let mut computed = MAX_COMPUTED * lengths().sum::<usize>();
+    let mut compared = 0;
+    // Arithmetic terms counted as work so far.
+    let mut counted = 0;
     while !ops.eof() {
+        // An operator adds at most a few events; each is compared once.
+        while let Some(e) = evs.get(compared) {
+            if want.get(compared) != Some(e) {
+                return Ok(evs);
+            }
+            compared += 1;
+        }
+        let length = stack.last().map_or(0, |v| match v {
+            Val::Sym(i) => syms[*i as usize].len(),
+            Val::Int(t) => t.len(),
+            Val::Const(_) | Val::Pipe(_) => 0,
+        });
+        if length > longest {
+            return Err(mismatch("a computed value the plan does not have"));
+        }
+        for t in &syms[counted..] {
+            work(&mut computed, t.len())?;
+        }
+        counted = syms.len();
+        if stack.len() > MAX_STACK {
+            return Err(mismatch(
+                "more values on the operand stack than any plan needs",
+            ));
+        }
         let op = ops.read().map_err(err)?;
-        let before = stored.take();
+        if left && !matches!(op, Operator::Else | Operator::End) {
+            return Err(mismatch(format!("{op:?} after a branch never runs")));
+        }
+        left = matches!(op, Operator::Br { .. } | Operator::Return);
+        if let Operator::I32Load { memarg }
+        | Operator::I32Load8U { memarg }
+        | Operator::I64Load { memarg }
+        | Operator::I32Store { memarg } = &op
+            && memarg.target != wasmparser::MemArgTarget::Memory(0)
+        {
+            return Err(mismatch("an access to a second memory"));
+        }
+        if let Operator::Block { blockty } | Operator::Loop { blockty } = &op
+            && *blockty != wasmparser::BlockType::Empty
+        {
+            return Err(mismatch("a block or loop with a value"));
+        }
         match op {
             Operator::I32Const { value } => stack.push(Val::Const(value as u32)),
             Operator::LocalGet { local_index } => {
-                stack.push(locals.get(&local_index).copied().unwrap_or(Val::Unknown))
+                stack.push(match (locals.get(&local_index), names.get(&local_index)) {
+                    (Some(v), _) => v.clone(),
+                    (None, Some(n)) => Val::Int(n.clone()),
+                    (None, None) => {
+                        return Err(mismatch(format!(
+                            "local {local_index} is read where it may not be set"
+                        )));
+                    }
+                })
             }
             Operator::LocalSet { local_index } => {
                 let v = pop(&mut stack)?;
-                if local_index == status_local {
-                    stored = Some(v);
-                }
-                // A local set more than once (the status) is not traced.
-                let v = if locals.contains_key(&local_index) {
-                    Val::Unknown
+                if let Val::Pipe(_) | Val::Sym(_) = v {
+                    if names.contains_key(&local_index) || locals.insert(local_index, v).is_some() {
+                        return Err(mismatch(format!("local {local_index} is set twice")));
+                    }
+                    if let Some((l, _)) = set_in.last_mut() {
+                        l.push(local_index);
+                    }
                 } else {
-                    v
-                };
-                locals.insert(local_index, v);
+                    if locals.contains_key(&local_index) {
+                        return Err(mismatch(format!("local {local_index} is set twice")));
+                    }
+                    let next = names.len() - 1;
+                    let name = names
+                        .entry(local_index)
+                        .or_insert_with(|| format!("l{next}"))
+                        .clone();
+                    // A value read earlier and still on the stack would be
+                    // taken for the new one.
+                    let searched = stack.iter().map(|v| match v {
+                        Val::Int(t) => t.len(),
+                        _ => 0,
+                    });
+                    work(&mut computed, searched.sum())?;
+                    if stack.iter().any(|v| v.reads(&name)) {
+                        return Err(mismatch(format!(
+                            "local {local_index} changes while its old value is in use"
+                        )));
+                    }
+                    evs.push(Ev::Store(name, v.text(&syms)));
+                }
             }
             Operator::I32Eqz => {
                 let v = pop(&mut stack)?;
@@ -827,12 +1238,28 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
                         let t = format!("(not {})", syms[a as usize]);
                         sym(&mut syms, t)
                     }
-                    _ => Val::Unknown,
+                    v => {
+                        let t = format!("(eqz32 {})", v.text(&syms));
+                        work(&mut computed, t.len())?;
+                        Val::Int(t)
+                    }
                 });
             }
-            Operator::I32Load { .. } => {
-                pop(&mut stack)?;
-                stack.push(Val::Unknown);
+            Operator::I32Load { memarg } => {
+                // `expand-list`'s `tuple<u32, u32>`.
+                let addr = konst(pop(&mut stack)?)?;
+                let part = match memarg.offset {
+                    0 => "ptr",
+                    4 => "len",
+                    _ => "",
+                };
+                if lists == 0 || addr != RET_AREA || part.is_empty() {
+                    return Err(mismatch(format!(
+                        "i32.load at {addr}+{} is not an expand-list result",
+                        memarg.offset
+                    )));
+                }
+                stack.push(Val::Int(format!("items#{}.{part}", lists - 1)));
             }
             Operator::I64Const { value } => stack.push(sym(&mut syms, value.to_string())),
             Operator::I32Load8U { memarg } => {
@@ -842,7 +1269,7 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
                     Some((ret, _))
                         if addr == *ret && memarg.offset == u64::from(ARITH_RET_DISC) =>
                     {
-                        stack.push(sym(&mut syms, "(some)".into()))
+                        stack.push(sym(&mut syms, format!("(some#{})", gets - 1)))
                     }
                     _ => {
                         return Err(mismatch(format!(
@@ -858,7 +1285,7 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
                     Some((ret, name))
                         if addr == *ret && memarg.offset == u64::from(ARITH_RET_VALUE) =>
                     {
-                        let t = format!("${name}");
+                        let t = get_term(name, gets - 1);
                         stack.push(sym(&mut syms, t))
                     }
                     _ => {
@@ -918,55 +1345,83 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
                 };
                 let b = term(&syms, pop(&mut stack)?)?;
                 let a = term(&syms, pop(&mut stack)?)?;
-                stack.push(sym(&mut syms, format!("({f} {a} {b})")));
+                let v = format!("({f} {a} {b})");
+                if matches!(op, Operator::I64DivS | Operator::I64RemS) {
+                    evs.push(Ev::Divide(v.clone()));
+                }
+                stack.push(sym(&mut syms, v));
             }
             Operator::I32GeU | Operator::I32Sub | Operator::I32Add => {
-                pop(&mut stack)?;
-                pop(&mut stack)?;
-                stack.push(Val::Unknown);
+                let f = match op {
+                    // Not the names of the i64 operators: an i32 wraps
+                    // where the plan's i64 does not.
+                    Operator::I32GeU => "ge_u32",
+                    Operator::I32Sub => "sub32",
+                    _ => "add32",
+                };
+                let b = pop(&mut stack)?.text(&syms);
+                let a = pop(&mut stack)?.text(&syms);
+                let t = format!("({f} {a} {b})");
+                work(&mut computed, t.len())?;
+                stack.push(Val::Int(t));
             }
-            Operator::I32Store { .. } => {
+            Operator::I32Store { memarg } => {
                 let v = pop(&mut stack)?;
                 let addr = konst(pop(&mut stack)?)?;
+                if memarg.offset != 0 {
+                    return Err(mismatch(format!(
+                        "store to {addr}+{}, not to a slot",
+                        memarg.offset
+                    )));
+                }
                 let Val::Pipe(k) = v else {
                     return Err(mismatch(format!(
                         "store to {addr} of {v:?}, not a pipe handle"
                     )));
                 };
-                slots.insert(addr, k);
+                if slots.insert(addr, k).is_some() {
+                    return Err(mismatch(format!("slot {addr} is stored twice")));
+                }
+                writes.push((addr, 4));
+                if let Some((_, s)) = set_in.last_mut() {
+                    s.push(addr);
+                }
                 evs.push(Ev::StoreCapture(k));
             }
             Operator::Block { .. } => {
                 // A block opened right after scope-push is that scope's block.
                 control.push(evs.last() == Some(&Ev::ScopePush));
                 vifs.push(None);
+                heights.push(stack.len());
+                set_in.push(Default::default());
                 evs.push(Ev::Block);
             }
             Operator::Loop { .. } => {
                 control.push(false);
                 vifs.push(None);
+                heights.push(stack.len());
+                set_in.push(Default::default());
                 evs.push(Ev::Loop);
             }
             Operator::If { blockty } => {
                 let c = pop(&mut stack)?;
                 control.push(false);
-                let cond = match c {
-                    Val::Sym(i) => Some(syms[i as usize].clone()),
-                    _ => None,
-                };
+                let cond = c.text(&syms);
                 match blockty {
                     wasmparser::BlockType::Empty => vifs.push(None),
                     wasmparser::BlockType::Type(_) => {
-                        let Some(c) = &cond else {
+                        if !matches!(c, Val::Sym(_)) {
                             return Err(mismatch("a value-typed if on a non-arithmetic condition"));
-                        };
-                        vifs.push(Some((c.clone(), stack.len(), None)));
+                        }
+                        vifs.push(Some((cond.clone(), stack.len(), None)));
                     }
                     wasmparser::BlockType::FuncType(_) => {
                         return Err(mismatch("an if with a function type"));
                     }
                 }
-                evs.push(cond.map_or(Ev::If, Ev::IfOn));
+                heights.push(stack.len());
+                set_in.push(Default::default());
+                evs.push(Ev::IfOn(cond));
             }
             Operator::Else => {
                 if let Some(Some((_, h, then))) = vifs.last_mut() {
@@ -976,10 +1431,19 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
                     }
                     *then = Some(v);
                 }
+                if heights.last() != Some(&stack.len()) {
+                    return Err(mismatch("a then arm leaves values behind"));
+                }
+                forget(set_in.last_mut(), &mut locals, &mut slots);
                 evs.push(Ev::Else);
             }
             Operator::End => {
+                forget(set_in.pop().as_mut(), &mut locals, &mut slots);
                 control.pop();
+                let value = usize::from(matches!(vifs.last(), Some(Some(_))));
+                if heights.pop().is_some_and(|h| stack.len() != h + value) {
+                    return Err(mismatch("a control structure leaves values behind"));
+                }
                 if let Some(Some((c, h, then))) = vifs.pop() {
                     let o = term(&syms, pop(&mut stack)?)?;
                     let t = term(
@@ -994,32 +1458,26 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
                 evs.push(Ev::End);
             }
             Operator::Br { relative_depth } | Operator::BrIf { relative_depth } => {
-                if matches!(op, Operator::BrIf { .. }) {
-                    pop(&mut stack)?;
-                }
                 let d = relative_depth as usize;
                 if d >= control.len() {
                     return Err(mismatch(format!("branch depth {d} leaves the function")));
                 }
                 let target = control.len() - 1 - d;
                 let crossed = control[target + 1..].iter().any(|s| *s);
-                if control[target] || crossed {
-                    if crossed {
-                        return Err(mismatch("a branch leaves more than one scope"));
-                    }
-                    // A `br_if` takes its condition from the stack, so no
-                    // `local.set` comes right before it.
-                    let s = if matches!(op, Operator::BrIf { .. }) {
-                        None
-                    } else {
-                        status(before)
-                    };
-                    evs.push(Ev::ExitScope(s));
+                if crossed {
+                    return Err(mismatch("a branch leaves more than one scope"));
                 }
+                evs.push(if matches!(op, Operator::BrIf { .. }) {
+                    Ev::BrIf(relative_depth, pop(&mut stack)?.text(&syms))
+                } else if control[target] {
+                    Ev::ExitScope
+                } else {
+                    Ev::Br(relative_depth)
+                });
             }
             Operator::Return => {
                 let v = pop(&mut stack)?;
-                evs.push(Ev::Return(status(Some(v))));
+                evs.push(Ev::Return(v.text(&syms)));
             }
             Operator::Call { function_index } => {
                 let name = m.import_names.get(function_index as usize).ok_or_else(|| {
@@ -1032,14 +1490,14 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
                         pipes += 1;
                     }
                     "call" => {
-                        let mut a = [Val::Unknown; 8];
-                        for slot in a.iter_mut().rev() {
-                            *slot = pop(&mut stack)?;
-                        }
-                        let (ap, al) = (konst(a[0])?, konst(a[1])?);
-                        let (sp, sl) = (konst(a[2])?, konst(a[3])?);
-                        let (rp, rl) = (konst(a[4])?, konst(a[5])?);
+                        let stdout = io(pop(&mut stack)?)?;
+                        let stdin = io(pop(&mut stack)?)?;
+                        let (rl, rp) = (konst(pop(&mut stack)?)?, konst(pop(&mut stack)?)?);
+                        let (sl, sp) = (konst(pop(&mut stack)?)?, konst(pop(&mut stack)?)?);
+                        let (al, ap) = (konst(pop(&mut stack)?)?, konst(pop(&mut stack)?)?);
                         let argv = mem.words(ap, al, &slots)?;
+                        mem.list(sp, sl, ASSIGN_SIZE)?;
+                        mem.list(rp, rl, REDIRECT_SIZE)?;
                         let mut assignments = Vec::new();
                         for i in 0..sl {
                             let at = sp + ASSIGN_SIZE * i;
@@ -1062,10 +1520,11 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
                             argv,
                             assignments,
                             redirects,
-                            stdin: io(a[6])?,
-                            stdout: io(a[7])?,
+                            stdin,
+                            stdout,
                         });
-                        stack.push(Val::Unknown);
+                        stack.push(Val::Int(format!("call#{calls}")));
+                        calls += 1;
                     }
                     "set-var" => {
                         let wl = konst(pop(&mut stack)?)?;
@@ -1075,32 +1534,40 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
                         evs.push(Ev::SetVar(mem.string(np, nl)?, mem.word(wp, wl, &slots)?));
                     }
                     "set-status" => {
-                        pop(&mut stack)?;
-                        evs.push(Ev::SetStatus);
+                        let v = pop(&mut stack)?;
+                        evs.push(Ev::SetStatus(v.text(&syms)));
                     }
                     "expand-list" => {
-                        pop(&mut stack)?;
+                        let ret = konst(pop(&mut stack)?)?;
+                        if ret != RET_AREA {
+                            return Err(mismatch(format!("expand-list returns into {ret}")));
+                        }
+                        writes.push((ret, RET_AREA_SIZE));
+                        lists += 1;
                         let wl = konst(pop(&mut stack)?)?;
                         let wp = konst(pop(&mut stack)?)?;
                         evs.push(Ev::ExpandList(mem.words(wp, wl, &slots)?));
                     }
                     "bind-item" => {
-                        pop(&mut stack)?;
-                        pop(&mut stack)?;
+                        let idx = pop(&mut stack)?.text(&syms);
+                        let list = pop(&mut stack)?.text(&syms);
                         let vl = konst(pop(&mut stack)?)?;
                         let vp = konst(pop(&mut stack)?)?;
-                        evs.push(Ev::BindItem(mem.string(vp, vl)?));
+                        evs.push(Ev::BindItem(mem.string(vp, vl)?, list, idx));
                     }
                     "case-match" => {
                         let pl = konst(pop(&mut stack)?)?;
                         let pp = konst(pop(&mut stack)?)?;
                         let sl = konst(pop(&mut stack)?)?;
                         let sp = konst(pop(&mut stack)?)?;
-                        evs.push(Ev::CaseMatch(
-                            mem.word(sp, sl, &slots)?,
-                            mem.words(pp, pl, &slots)?,
-                        ));
-                        stack.push(Val::Unknown);
+                        let word = mem.word(sp, sl, &slots)?;
+                        if *subject != *word {
+                            subject = word.into();
+                        }
+                        let patterns = mem.words(pp, pl, &slots)?;
+                        evs.push(Ev::CaseMatch(subject.clone(), patterns));
+                        stack.push(Val::Int(format!("case#{cases}")));
+                        cases += 1;
                     }
                     "param" => {
                         let wl = konst(pop(&mut stack)?)?;
@@ -1119,10 +1586,15 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
                     }
                     "arith-get" => {
                         let ret = konst(pop(&mut stack)?)?;
+                        if !ret.is_multiple_of(8) {
+                            return Err(mismatch(format!("arith-get returns into {ret}")));
+                        }
                         let nl = konst(pop(&mut stack)?)?;
                         let np = konst(pop(&mut stack)?)?;
                         let name = mem.string(np, nl)?;
                         evs.push(Ev::ArithGet(name.clone()));
+                        writes.push((ret, ARITH_RET_SIZE));
+                        gets += 1;
                         last_get = Some((ret, name));
                     }
                     "arith-set" => {
@@ -1153,7 +1625,24 @@ fn walk(m: &Main<'_>) -> Result<Vec<Ev>, CompileError> {
             other => return Err(mismatch(format!("unexpected operator {other:?} in run"))),
         }
     }
+    mem.check_writes(&writes)?;
     Ok(evs)
+}
+
+/// Forgets the locals and slots set in a control structure that ends.
+fn forget(
+    set: Option<&mut (Vec<u32>, Vec<u32>)>,
+    locals: &mut BTreeMap<u32, Val>,
+    slots: &mut BTreeMap<u32, u32>,
+) {
+    if let Some((l, s)) = set {
+        for i in l.drain(..) {
+            locals.remove(&i);
+        }
+        for a in s.drain(..) {
+            slots.remove(&a);
+        }
+    }
 }
 
 /// The status local: the local `run` returns, read by its last two
@@ -1171,6 +1660,14 @@ fn status_local(body: &wasmparser::FunctionBody<'_>) -> Result<u32, CompileError
             "`run` does not end with `local.get <status>; end`",
         )),
     }
+}
+
+/// Takes `n` bytes of text to compute or search from what is `left`.
+fn work(left: &mut usize, n: usize) -> Result<(), CompileError> {
+    *left = left
+        .checked_sub(n)
+        .ok_or_else(|| mismatch("more work than the plan needs"))?;
+    Ok(())
 }
 
 /// Records an arithmetic term and returns its value.

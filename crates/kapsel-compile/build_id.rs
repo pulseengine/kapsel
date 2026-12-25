@@ -8,6 +8,7 @@
 const BUILD_ID_INPUTS: &[&str] = &[
     "src",
     "Cargo.toml",
+    "../kapsel-ast/src",
     "../kapsel-plan/src",
     "../../wit/kapsel-shell.wit",
     "../../Cargo.lock",

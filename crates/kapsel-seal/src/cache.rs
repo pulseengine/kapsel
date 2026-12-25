@@ -94,9 +94,14 @@ impl Cache {
         }
     }
 
+    /// Deletes the plan's entry, if any.
+    pub(crate) fn remove(&self, plan: &Plan) {
+        let _ = std::fs::remove_file(self.path(plan));
+    }
+
     /// Writes a sealed module atomically: temp file in the same directory, then rename.
     pub fn put(&self, plan: &Plan, sealed: &[u8]) -> Result<(), SealError> {
-        std::fs::create_dir_all(&self.dir)?;
+        crate::keys::create_private(&self.dir)?;
         let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let tmp = self.dir.join(format!(".tmp-{}-{n}", std::process::id()));
         std::fs::write(&tmp, sealed)?;

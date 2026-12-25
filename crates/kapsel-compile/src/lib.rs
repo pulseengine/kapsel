@@ -12,8 +12,12 @@
 //!    from [`RULES`]; a node no rule selects is declined.
 //! 3. **Translation validation on every compile:** [`validate`] decodes the
 //!    finished component, re-derives its skeleton (host calls, control
-//!    structure, pipe wiring, argument data) and checks it against a skeleton
-//!    derived independently from the plan. A mismatch is `KC-900`.
+//!    structure with every condition and branch, statuses stored, published
+//!    and returned, pipe wiring, argument data) and checks it against a
+//!    skeleton derived independently from the plan. A mismatch is `KC-900`.
+//!    The component around the module is built again and must be the same
+//!    bytes; that uses the same wit-component as the compiler, so it does not
+//!    show a fault in that library.
 //!
 //! # Shape of the output
 //!
@@ -62,9 +66,10 @@ pub use validate::validate;
 pub const SHELL_WIT: &str = include_str!("../../../wit/kapsel-shell.wit");
 
 /// The identity of this compiler build: sha256 over this crate's sources and
-/// manifest, the plan crate's sources and the WIT (see `build.rs`). The
-/// module cache key includes it, so a module is served only to the compiler
-/// build that made it, whatever the package version says.
+/// manifest, the syntax-tree and plan crates' sources, the WIT and
+/// Cargo.lock (see `build.rs`). The module cache key includes it, so a
+/// module is served only to the compiler build that made it, whatever the
+/// package version says.
 pub const BUILD_ID: &str = env!("KAPSEL_COMPILE_BUILD_ID");
 
 /// The interface every compiled plan imports, and the only one.
@@ -214,6 +219,14 @@ pub const DECLINED: &[(&str, &str)] = &[
         "KD-12",
         "`$(( ))` expression deeper than 64 levels, or with an operator in a position it cannot take",
     ),
+    (
+        "KD-13",
+        "`${name<op>word}` whose word has a `$(...)`, `$(( ))` or another operator",
+    ),
+    (
+        "KD-14",
+        "`for`, `while`, `until` or `if` with an empty body",
+    ),
 ];
 
 /// What one compilation produced, with the rules that fired.
@@ -232,7 +245,18 @@ pub fn compile(plan: &Plan) -> Result<Vec<u8>, CompileError> {
 
 /// [`compile`], also reporting which rules fired.
 pub fn compile_report(plan: &Plan) -> Result<Compiled, CompileError> {
-    let (mut module, rules_fired) = lower_core(plan)?;
+    let (module, rules_fired) = lower_core(plan)?;
+    let component = component_of(module)?;
+    validate::validate_lowered(plan, &component)?;
+    Ok(Compiled {
+        component,
+        rules_fired,
+    })
+}
+
+/// The component of world `plan` around a core module. The same module always
+/// gives the same component, which [`validate`] relies on.
+fn component_of(mut module: Vec<u8>) -> Result<Vec<u8>, CompileError> {
     let enc = |e: String| CompileError::new(code::ENCODER, "component", None, e);
 
     let mut resolve = wit_parser::Resolve::new();
@@ -251,18 +275,12 @@ pub fn compile_report(plan: &Plan) -> Result<Compiled, CompileError> {
     )
     .map_err(|e| enc(format!("embedding component metadata: {e:#}")))?;
 
-    let component = wit_component::ComponentEncoder::default()
+    wit_component::ComponentEncoder::default()
         .validate(true)
         .module(&module)
         .map_err(|e| enc(format!("reading the core module: {e:#}")))?
         .encode()
-        .map_err(|e| enc(format!("encoding the component: {e:#}")))?;
-
-    validate(plan, &component)?;
-    Ok(Compiled {
-        component,
-        rules_fired,
-    })
+        .map_err(|e| enc(format!("encoding the component: {e:#}")))
 }
 
 /// Compiles a checked plan into the core module only (no component metadata,

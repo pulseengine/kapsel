@@ -90,14 +90,28 @@ in the PR. A workstream that needs a breaking change stops and reports it instea
   others, or a key directory writable by them, is not used (exit 78), nor is a key directory or
   secret key (`--key` file included) owned by another user than the one kapsel runs as (exit
   78); kapsel creates the key directory with mode 0700 and the key with mode 0600.
+- **Folders others can write to are not used** (exit 78): `$KAPSEL_HOME` (without it, the
+  `kapsel` folder that holds `keys`) and the cache folder must belong to the current user or
+  root and must not be writable by group or others. `chmod go-w FOLDER` allows an existing one;
+  kapsel creates its own with mode 0700, whatever wider mode the umask allows. Only folders the run uses are checked. The folders
+  above them and access control lists are not checked.
+- **`--no-cache`** reads and stores no compiled script: kapsel compiles it for this run. The
+  cache folder's permissions then do not matter; those of `$KAPSEL_HOME` still do, because the
+  signing key lies there, unless `--key` names another.
 - **Under every spelling of the name**: the path comparison with the key directory, the cache
-  and a `--key` file folds case (`str::to_lowercase`, plus the long s, sharp s, final sigma,
-  Latin ligatures, Kelvin sign and the other characters that decompose to a single ASCII
-  letter), so `KEYS`, `Keys`, `CACHE` or `Kapsel.Key` is refused like `keys` for every
+  and a `--key` file folds case the way APFS does (measured over every character with a case
+  mapping; it equates a few names more), so `KEYS`, `Keys`, `CACHE` or `Kapsel.Key` is refused like `keys` for every
   operation, whether or not anything exists there yet; on APFS (case-insensitive by default)
   those spellings name the same object. Before a run starts, kapsel creates the key directory
-  (mode 0700) and the cache directory when they are missing, also when `--key` is given, so
-  they always exist and are also denied by identity from the start of the session. The
+  and the cache directory (mode 0700) when they are missing, also when `--key` is given. It
+  also creates the default ones (below `$HOME`, and below `$XDG_CONFIG_HOME` and
+  `$XDG_CACHE_HOME` if set to an absolute path), which stay empty when the run uses others. All of them are then also
+  denied by identity from the start of the session. If it cannot create one of them, or something else has
+  its name (a file, a link to nothing), it runs nothing (exit 78), also with `--key` and
+  `--no-cache`. Only a default folder that is not this run's key or cache folder may stay
+  missing, and only where kapsel may not write (a read-only or missing home). A home that is a file,
+  such as `/dev/null`, or that kapsel may not look into stops the run; the message names the folder, the reason and the
+  variable to set. The
   comparison also puts each name in Unicode normalization form D, so the NFC and NFD
   spellings of a non-ASCII name (one name on APFS) compare equal. On a case-sensitive file system the comparison over-refuses: a file of your own named
   `KEYS` or `Cache` next to `keys` and `cache` in `$KAPSEL_HOME` (or `K.PEM` beside a `--key

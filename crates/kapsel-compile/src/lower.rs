@@ -73,8 +73,8 @@ pub(crate) fn lower(plan: &Plan) -> Result<(Vec<u8>, Vec<&'static str>), Compile
     cx.emit_list(&plan.body, Handle::Session, Handle::Session, None)?;
     cx.emit(Instruction::LocalGet(cx.status));
     cx.emit(Instruction::End);
-    if let Some(why) = cx.arith_declined.take() {
-        return Err(decline("arithmetic", None, why));
+    if let Some((construct, why)) = cx.declined.take() {
+        return Err(decline(construct, None, why));
     }
     if cx.locals + cx.locals64 > MAX_LOCALS {
         return Err(CompileError::new(
@@ -131,6 +131,9 @@ fn select_pipeline(p: &PPipeline) -> Result<Rule, CompileError> {
 fn select_stage(s: &PStage) -> Result<Rule, CompileError> {
     match s {
         PStage::Call(c) => select_call(c),
+        PStage::For { body, .. } | PStage::While { body, .. } if body.is_empty() => {
+            Err(decline("loop", None, "loop with an empty body"))
+        }
         PStage::For { .. } => Ok(FOR_LOOP),
         PStage::While { condition, .. } if condition.is_empty() => Err(decline(
             "while",
@@ -146,6 +149,18 @@ fn select_stage(s: &PStage) -> Result<Rule, CompileError> {
                 "if",
                 None,
                 "`if` with no branch, or a branch with an empty condition",
+            ))
+        }
+        PStage::If {
+            branches,
+            else_body,
+        } if branches.iter().any(|b| b.body.is_empty())
+            || else_body.as_ref().is_some_and(Vec::is_empty) =>
+        {
+            Err(decline(
+                "if",
+                None,
+                "`if` with an empty branch or `else` body",
             ))
         }
         PStage::If { .. } => Ok(IF_CMD),
@@ -388,6 +403,9 @@ impl Capture<'_> {
     fn is_body(&self) -> bool {
         matches!(self, Capture::Body { .. })
     }
+    fn runs_a_command(&self) -> bool {
+        matches!(self, Capture::Body { body, .. } if !body.is_empty())
+    }
 }
 
 #[derive(Default)]
@@ -417,8 +435,8 @@ struct Cx {
     uses_arith_text: bool,
     /// The `option<s64>` return area of `arith-get`, allocated once.
     arith_ret: Option<u32>,
-    /// Why a `$(( ))` part is declined (KD-12), if one is.
-    arith_declined: Option<String>,
+    /// The first word part that is declined (KD-12, KD-13), and why.
+    declined: Option<(&'static str, String)>,
 }
 
 impl Cx {
@@ -492,9 +510,19 @@ impl Cx {
                     quoted,
                 } => {
                     // The result arrives as a pipe, passed as a `captured`
-                    // part. The operator's word holds no `$(...)` and no
-                    // operator (the parser refuses them), so laying it out
+                    // part. An expansion in the operator's word (the parser
+                    // refuses it) is declined (KD-13), so laying the word out
                     // pushes nothing onto `caps`.
+                    if word.parts.iter().any(|p| {
+                        !matches!(
+                            p,
+                            PPart::Lit { .. } | PPart::Var { .. } | PPart::Glob { .. }
+                        )
+                    }) {
+                        let why = "an expansion in the word of `${name<op>word}`";
+                        self.declined.get_or_insert(("param-op", why.into()));
+                        continue;
+                    }
                     self.uses_param = true;
                     self.data.put_u8(at + PART_DISC, 3);
                     self.data.put_u8(at + PART_CAP_QUOTED, *quoted as u8);
@@ -519,7 +547,7 @@ impl Cx {
                             expr,
                         }),
                         Err(why) => {
-                            self.arith_declined.get_or_insert(why);
+                            self.declined.get_or_insert(("arithmetic", why));
                         }
                     }
                 }
@@ -1072,8 +1100,9 @@ impl Cx {
         }
         let (sp, sl) = self.assignments(&[], &mut caps);
         self.emit_captures(&caps, stdin, span)?;
-        // The last capture's status, kept across the call.
-        let captured = caps.iter().any(Capture::is_body).then(|| {
+        // The last capture's status, kept across the call. An empty `$()`
+        // runs nothing and has no status.
+        let captured = caps.iter().any(Capture::runs_a_command).then(|| {
             let l = self.new_local();
             self.emit(Instruction::LocalGet(self.status));
             self.emit(Instruction::LocalSet(l));
@@ -1269,24 +1298,23 @@ impl Cx {
         stdout: Handle,
         span: Option<Span>,
     ) -> Result<(), CompileError> {
-        let Some((first, rest)) = branches.split_first() else {
-            return Err(decline("if", span, "`if` with no branch"));
-        };
-        self.emit_list(&first.condition, stdin, stdout, span)?;
-        self.emit(Instruction::LocalGet(self.status));
-        self.emit(Instruction::I32Eqz);
-        self.emit(Instruction::If(BlockType::Empty));
-        self.emit_list(&first.body, stdin, stdout, span)?;
-        self.emit(Instruction::Else);
-        if !rest.is_empty() {
-            self.emit_if(rest, else_body, stdin, stdout, span)?;
-        } else if let Some(e) = else_body {
+        for b in branches {
+            self.emit_list(&b.condition, stdin, stdout, span)?;
+            self.emit(Instruction::LocalGet(self.status));
+            self.emit(Instruction::I32Eqz);
+            self.emit(Instruction::If(BlockType::Empty));
+            self.emit_list(&b.body, stdin, stdout, span)?;
+            self.emit(Instruction::Else);
+        }
+        if let Some(e) = else_body {
             self.emit_list(e, stdin, stdout, span)?;
         } else {
             self.i32(0);
             self.emit(Instruction::LocalSet(self.status));
         }
-        self.emit(Instruction::End);
+        for _ in branches {
+            self.emit(Instruction::End);
+        }
         Ok(())
     }
 
@@ -1306,25 +1334,29 @@ impl Cx {
         let mut caps = Vec::new();
         let (sp, sl) = self.word(word, &mut caps);
         self.emit_captures(&caps, stdin, span)?;
-        self.case_chain(sp, sl, clauses, stdin, stdout, span)
+        for c in clauses {
+            self.case_clause(sp, sl, c, stdin, stdout, span)?;
+        }
+        self.i32(0);
+        self.emit(Instruction::LocalSet(self.status));
+        for _ in clauses {
+            self.emit(Instruction::End);
+        }
+        Ok(())
     }
 
-    fn case_chain(
+    /// One clause: its test and body, up to the `else` the next one goes in.
+    fn case_clause(
         &mut self,
         sp: u32,
         sl: u32,
-        clauses: &[PCaseClause],
+        clause: &PCaseClause,
         stdin: Handle,
         stdout: Handle,
         span: Option<Span>,
     ) -> Result<(), CompileError> {
-        let Some((first, rest)) = clauses.split_first() else {
-            self.i32(0);
-            self.emit(Instruction::LocalSet(self.status));
-            return Ok(());
-        };
         let mut caps = Vec::new();
-        let (pp, pl) = self.word_list(&first.patterns, &mut caps);
+        let (pp, pl) = self.word_list(&clause.patterns, &mut caps);
         if caps.iter().any(Capture::is_body) {
             return Err(decline("case", span, "`case` pattern with a `$(...)`"));
         }
@@ -1337,15 +1369,13 @@ impl Cx {
         self.i32(pl);
         self.emit(Instruction::Call(F_CASE_MATCH));
         self.emit(Instruction::If(BlockType::Empty));
-        if first.body.is_empty() {
+        if clause.body.is_empty() {
             self.i32(0);
             self.emit(Instruction::LocalSet(self.status));
         } else {
-            self.emit_list(&first.body, stdin, stdout, span)?;
+            self.emit_list(&clause.body, stdin, stdout, span)?;
         }
         self.emit(Instruction::Else);
-        self.case_chain(sp, sl, rest, stdin, stdout, span)?;
-        self.emit(Instruction::End);
         Ok(())
     }
 

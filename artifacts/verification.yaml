@@ -701,7 +701,7 @@ artifacts:
     title: "Key and cache follow XDG_CONFIG_HOME and XDG_CACHE_HOME when KAPSEL_HOME is unset"
     status: verified
     release: v0.4.1
-    description: "kapsel#201. Through the binary: with KAPSEL_HOME unset and both XDG variables absolute, the key is created under $XDG_CONFIG_HOME/kapsel/keys and modules under $XDG_CACHE_HOME/kapsel, and nothing under $HOME/.config or $HOME/.cache; relative XDG values are ignored (the $HOME defaults are used); KAPSEL_HOME wins over both; the XDG cache is outside every grant even with KAPSEL_HOME set, with a control write beside it that succeeds. review9 keeps checking the $HOME defaults with both XDG variables removed. Negative control: review9 without that removal fails 2 of 3 when XDG_CONFIG_HOME is set (reproduced locally on a clean target dir, 2026-12-11), which is how CI on the first push of #206 found it."
+    description: "kapsel#201. Through the binary: with KAPSEL_HOME unset and both XDG variables absolute, the key is created under $XDG_CONFIG_HOME/kapsel/keys and modules under $XDG_CACHE_HOME/kapsel, and nothing is stored under $HOME/.config or $HOME/.cache (from v0.4.3 on kapsel creates its default folders there, and they stay empty; the run below is older and does not cover that; the v0.4.3 folder tests do); relative XDG values are ignored (the $HOME defaults are used); KAPSEL_HOME wins over both; the XDG cache is outside every grant even with KAPSEL_HOME set, with a control write beside it that succeeds. review9 keeps checking the $HOME defaults with both XDG variables removed. Negative control: review9 without that removal fails 2 of 3 when XDG_CONFIG_HOME is set (reproduced locally on a clean target dir, 2026-12-11), which is how CI on the first push of #206 found it."
     fields:
       method: automated-test
       steps: "ci: main c2665ee, rust.yml run 48873157227 (Rust workspace tests success: 773 passed, 0 failed, 4 ignored), GitHub runners set XDG_CONFIG_HOME; local: cargo test --locked -p kapsel-cli --test review9 --test xdg_dirs with XDG_CONFIG_HOME and XDG_CACHE_HOME set, clean CARGO_TARGET_DIR: 7 passed"
@@ -725,3 +725,19 @@ artifacts:
     links:
       - type: verifies
         target: REQ-KS-068
+
+  - id: VER-KS-047
+    type: verification
+    title: "--no-cache and folders others can write to"
+    status: implemented
+    release: v0.4.3
+    description: "kapsel-cli's cache_folder tests run the program with its own KAPSEL_HOME and with HOME alone. With --no-cache a changed cache entry stays unread and unchanged and nothing is stored; without it the entry is replaced. Folders with modes 775, 757 and 777 are refused with exit 78 before the script runs. Folders made under umask 000 have mode 0700. A folder that cannot be created, a link to nothing and a file in a folder's place each stop the run with exit 78, also with --key and --no-cache, and for the default folders; the message names the folder, the reason and the variable it comes from, also where several variables overlap. Default folders the run does not use stay empty (xdg_dirs). A default folder that is not the run's own may stay missing where kapsel may not write. On macOS a kapsel-host test asks the file system which names it treats as one and requires that they fold to one string; no CI job runs that test, it is run by hand on a Mac. Ownership by another user is not tested."
+    fields:
+      method: automated-test
+      steps: "cmd: cargo test --locked -p kapsel-cli --test cache_folder --test xdg_dirs; on macOS also: cargo test --locked -p kapsel-host names_the_file_system_joins_fold_to_one"
+      test-location: crates/kapsel-cli/tests/cache_folder.rs; crates/kapsel-cli/tests/xdg_dirs.rs; crates/kapsel-host/src/grants.rs
+    links:
+      - type: verifies
+        target: REQ-KS-074
+      - type: verifies
+        target: REQ-KS-075

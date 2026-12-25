@@ -1,0 +1,54 @@
+# kapsel control structure for compiled modules. DRAFT, 2026-12-22.
+# Scope: from a checked plan to a running module. Parser, check rules, grants and native tools
+# are not analysed yet.
+
+controllers:
+  - id: CTRL-KS-COMPILER
+    name: kapsel compiler
+    type: automated
+    source-file: crates/kapsel-compile/src/lower.rs
+    description: Turns a checked plan into a WebAssembly component.
+    control-actions:
+      - ca: CA-KS-C-1
+        target: CTRL-KS-VALIDATOR
+        action: Hand over a component for a plan
+    process-model:
+      - The component does what the plan says
+
+  - id: CTRL-KS-VALIDATOR
+    name: Translation validator
+    type: automated
+    source-file: crates/kapsel-compile/src/validate.rs
+    description: Compares a component with its plan. Runs only when a plan is compiled.
+    control-actions:
+      - ca: CA-KS-V-1
+        target: CTRL-KS-SEAL
+        action: Accept a component for a plan
+    feedback:
+      - from: CTRL-KS-COMPILER
+        info: The component's bytes and the plan
+    process-model:
+      - Two equal event lists mean equal behaviour
+
+  - id: CTRL-KS-SEAL
+    name: Seal and module cache
+    type: automated
+    source-file: crates/kapsel-seal/src/lib.rs
+    description: >
+      Signs an accepted module with the plan's hash, stores it, and releases a stored module when
+      its signature and plan hash match and the validator accepts it again. Up to v0.4.2 the
+      validator does not see a stored module.
+    control-actions:
+      - ca: CA-KS-S-1
+        target: PROC-KS-RUN
+        action: Release a module to run for a plan
+    feedback:
+      - from: CTRL-KS-VALIDATOR
+        info: Accepted or refused, on every compile and for every stored module before it runs
+    process-model:
+      - A module signed by a trusted key was validated for the attested plan
+
+controlled-processes:
+  - id: PROC-KS-RUN
+    name: The running module and the host calls it makes
+    description: Commands run with the session's grants. The host checks grants on each call.

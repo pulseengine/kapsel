@@ -18,7 +18,7 @@ kapsel-host.workspace = true
 kapsel-plan.workspace = true
 kapsel-db = { path = "../kapsel-db" }
 kapsel-diag = { path = "../kapsel-diag" }
-reedline = { version = "0.53", default-features = false }
+reedline = { version = "0.54", default-features = false }
 nu-ansi-term = "0.50"
 kapsel-analysis.workspace = true
 salsa.workspace = true
